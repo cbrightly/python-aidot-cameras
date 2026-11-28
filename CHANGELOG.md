@@ -15,11 +15,14 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   it (`<path>.ts`, or `<path>.1.ts` and so on if that name is taken - an
   existing file is never written over), and its packets are copied into the
   requested container in process with PyAV (`+faststart`, HEVC tagged `hvc1`),
-  so the file opens in any common player and no ffmpeg binary is needed. The
-  session releases the camera before the copy and `stop()` returns once the
-  file is there. If the conversion fails, or the capture failed to write, the
-  `.ts` is kept and named in a WARNING. `.ts` recordings and other containers
-  are unchanged.
+  so the file opens in any common player and no ffmpeg binary is needed. A
+  capture whose audio never arrived converts as video only. The session
+  releases the camera before the copy starts and `stop()` returns once the
+  file is there - unless the capture's last writes were still going after
+  `stop()`'s 10 s wait, which is logged, and then the file follows when they
+  finish. If the conversion fails, or the capture failed to write, the `.ts`
+  is kept and a WARNING names it and says why. `.ts` recordings and other
+  containers are unchanged.
 
 ### Documentation
 - **`async_sleep_camera()` does not make a battery camera sleep sooner.** Its

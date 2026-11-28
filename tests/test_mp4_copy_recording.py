@@ -185,10 +185,10 @@ def _recorder_with_data(tmp_path, data=b"\x47" * 188):
 def _fake_remux(calls, ok=True):
     def _fake(ts, final):
         calls.append((ts, final))
-        if ok:
-            with open(final, "wb") as fh:
-                fh.write(b"mp4")
-        return ok
+        if not ok:
+            raise ValueError("muxer said no")
+        with open(final, "wb") as fh:
+            fh.write(b"mp4")
 
     return _fake
 
@@ -208,31 +208,37 @@ def test_stop_converts_and_removes_the_capture(tmp_path, monkeypatch):
     assert not os.path.exists(out + ".ts")
 
 
-def test_stop_does_not_wait_for_the_conversion(tmp_path, monkeypatch):
-    # The session closes the camera between stop() and wait_converted();
-    # stop() itself only finishes the capture.
-    gate = threading.Event()
+def test_stop_only_closes_the_capture_and_wait_converted_converts(
+    tmp_path, monkeypatch
+):
+    # The session closes the camera between stop() and wait_converted(), so
+    # the conversion - CPU included - must not start in stop().
     started = threading.Event()
 
-    def _slow(ts, final):
+    def _fake(ts, final):
         started.set()
-        gate.wait(5)
-        return True
 
-    monkeypatch.setattr(recording, "remux_to_mp4", _slow)
+    monkeypatch.setattr(recording, "remux_to_mp4", _fake)
     rec, _out = _recorder_with_data(tmp_path)
 
     async def main():
         await rec.stop()
         assert rec._file.closed
-        loop = asyncio.get_running_loop()
-        assert await loop.run_in_executor(None, started.wait, 5)
-        assert not rec._converted.done()
-        gate.set()
+        await asyncio.sleep(0.05)
+        assert not started.is_set() and rec._converted is None
         await rec.wait_converted()
-        assert rec._converted.done()
+        assert started.is_set()
 
     asyncio.run(main())
+
+
+def test_wait_converted_before_stop_does_nothing(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(recording, "remux_to_mp4", _fake_remux(calls))
+    rec, _out = _recorder_with_data(tmp_path)
+    asyncio.run(rec.wait_converted())
+    assert calls == [] and not rec._file.closed
+    rec._file.close()
 
 
 def test_every_waiter_waits_for_the_same_conversion(tmp_path, monkeypatch):
@@ -244,7 +250,6 @@ def test_every_waiter_waits_for_the_same_conversion(tmp_path, monkeypatch):
         gate.wait(5)
         with open(final, "wb") as fh:
             fh.write(b"mp4")
-        return True
 
     monkeypatch.setattr(recording, "remux_to_mp4", _slow)
     rec, out = _recorder_with_data(tmp_path)
@@ -272,7 +277,7 @@ def test_a_failed_conversion_keeps_the_capture_and_names_it(
     assert os.path.getsize(out + ".ts") == 188
     assert not os.path.exists(out)
     msgs = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert any(out + ".ts" in m and "kept" in m for m in msgs)
+    assert any(out + ".ts" in m and "kept" in m and "muxer said no" in m for m in msgs)
 
 
 def test_a_capture_whose_write_failed_is_kept_and_not_converted(
@@ -310,7 +315,6 @@ def test_a_late_finishing_mux_converts_after_it_closes(tmp_path, monkeypatch):
 
     def _fake(ts, final):
         order.append(("convert", rec._file.closed))
-        return True
 
     monkeypatch.setattr(recording, "remux_to_mp4", _fake)
     rec, out = _recorder_with_data(tmp_path)
@@ -336,9 +340,27 @@ def test_remux_of_an_unreadable_capture_fails_cleanly(tmp_path):
     ts = tmp_path / "c.ts"
     ts.write_bytes(b"\x47" * 188)
     out = tmp_path / "c.mp4"
-    assert not remux_to_mp4(str(ts), str(out))
+    with pytest.raises(Exception):  # noqa: B017 - any reason, as long as it says
+        remux_to_mp4(str(ts), str(out))
     assert not out.exists() and not (tmp_path / "c.mp4.part").exists()
     assert ts.exists()
+
+
+def test_a_capture_no_recorder_took_is_closed_and_an_mp4_one_removed(tmp_path):
+    from aidot_cameras.camera import webrtc_open
+
+    async def main(target):
+        fh = await webrtc_open._open_ts_output(target)
+        await webrtc_open._release_unused_capture(fh, target)
+        return fh
+
+    mp4 = str(tmp_path / "clip.mp4")
+    fh = asyncio.run(main(mp4))
+    assert fh.closed and not os.path.exists(fh.name)  # no orphan beside it
+    ts = str(tmp_path / "live.ts")
+    fh = asyncio.run(main(ts))
+    assert fh.closed and os.path.exists(ts)  # the output itself, as before
+    asyncio.run(webrtc_open._release_unused_capture(None, mp4))  # no file: no-op
 
 
 # --------------------------------------------------------------------------- #
@@ -351,7 +373,7 @@ def test_the_session_releases_the_camera_before_waiting_for_the_copy():
 
     order = []
 
-    class _Rec(Mp4CopyRecorder):
+    class _Rec(TsCopyRecorder):
         def __init__(self):  # no capture file: only the order is under test
             pass
 
@@ -459,7 +481,7 @@ def test_real_h264_aac_recording_becomes_a_standard_mp4(tmp_path):
     ts, out = tmp_path / "rec.mp4.ts", tmp_path / "rec.mp4"
     _make_ts(ts, "libx264")
     t0 = time.monotonic()
-    assert remux_to_mp4(str(ts), str(out))
+    remux_to_mp4(str(ts), str(out))
     assert time.monotonic() - t0 < 30
     info = _probe(out)
     assert "mp4" in info["format"]["format_name"]
@@ -479,7 +501,7 @@ def test_real_hevc_recording_is_tagged_hvc1_from_the_stream_itself(tmp_path):
     # SD playback recorder is built with video_codec=None.
     ts, out = tmp_path / "rec.mp4.ts", tmp_path / "rec.mp4"
     _make_ts(ts, "libx265")
-    assert remux_to_mp4(str(ts), str(out))
+    remux_to_mp4(str(ts), str(out))
     info = _probe(out)
     video = [s for s in info["streams"] if s["codec_type"] == "video"][0]
     assert video["codec_name"] == "hevc" and video["codec_tag_string"] == "hvc1"
@@ -491,6 +513,78 @@ def test_real_hevc_recording_is_tagged_hvc1_from_the_stream_itself(tmp_path):
 def test_real_mov_target_is_quicktime(tmp_path):
     ts, out = tmp_path / "rec.mov.ts", tmp_path / "rec.mov"
     _make_ts(ts, "libx264")
-    assert remux_to_mp4(str(ts), str(out))
+    remux_to_mp4(str(ts), str(out))
     assert "mov" in _probe(out)["format"]["format_name"]
     assert _top_level_atoms(out)[0] in ("ftyp", "wide", "moov")
+
+
+@pytest.mark.skipif(not _ffmpeg_has("libx264"), reason="needs ffmpeg with libx264")
+def test_a_capture_whose_audio_never_came_converts_video_only(tmp_path):
+    # The copy mux declares its AAC track before any audio arrives; a camera
+    # whose audio never came leaves it empty (sample rate 0), which the MP4
+    # muxer refuses. The video must still come through.
+    import av
+
+    src, cap, out = tmp_path / "v.ts", tmp_path / "clip.mp4.ts", tmp_path / "clip.mp4"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15:duration=2",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "mpegts", str(src)],
+        check=True, capture_output=True, timeout=120,
+    )  # fmt: skip
+    with av.open(str(src)) as i, av.open(str(cap), "w", format="mpegts") as o:
+        vs = o.add_stream_from_template(i.streams.video[0])
+        o.add_stream("aac", rate=48000)  # declared, never written
+        for p in i.demux(i.streams.video[0]):
+            if p.dts is None:
+                continue
+            p.stream = vs
+            o.mux(p)
+    remux_to_mp4(str(cap), str(out))
+    info = _probe(out)
+    assert [s["codec_type"] for s in info["streams"]] == ["video"]
+    assert _packets(info)["video"] == _packets(_probe(src))["video"]
+    assert _decodes_cleanly(out)
+
+
+@pytest.mark.skipif(not _ffmpeg_has("libx264"), reason="needs ffmpeg with libx264")
+def test_a_packet_the_muxer_refuses_is_skipped_not_fatal(tmp_path, monkeypatch):
+    # One refused packet (a timestamp that steps back) must not throw away the
+    # rest of the recording. PyAV raises a different FFmpegError subclass for
+    # it in different versions; the refusal here is that common base.
+    import av
+
+    ts, out = tmp_path / "rec.mp4.ts", tmp_path / "rec.mp4"
+    _make_ts(ts, "libx264")
+    real_open = av.open
+
+    class _Refuses:
+        def __init__(self, container):
+            self._c, self._n = container, 0
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+        def __enter__(self):
+            self._c.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._c.__exit__(*exc)
+
+        def mux(self, packet):
+            self._n += 1
+            if self._n == 5:
+                raise av.FFmpegError(22, "Invalid argument")
+            return self._c.mux(packet)
+
+    def _open(path, mode="r", **kw):
+        container = real_open(path, mode, **kw)
+        return _Refuses(container) if mode == "w" else container
+
+    monkeypatch.setattr(av, "open", _open)
+    remux_to_mp4(str(ts), str(out))
+    monkeypatch.setattr(av, "open", real_open)
+    got, src = _packets(_probe(out)), _packets(_probe(ts))
+    assert sum(got.values()) == sum(src.values()) - 1
+    assert _decodes_cleanly(out)

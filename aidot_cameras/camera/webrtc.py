@@ -273,7 +273,7 @@ class WebRTCSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         # Last: an MP4 recording is converted from its MPEG-TS capture, which
         # recorder.stop() above closed. The camera is released by now, so the
         # copy holds nothing open; stop() still returns with the file there.
-        from .recording import Mp4CopyRecorder
+        from .recording import TsCopyRecorder
 
-        if isinstance(self._recorder, Mp4CopyRecorder):
+        if isinstance(self._recorder, TsCopyRecorder):
             await self._recorder.wait_converted()

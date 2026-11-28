@@ -3208,8 +3208,8 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
         )
     finally:
         # A recorder that took the file closes it; nobody else will.
-        if _rec_file is not None and getattr(ps, "recorder", None) is None:
-            _rec_file.close()
+        if getattr(ps, "recorder", None) is None:
+            await _release_unused_capture(_rec_file, ps.output_path)
     if ps._sd_playback is not None and ps.recorder is not None:
         from .sd_playback import H265AccessUnits
 
@@ -3251,9 +3251,9 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
         # An MP4 capture is converted after the camera is let go (see
         # recording.Mp4CopyRecorder); a failed open's is empty and only
         # removed.
-        from .recording import Mp4CopyRecorder
+        from .recording import TsCopyRecorder
 
-        if isinstance(ps.recorder, Mp4CopyRecorder):
+        if isinstance(ps.recorder, TsCopyRecorder):
             await ps.recorder.wait_converted()
 
     ps._abort_open = _abort_open
@@ -4777,6 +4777,24 @@ async def _dtls_open_ice_candidates_and_connect(
         )
     )
     return None
+
+
+async def _release_unused_capture(fh, output_path) -> None:
+    """Close a capture file no recorder took. An MP4 target's capture is also
+    removed: it is a new, empty file beside the target (recording.open_capture),
+    and left there it would push the next recording's capture to the next free
+    name. A .ts target is the output itself, left as it always was."""
+    if fh is None:
+        return
+    fh.close()
+    if fh.name == str(output_path):
+        return
+    import os
+
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, os.unlink, fh.name)
+    except OSError:
+        pass
 
 
 async def _open_ts_output(path):
