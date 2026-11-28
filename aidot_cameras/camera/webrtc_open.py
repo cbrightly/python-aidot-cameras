@@ -1610,10 +1610,13 @@ async def _dtls_open_head(self, ps: _DtlsOpenState) -> None:
         cameras record with ffmpeg ``-c copy``.  DTLS cameras recording to
         MPEG-TS (``.ts``/``.m2ts``/``.mts``) copy the camera's H.264 as-is,
         with its audio as 48 kHz AAC - the same mux Home Assistant's DTLS
-        path uses; other containers go through aiortc's MediaRecorder,
+        path uses.  ``.mp4``/``.m4v``/``.mov`` record the same way into
+        ``<output_path>.ts`` and are copied into the requested container
+        when the session stops (still no re-encode; the MPEG-TS is kept if
+        that fails).  Other containers go through aiortc's MediaRecorder,
         which re-encodes and, sharing the track queues, keeps only about
-        half the frames when ``on_frame`` is also set - prefer ``.ts``.
-        ``.ts`` is streamable via vlc/ffplay.
+        half the frames when ``on_frame`` is also set - prefer ``.mp4`` or
+        ``.ts``.  ``.ts`` is streamable via vlc/ffplay while recording.
     max_seconds : float or None
         Stop recording after this many seconds (SDES path: passed as
         ``-t`` to ffmpeg so it exits cleanly).  For DTLS, the caller is
@@ -4770,16 +4773,18 @@ async def _dtls_open_ice_candidates_and_connect(
 
 
 async def _open_ts_output(path):
-    """``path`` opened for the TS recorder in an executor, or None: not a .ts
-    output (the recorder is not ours), or the open failed - the recorder then
-    tries itself and reports the error as it always has."""
-    from .recording import is_ts_path
+    """The MPEG-TS the copy recorder writes for ``path`` (``path`` itself, or
+    ``<path>.ts`` for an MP4 target), opened in an executor, or None: not a
+    copy-recorded output (the recorder is not ours), or the open failed - the
+    recorder then tries itself and reports the error as it always has."""
+    from .recording import copy_record_path
 
-    if not path or not is_ts_path(path):
+    ts_path = copy_record_path(path) if path else None
+    if not ts_path:
         return None
     try:
         return await asyncio.get_running_loop().run_in_executor(
-            None, functools.partial(open, path, "wb")
+            None, functools.partial(open, ts_path, "wb")
         )
     except OSError:
         return None
@@ -4794,19 +4799,27 @@ class _WebRTCOpenMixin:
         MPEG-TS paths copy the camera's own streams (``TsCopyRecorder``): the
         encoded frames are teed before decode, so the recording takes nothing
         from the ``on_frame`` consumer or the audio drain, and nothing is
-        re-encoded. Video is only decoded when ``on_frame`` will read it. Other
-        containers keep aiortc's MediaRecorder, which re-encodes and keeps its
-        known defects (it shares the track queues, so it records about half
-        the frames when ``on_frame`` is set); record to ``.ts`` to avoid them.
+        re-encoded. Video is only decoded when ``on_frame`` will read it.
+        MP4/QuickTime paths record the same way and are converted at stop
+        (``Mp4CopyRecorder``). Other containers keep aiortc's MediaRecorder,
+        which re-encodes and keeps its known defects (it shares the track
+        queues, so it records about half the frames when ``on_frame`` is
+        set); record to ``.mp4`` or ``.ts`` to avoid them.
         ``None`` when there is nothing to record or no recorder can be built.
         """
         if not output_path:
             return None
-        from .recording import TsCopyRecorder, is_ts_path
+        from .recording import (
+            Mp4CopyRecorder,
+            TsCopyRecorder,
+            copy_record_path,
+            is_ts_path,
+        )
 
-        if is_ts_path(output_path):
+        if copy_record_path(output_path) is not None:
+            _cls = TsCopyRecorder if is_ts_path(output_path) else Mp4CopyRecorder
             try:
-                recorder = TsCopyRecorder(
+                recorder = _cls(
                     output_path,
                     device_id=getattr(self, "device_id", None),
                     video_codec=video_codec,

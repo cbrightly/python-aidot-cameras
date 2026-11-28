@@ -94,7 +94,9 @@ def test_only_the_first_video_track_is_recorded():
 
 
 def test_other_containers_keep_the_re_encoding_recorder():
-    rec = _client()._attach_file_recorder(_PC(), "/tmp/x.mp4", on_frame=None)
+    # .mp4 left this list on 2026-11-28 (test_mp4_copy_recording); a container
+    # the copy recorder cannot produce still gets aiortc's MediaRecorder.
+    rec = _client()._attach_file_recorder(_PC(), "/tmp/x.mkv", on_frame=None)
     assert type(rec).__name__ == "MediaRecorder"
 
 
@@ -147,7 +149,7 @@ def test_the_recording_file_is_opened_off_the_event_loop(tmp_path, monkeypatch):
         monkeypatch.setattr("builtins.open", _spy)
         fh = await webrtc_open._open_ts_output(str(tmp_path / "clip.part.ts"))
         monkeypatch.setattr("builtins.open", real_open)
-        assert await webrtc_open._open_ts_output(str(tmp_path / "clip.mp4")) is None
+        assert await webrtc_open._open_ts_output(str(tmp_path / "clip.mkv")) is None
         assert await webrtc_open._open_ts_output(None) is None
         return fh
 

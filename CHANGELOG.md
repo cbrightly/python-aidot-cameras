@@ -6,6 +6,17 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Changed
+- **A DTLS recording to `.mp4` is copied, not re-encoded.** Only MPEG-TS
+  outputs used the copy recorder; any other suffix, `.mp4` included, went
+  through aiortc's MediaRecorder, which decodes and re-encodes with libx264 and
+  was measured keeping about half the frames. An `.mp4`, `.m4v` or `.mov`
+  `output_path` now records through the same copy mux into `<path>.ts` and is
+  copied into the requested container with ffmpeg (`-c copy`, `+faststart`,
+  HEVC tagged `hvc1`) when the session stops, so the file opens in any common
+  player. If that conversion fails the `.ts` is kept and named in a WARNING.
+  `.ts` recordings and other containers are unchanged.
+
 ### Documentation
 - **`async_sleep_camera()` does not make a battery camera sleep sooner.** Its
   docstring said it sent the camera "back to sleep now". Measured on three
