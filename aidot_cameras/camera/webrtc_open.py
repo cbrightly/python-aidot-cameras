@@ -1610,10 +1610,13 @@ async def _dtls_open_head(self, ps: _DtlsOpenState) -> None:
         cameras record with ffmpeg ``-c copy``.  DTLS cameras recording to
         MPEG-TS (``.ts``/``.m2ts``/``.mts``) copy the camera's H.264 as-is,
         with its audio as 48 kHz AAC - the same mux Home Assistant's DTLS
-        path uses; other containers go through aiortc's MediaRecorder,
+        path uses.  ``.mp4``/``.m4v``/``.mov`` record the same way into
+        ``<output_path>.ts`` and are copied into the requested container
+        when the session stops (still no re-encode; the MPEG-TS is kept if
+        that fails).  Other containers go through aiortc's MediaRecorder,
         which re-encodes and, sharing the track queues, keeps only about
-        half the frames when ``on_frame`` is also set - prefer ``.ts``.
-        ``.ts`` is streamable via vlc/ffplay.
+        half the frames when ``on_frame`` is also set - prefer ``.mp4`` or
+        ``.ts``.  ``.ts`` is streamable via vlc/ffplay while recording.
     max_seconds : float or None
         Stop recording after this many seconds (SDES path: passed as
         ``-t`` to ffmpeg so it exits cleanly).  For DTLS, the caller is
@@ -3205,8 +3208,8 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
         )
     finally:
         # A recorder that took the file closes it; nobody else will.
-        if _rec_file is not None and getattr(ps, "recorder", None) is None:
-            _rec_file.close()
+        if getattr(ps, "recorder", None) is None:
+            await _release_unused_capture(_rec_file, ps.output_path)
     if ps._sd_playback is not None and ps.recorder is not None:
         from .sd_playback import H265AccessUnits
 
@@ -3245,6 +3248,13 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
                     exc_info=True,
                 )
         await ps.pc.close()
+        # An MP4 capture is converted after the camera is let go (see
+        # recording.Mp4CopyRecorder); a failed open's is empty and only
+        # removed.
+        from .recording import TsCopyRecorder
+
+        if isinstance(ps.recorder, TsCopyRecorder):
+            await ps.recorder.wait_converted()
 
     ps._abort_open = _abort_open
 
@@ -4769,17 +4779,37 @@ async def _dtls_open_ice_candidates_and_connect(
     return None
 
 
-async def _open_ts_output(path):
-    """``path`` opened for the TS recorder in an executor, or None: not a .ts
-    output (the recorder is not ours), or the open failed - the recorder then
-    tries itself and reports the error as it always has."""
-    from .recording import is_ts_path
+async def _release_unused_capture(fh, output_path) -> None:
+    """Close a capture file no recorder took. An MP4 target's capture is also
+    removed: it is a new, empty file beside the target (recording.open_capture),
+    and left there it would push the next recording's capture to the next free
+    name. A .ts target is the output itself, left as it always was."""
+    if fh is None:
+        return
+    fh.close()
+    if fh.name == str(output_path):
+        return
+    import os
 
-    if not path or not is_ts_path(path):
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, os.unlink, fh.name)
+    except OSError:
+        pass
+
+
+async def _open_ts_output(path):
+    """The MPEG-TS the copy recorder writes for ``path`` (``path`` itself, or
+    a new file beside an MP4 target - see recording.open_capture), opened in
+    an executor, or None: not a copy-recorded output (the recorder is not
+    ours), or the open failed - the recorder then tries itself and reports the
+    error as it always has."""
+    from .recording import copy_record_path, open_capture
+
+    if not path or copy_record_path(path) is None:
         return None
     try:
         return await asyncio.get_running_loop().run_in_executor(
-            None, functools.partial(open, path, "wb")
+            None, open_capture, path
         )
     except OSError:
         return None
@@ -4794,19 +4824,27 @@ class _WebRTCOpenMixin:
         MPEG-TS paths copy the camera's own streams (``TsCopyRecorder``): the
         encoded frames are teed before decode, so the recording takes nothing
         from the ``on_frame`` consumer or the audio drain, and nothing is
-        re-encoded. Video is only decoded when ``on_frame`` will read it. Other
-        containers keep aiortc's MediaRecorder, which re-encodes and keeps its
-        known defects (it shares the track queues, so it records about half
-        the frames when ``on_frame`` is set); record to ``.ts`` to avoid them.
+        re-encoded. Video is only decoded when ``on_frame`` will read it.
+        MP4/QuickTime paths record the same way and are converted at stop
+        (``Mp4CopyRecorder``). Other containers keep aiortc's MediaRecorder,
+        which re-encodes and keeps its known defects (it shares the track
+        queues, so it records about half the frames when ``on_frame`` is
+        set); record to ``.mp4`` or ``.ts`` to avoid them.
         ``None`` when there is nothing to record or no recorder can be built.
         """
         if not output_path:
             return None
-        from .recording import TsCopyRecorder, is_ts_path
+        from .recording import (
+            Mp4CopyRecorder,
+            TsCopyRecorder,
+            copy_record_path,
+            is_ts_path,
+        )
 
-        if is_ts_path(output_path):
+        if copy_record_path(output_path) is not None:
+            _cls = TsCopyRecorder if is_ts_path(output_path) else Mp4CopyRecorder
             try:
-                recorder = TsCopyRecorder(
+                recorder = _cls(
                     output_path,
                     device_id=getattr(self, "device_id", None),
                     video_codec=video_codec,

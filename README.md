@@ -116,6 +116,13 @@ session = await device_client.async_open_webrtc_stream(
 await session.stop()
 ```
 
+`.ts` and `.mp4` (also `.m4v`, `.mov`) recordings copy the camera's own video and
+audio without re-encoding. On a DTLS camera an `.mp4` is recorded as an
+MPEG-TS beside it (`<path>.ts`, never over an existing file) and becomes a
+faststart MP4 when the session stops, after the camera is released (the `.ts`
+is kept if that step fails); SDES cameras write it directly with ffmpeg. Other
+containers re-encode and can drop frames.
+
 `on_frame` receives a PyAV `av.VideoFrame` and is **DTLS-only**: SDES cameras
 (A001513, A001064) are decoded out of process, so it never fires for them and
 no error is raised.

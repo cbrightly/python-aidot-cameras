@@ -270,3 +270,10 @@ class WebRTCSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             await asyncio.wait_for(self._mqtt_fut, timeout=_STOP_MQTT_WAIT_S)
         except Exception:
             _LOGGER.debug("swallowed exception in %s", "_stop_once", exc_info=True)
+        # Last: an MP4 recording is converted from its MPEG-TS capture, which
+        # recorder.stop() above closed. The camera is released by now, so the
+        # copy holds nothing open; stop() still returns with the file there.
+        from .recording import TsCopyRecorder
+
+        if isinstance(self._recorder, TsCopyRecorder):
+            await self._recorder.wait_converted()
