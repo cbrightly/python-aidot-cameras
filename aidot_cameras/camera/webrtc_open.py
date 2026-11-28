@@ -3248,6 +3248,13 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
                     exc_info=True,
                 )
         await ps.pc.close()
+        # An MP4 capture is converted after the camera is let go (see
+        # recording.Mp4CopyRecorder); a failed open's is empty and only
+        # removed.
+        from .recording import Mp4CopyRecorder
+
+        if isinstance(ps.recorder, Mp4CopyRecorder):
+            await ps.recorder.wait_converted()
 
     ps._abort_open = _abort_open
 
@@ -4774,17 +4781,17 @@ async def _dtls_open_ice_candidates_and_connect(
 
 async def _open_ts_output(path):
     """The MPEG-TS the copy recorder writes for ``path`` (``path`` itself, or
-    ``<path>.ts`` for an MP4 target), opened in an executor, or None: not a
-    copy-recorded output (the recorder is not ours), or the open failed - the
-    recorder then tries itself and reports the error as it always has."""
-    from .recording import copy_record_path
+    a new file beside an MP4 target - see recording.open_capture), opened in
+    an executor, or None: not a copy-recorded output (the recorder is not
+    ours), or the open failed - the recorder then tries itself and reports the
+    error as it always has."""
+    from .recording import copy_record_path, open_capture
 
-    ts_path = copy_record_path(path) if path else None
-    if not ts_path:
+    if not path or copy_record_path(path) is None:
         return None
     try:
         return await asyncio.get_running_loop().run_in_executor(
-            None, functools.partial(open, ts_path, "wb")
+            None, open_capture, path
         )
     except OSError:
         return None

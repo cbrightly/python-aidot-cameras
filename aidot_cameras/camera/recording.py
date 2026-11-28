@@ -14,12 +14,16 @@ the frames lost, a 640x480 crop when audio reached it first, aiortc's false
 no audio arrived.
 
 An MP4 (``.mp4``/``.m4v``) or QuickTime (``.mov``) ``output_path`` records
-through the same copy mux into an MPEG-TS beside it (``<output_path>.ts``), and
-``stop()`` then copies that file's streams into the requested container with
-ffmpeg (``-c copy``, ``+faststart``): still nothing re-encoded, and a file that
-plays from its first byte. If that last step fails, the MPEG-TS is kept and
-named in a WARNING rather than lost. MediaRecorder is still used for every other
-container.
+through the same copy mux into an MPEG-TS beside it (``<output_path>.ts``, or
+the first free ``<output_path>.<n>.ts``: an existing file is never written
+over), and that file's packets are then copied into the requested container
+with PyAV, in process (``+faststart``, HEVC tagged ``hvc1``): still nothing
+re-encoded, no ffmpeg binary needed, and a file that plays from its first byte.
+The conversion runs after the capture is closed and off the event loop; a
+session starts it after the camera is released and waits for it last, so the
+camera is never held open for it. If it fails, or the capture itself failed to
+write, the MPEG-TS is kept and named in a WARNING rather than lost.
+MediaRecorder is still used for every other container.
 """
 
 from __future__ import annotations
@@ -31,7 +35,6 @@ import queue
 import threading
 from typing import Optional
 
-from .. import settings
 from .protocol import _dtls_av_mux_run
 
 _LOGGER = logging.getLogger(__name__)
@@ -47,11 +50,8 @@ _JOIN_S = 10.0
 
 
 #: File suffixes recorded by copying to MPEG-TS and converting at stop, and the
-#: ffmpeg muxer each is written with.
+#: container each is written as.
 MP4_SUFFIXES = {".mp4": "mp4", ".m4v": "mp4", ".mov": "mov"}
-#: Ceiling for the conversion at stop: a stream copy, so seconds even for an
-#: hour of video; this only bounds a wedged ffmpeg.
-_REMUX_TIMEOUT_S = 300.0
 
 
 def is_ts_path(path: str) -> bool:
@@ -66,8 +66,9 @@ def is_mp4_path(path: str) -> bool:
 
 def copy_record_path(path: str) -> Optional[str]:
     """The MPEG-TS file the copy mux writes for ``path``: ``path`` itself for
-    a .ts, ``<path>.ts`` for an MP4/QuickTime target, None for any other
-    container (aiortc's MediaRecorder records those)."""
+    a .ts, ``<path>.ts`` for an MP4/QuickTime target (open_capture takes the
+    first free variant of it), None for any other container (aiortc's
+    MediaRecorder records those)."""
     if is_ts_path(path):
         return str(path)
     if is_mp4_path(path):
@@ -75,86 +76,76 @@ def copy_record_path(path: str) -> Optional[str]:
     return None
 
 
-def _muxer(path: str) -> str:
-    return MP4_SUFFIXES.get(os.path.splitext(str(path))[1].lower(), "mp4")
+def open_capture(path: str):
+    """Open the MPEG-TS the copy mux writes for ``path`` (blocking; run it in
+    an executor). A .ts target is opened as it always was. For an MP4 target
+    the capture is a new file beside it, created exclusively: ``<path>.ts``,
+    else ``<path>.1.ts``, ``<path>.2.ts``..., so a file already there - say a
+    capture an earlier failed conversion kept - is never written over. The
+    file's ``name`` is the capture's path."""
+    ts_path = copy_record_path(path)
+    if ts_path is None:
+        raise ValueError(f"not a copy-recorded path: {path!r}")
+    if is_ts_path(path):
+        return open(ts_path, "wb")  # the recorder closes it
+    stem = ts_path[: -len(".ts")]
+    for n in range(1000):
+        candidate = ts_path if n == 0 else f"{stem}.{n}.ts"
+        try:
+            return open(candidate, "xb")  # the recorder closes it
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"no free capture name beside {path!r}")
 
 
-def remux_argv(
-    binary: str,
-    ts_path: str,
-    out_path: str,
-    video_codec: Optional[str],
-    fmt: Optional[str] = None,
-) -> "list[str]":
-    """The ffmpeg command that copies a recording's streams from MPEG-TS into
-    ``out_path``. The muxer is named (``fmt``, else from ``out_path``'s
-    suffix), so a temporary name needs no media suffix. Pure, so testable.
-
-    HEVC is tagged hvc1, the tag Apple's players require; ffmpeg's default
-    hev1 does not play there. AAC from MPEG-TS gets the bitstream filter the
-    MP4 muxer needs (ffmpeg would insert it itself; named so it always is).
-    """
-    fmt = fmt or _muxer(out_path)
-    argv = [
-        binary,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-i",
-        ts_path,
-        "-map",
-        "0:v:0?",
-        "-map",
-        "0:a:0?",
-        "-c",
-        "copy",
-    ]
-    if (video_codec or "").lower() in ("hevc", "h265"):
-        argv += ["-tag:v", "hvc1"]
-    argv += ["-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", "-f", fmt]
-    return [*argv, out_path]
-
-
-def remux_to_mp4(
-    ts_path: str,
-    out_path: str,
-    video_codec: Optional[str] = "h264",
-    binary: Optional[str] = None,
-) -> bool:
-    """Copy ``ts_path``'s streams into ``out_path`` (blocking; run it in an
-    executor). Written beside the target and renamed into place, so
-    ``out_path`` is either the whole file or untouched. True on success."""
-    import subprocess
+def remux_to_mp4(ts_path: str, out_path: str) -> bool:
+    """Copy ``ts_path``'s video and audio packets into ``out_path`` (MP4 or
+    QuickTime, by suffix) without re-encoding (blocking; run it in an
+    executor). HEVC is tagged hvc1, the tag Apple's players require; the MP4
+    muxer converts the ADTS AAC itself. Written beside the target and renamed
+    into place, so ``out_path`` is either the whole file or untouched. True on
+    success; any failure is logged at DEBUG and returns False."""
+    import av
 
     part = f"{out_path}.part"
-    argv = remux_argv(
-        binary or settings.read("AIDOT_FFMPEG"),
-        ts_path,
-        part,
-        video_codec,
-        fmt=_muxer(out_path),
-    )
+    fmt = MP4_SUFFIXES.get(os.path.splitext(str(out_path))[1].lower(), "mp4")
     try:
-        done = subprocess.run(argv, capture_output=True, timeout=_REMUX_TIMEOUT_S)
-    except (OSError, subprocess.SubprocessError) as exc:
-        _LOGGER.debug("recording conversion to %s did not run: %r", out_path, exc)
-        done = None
-    if done is not None and done.returncode == 0 and os.path.getsize(part) > 0:
+        with av.open(ts_path) as src:
+            picked = [
+                s
+                for s in (
+                    next(iter(src.streams.video), None),
+                    next(iter(src.streams.audio), None),
+                )
+                if s is not None
+            ]
+            if not picked:
+                raise ValueError("no video or audio stream")
+            with av.open(
+                part, "w", format=fmt, options={"movflags": "+faststart"}
+            ) as dst:
+                out = {}
+                for stream in picked:
+                    copy = dst.add_stream_from_template(stream)
+                    if stream.type == "video" and stream.codec_context.name == "hevc":
+                        copy.codec_tag = "hvc1"
+                    out[stream.index] = copy
+                for packet in src.demux(*picked):
+                    if packet.dts is None:  # the demuxer's end-of-stream flush
+                        continue
+                    packet.stream = out[packet.stream.index]
+                    dst.mux(packet)
+        if os.path.getsize(part) <= 0:
+            raise ValueError("empty output")
         os.replace(part, out_path)
         return True
-    if done is not None:
-        _LOGGER.debug(
-            "recording conversion to %s failed rc=%s: %s",
-            out_path,
-            done.returncode,
-            done.stderr.decode("utf-8", "replace")[-300:],
-        )
-    try:
-        os.unlink(part)
-    except OSError:
-        pass
-    return False
+    except Exception as exc:  # any failure keeps the capture
+        _LOGGER.debug("recording conversion to %s failed: %r", out_path, exc)
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        return False
 
 
 class TsCopyRecorder:
@@ -184,7 +175,7 @@ class TsCopyRecorder:
         self._state: dict = {}
         self._stopped = False
         # Set when stop() leaves the file for _finish_late to close.
-        self._finishing_late = False
+        self._late: Optional[asyncio.Future] = None
         # Called first thing in stop(), for whoever still holds packets for
         # this recording (the SD playback tap's reorder buffer).
         self.on_stop: "list" = []
@@ -237,8 +228,7 @@ class TsCopyRecorder:
                 self._path,
                 _JOIN_S,
             )
-            self._finishing_late = True
-            loop.run_in_executor(None, self._finish_late)
+            self._late = loop.run_in_executor(None, self._finish_late)
             return
         self._close()
 
@@ -261,12 +251,18 @@ class TsCopyRecorder:
 
 class Mp4CopyRecorder(TsCopyRecorder):
     """Record like :class:`TsCopyRecorder`, into an MPEG-TS beside ``path``
-    (see :func:`copy_record_path`), and at stop copy its streams into ``path``
-    (MP4 or QuickTime, by suffix) with ffmpeg; nothing is re-encoded.
+    (see :func:`open_capture`), and convert it into ``path`` (MP4 or
+    QuickTime, by suffix) once the capture is closed; nothing is re-encoded.
 
-    On success the MPEG-TS is removed. On failure it is kept and named in a
-    WARNING, so a recording is never lost to the conversion. A capture that
-    got no data (an open that failed) is removed without a word.
+    ``stop()`` closes the capture as TsCopyRecorder's does and starts the
+    conversion in the background; :meth:`wait_converted` waits for it. A
+    session calls them apart, releasing the camera in between, so the camera
+    is not held open while the file is copied.
+
+    On success the MPEG-TS is removed. On failure, or when the capture itself
+    failed to write, it is kept and named in a WARNING, so a recording is
+    never lost to the conversion. A capture that got no data (an open that
+    failed) is removed without a word.
     """
 
     def __init__(
@@ -276,23 +272,41 @@ class Mp4CopyRecorder(TsCopyRecorder):
         video_codec: Optional[str] = "h264",
         file=None,
     ) -> None:
+        if not is_mp4_path(path):
+            # A .ts target is TsCopyRecorder's: converting it "into itself"
+            # would delete the recording.
+            raise ValueError(f"not an MP4 or QuickTime path: {path!r}")
         self.final_path = str(path)
+        if file is None:
+            file = open_capture(path)
+        self._converted: Optional[asyncio.Future] = None
         super().__init__(
-            copy_record_path(path) or f"{path}.ts",
-            device_id=device_id,
-            video_codec=video_codec,
-            file=file,
+            file.name, device_id=device_id, video_codec=video_codec, file=file
         )
 
     async def stop(self) -> None:
-        """Finish the MPEG-TS, then convert it to the requested container.
-        Idempotent."""
+        """Finish and close the MPEG-TS, then start converting it (see
+        :meth:`wait_converted`). Idempotent."""
         if self._stopped:
             return
         await super().stop()
-        if self._finishing_late:
-            return  # _finish_late converts once the mux thread has closed it
-        await asyncio.get_running_loop().run_in_executor(None, self._convert)
+        if self._late is None:
+            self._converted = asyncio.get_running_loop().run_in_executor(
+                None, self._convert
+            )
+        # Else _finish_late converts once the mux thread has let go of the
+        # file. That is the same late case stop() already does not wait for,
+        # and wait_converted does not either.
+
+    async def wait_converted(self) -> None:
+        """Wait for the conversion stop() started, if any. Safe to call more
+        than once and from more than one caller; never raises."""
+        if self._converted is None:
+            return
+        try:
+            await asyncio.shield(self._converted)
+        except Exception:
+            _LOGGER.debug("recording conversion task failed", exc_info=True)
 
     def _finish_late(self) -> None:
         super()._finish_late()
@@ -300,6 +314,11 @@ class Mp4CopyRecorder(TsCopyRecorder):
 
     def _convert(self) -> None:
         ts_path = self._path
+        if self._state.get("failed"):
+            # _close has said the write failed, naming this file. Converting a
+            # truncated capture would need its size again in free space, and
+            # deleting it would lose what was written: keep it as it is.
+            return
         try:
             size = os.path.getsize(ts_path)
         except OSError:
@@ -310,7 +329,7 @@ class Mp4CopyRecorder(TsCopyRecorder):
             except OSError:
                 pass
             return
-        if remux_to_mp4(ts_path, self.final_path, self._video_codec):
+        if remux_to_mp4(ts_path, self.final_path):
             try:
                 os.unlink(ts_path)
             except OSError:
