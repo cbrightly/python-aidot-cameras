@@ -6,6 +6,16 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **DTLS sessions are held to DTLS 1.2 at most.** cryptography 51 ships
+  wheels built on OpenSSL 4.1, which adds DTLS 1.3 and offers it by default.
+  The vendored aiortc set no upper bound, so two peers that both had it
+  negotiated 1.3 and the session never connected (the certificate-pinning E2E
+  tests failed with "ICE connection not established"). The cameras speak DTLS
+  1.0 and 1.2 only; a context built for an aidot camera session is now capped
+  at 1.2, so the ClientHello the camera sees is the same as before. Other
+  aiortc peer connections in the process keep their own settings.
+
 ### Changed
 - **A busy camera nobody is watching is let go.** When a camera's viewers
   are all taken (the AiDot app, an Alexa screen) it refuses an open with
