@@ -1643,38 +1643,42 @@ def _open_failure_reason(exc: BaseException) -> str:
     return _sh.END_OPEN_FAILED
 
 
-async def _busy_and_unwatched(self, ps: Any, serve_url: Any, now: float) -> bool:
-    """Whether a busy refusal should end this keepalive (``_busy_yield_due``).
+async def _busy_and_unwatched(
+    self, serve_url: Any, last_known_viewer: float, ever_viewed: bool, now: float
+) -> "tuple[bool, bool]":
+    """Whether a busy refusal should end this keepalive (``_busy_yield_due``),
+    and whether a viewer was found watching.
 
     Called when the camera refused an open as busy: its viewers are all taken
     by something else. Asks whether anyone here is watching only when a
     release window is set, so a camera kept warm for good (window <= 0)
     retries exactly as before with no extra queries, and a stdout serve
-    (go2rtc owns its lifecycle) is never asked. A viewer found here counts
-    for the keepalive, as one found while serving does: ``ps`` carries
-    ``_last_known_viewer`` (on the clock ``now`` is read from) and
-    ``_ever_viewed``.
+    (go2rtc owns its lifecycle, no serve port) is never asked.
+    ``last_known_viewer`` is on the clock ``now`` is read from. A viewer found
+    here counts for the keepalive as one found while serving does, so the
+    caller records it.
     """
     idle = self._resolve_idle_secs()
     if idle <= 0:
-        return False
+        return False, False
     port = _sdes_serve_port(serve_url)
     if port is None:
-        return False
+        return False, False
     present = await self._viewer_present(port)
     if present:
-        ps._last_known_viewer = now
-        ps._ever_viewed = True
-        return False
-    return _busy_yield_due(
-        present,
-        ps._last_known_viewer,
-        now,
-        idle,
-        battery=bool(getattr(self, "is_battery_camera", False)),
-        unknown_cap_s=_battery_unknown_release_s(),
-        viewer_seen=ps._ever_viewed,
-        startup_grace_s=_stream_startup_grace_s(),
+        return False, True
+    return (
+        _busy_yield_due(
+            present,
+            last_known_viewer,
+            now,
+            idle,
+            battery=bool(getattr(self, "is_battery_camera", False)),
+            unknown_cap_s=_battery_unknown_release_s(),
+            viewer_seen=ever_viewed,
+            startup_grace_s=_stream_startup_grace_s(),
+        ),
+        False,
     )
 
 
@@ -1742,12 +1746,16 @@ async def _dtls_serve_loop_open_attempt(
         # of a retry that would take the camera back from the viewer that
         # has it (the AiDot app, an Alexa screen) the moment it lets go.
         if isinstance(exc, AidotCameraBusy):
+            _now = ps.loop.time()
             try:
-                _yield = await _busy_and_unwatched(
-                    self, ps, ps.serve_url, ps.loop.time()
+                _yield, _watched = await _busy_and_unwatched(
+                    self, ps.serve_url, ps._last_known_viewer, ps._ever_viewed, _now
                 )
             except asyncio.CancelledError:
                 return _PhaseReturn(None)
+            if _watched:
+                ps._last_known_viewer = _now
+                ps._ever_viewed = True
             if _yield:
                 _LOGGER.info(
                     "DTLS serve: %s is busy (%s) and nobody here is watching"
@@ -2560,12 +2568,20 @@ async def _sdes_keepalive_open_attempt(
         #
         # With nobody here watching, stop instead: a retry would take the
         # camera back from the viewer that has it the moment it lets go.
+        _now = time.monotonic()
         try:
-            _yield = await _busy_and_unwatched(
-                self, ps, self._keepalive_rtsp_url, time.monotonic()
+            _yield, _watched = await _busy_and_unwatched(
+                self,
+                self._keepalive_rtsp_url,
+                ps._last_known_viewer,
+                ps._ever_viewed,
+                _now,
             )
         except asyncio.CancelledError:
             return _PhaseReturn(None)
+        if _watched:
+            ps._last_known_viewer = _now
+            ps._ever_viewed = True
         if _yield:
             _LOGGER.info(
                 "SDES keepalive: camera %s is busy (%s) and nobody here is"
