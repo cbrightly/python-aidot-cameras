@@ -7,6 +7,17 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ## [Unreleased]
 
 ### Changed
+- **A busy camera nobody is watching is let go.** When a camera's viewers
+  are all taken (the AiDot app, an Alexa screen) it refuses an open with
+  `-50002` / `-50015`, and both keepalive loops retried that forever on a flat
+  wait with no look for a viewer in between. A keepalive nobody was watching
+  (a start-up warm-up, a view long closed) took the camera back the moment the
+  other viewer let go, and that viewer was refused when it next asked. A busy
+  refusal now goes by the idle release's rule: with a release window set and
+  no viewer known for it (at least `AIDOT_STREAM_STARTUP_GRACE_S` until one has
+  been seen), the keepalive goes dormant and says so at INFO, and the next view
+  starts it again. A window of 0 retries as before, as does a camera someone is
+  watching or one whose viewers cannot be counted (mains).
 - **A DTLS recording to `.mp4` is copied, not re-encoded.** Only MPEG-TS
   outputs used the copy recorder; any other suffix, `.mp4` included, went
   through aiortc's MediaRecorder, which decodes and re-encodes with libx264 and

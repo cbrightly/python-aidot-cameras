@@ -1435,6 +1435,47 @@ def _idle_release_due(
     return (now - last_consumer) > _window
 
 
+def _busy_yield_due(
+    present,
+    last_known_viewer: float,
+    now: float,
+    idle_secs: "Optional[float]",
+    *,
+    battery: bool = False,
+    unknown_cap_s: "Optional[float]" = None,
+    viewer_seen: bool = True,
+    startup_grace_s: float = 0.0,
+) -> bool:
+    """Whether a keepalive the camera refused as busy should stop asking.
+
+    A busy refusal (-50002 / -50015) means the camera's viewers are all taken,
+    by the AiDot app, an Alexa screen or another client. The keepalive loops
+    retry it on a flat wait (AIDOT_BUSY_RETRY_S, AIDOT_BUSY_BACKOFF_S), so one
+    that nobody here is watching takes the camera back the moment the other
+    viewer lets go, and that viewer is refused when it next asks.
+
+    Stop asking on the same rule that releases a served session with no
+    viewer (``_idle_release_due``): a release window is set (``idle_secs`` > 0;
+    <= 0 or None keeps the never-release choice and retries as before), and no
+    viewer has been known present for it. ``last_known_viewer`` is the last
+    time one was, in any session of this keepalive, or the keepalive's start
+    if none ever was; until one has been seen (``viewer_seen``) the window is
+    at least ``startup_grace_s``. Unknown never stops a mains camera, and stops
+    a battery camera after ``unknown_cap_s``. Pure."""
+    if idle_secs is None or idle_secs <= 0:
+        return False
+    return _idle_release_due(
+        present,
+        last_known_viewer,
+        now,
+        idle_secs,
+        battery=battery,
+        unknown_cap_s=unknown_cap_s,
+        viewer_seen=viewer_seen,
+        startup_grace_s=startup_grace_s,
+    )
+
+
 def _battery_cap_spans_sessions_due(
     battery: bool,
     unknown_cap_s: "Optional[float]",
