@@ -6,7 +6,32 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **DTLS sessions are held to DTLS 1.2 at most.** cryptography 51 ships
+  wheels built on OpenSSL 4.1, which offers DTLS 1.3 by default with a
+  post-quantum key share, making the library's ClientHello about 1650 bytes.
+  The vendored aiortc sends each datagram with a 1500-byte read, so the hello
+  went out cut short and was never answered: where the library is the DTLS
+  client (role reversal) the session never connected. The cameras speak DTLS
+  1.0 and 1.2 only; a context built for an aidot camera session is now capped
+  at 1.2, whose hello has no key share and is under 200 bytes, the same hello
+  the cameras saw before. Other aiortc peer connections in the process keep
+  their own settings. The E2E fake DTLS camera is capped at 1.2 the same way,
+  as a real camera is; uncapped under OpenSSL 4.1 it sent the same oversized
+  hello, which failed the five certificate-pinning E2E tests.
+
 ### Changed
+- **A busy camera nobody is watching is let go.** When a camera's viewers
+  are all taken (the AiDot app, an Alexa screen) it refuses an open with
+  `-50002` / `-50015`, and both keepalive loops retried that forever on a flat
+  wait with no look for a viewer in between. A keepalive nobody was watching
+  (a start-up warm-up, a view long closed) took the camera back the moment the
+  other viewer let go, and that viewer was refused when it next asked. A busy
+  refusal now goes by the idle release's rule: with a release window set and
+  no viewer known for it (at least `AIDOT_STREAM_STARTUP_GRACE_S` until one has
+  been seen), the keepalive goes dormant and says so at INFO, and the next view
+  starts it again. A window of 0 retries as before, as does a camera someone is
+  watching or one whose viewers cannot be counted (mains).
 - **A DTLS recording to `.mp4` is copied, not re-encoded.** Only MPEG-TS
   outputs used the copy recorder; any other suffix, `.mp4` included, went
   through aiortc's MediaRecorder, which decodes and re-encodes with libx264 and

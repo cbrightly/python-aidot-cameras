@@ -1551,6 +1551,88 @@ class _DtlsOpenState:
     _answer_inserted: "Any" = dataclasses.field(init=False)  # offer_and_answer
 
 
+def _install_dtls_version_patch() -> None:
+    """Scope aiortc's DTLS versions to what the cameras speak: 1.0 to 1.2.
+
+    Applied once per process, to certificates tagged ``_aidot_dtls10`` (an
+    aidot camera session's); every other aiortc peer connection in the
+    process keeps aiortc's own settings.
+    """
+    # Allow DTLS 1.0 client hellos.  An A001513, and likely other
+    # KVS-derived camera firmware sends DTLS 1.0 ClientHello (0xfeff).
+    # OpenSSL 3.x disables DTLS 1.0 by default, so aiortc's SSL context
+    # aborts the handshake immediately ("Unexpected EOF") without
+    # responding.  Monkey-patch RTCCertificate._create_ssl_context to
+    # set the min protocol version to DTLS 1.0.  Safe: A000088 cameras
+    # that negotiate DTLS 1.2 still get DTLS 1.2; this only widens
+    # the floor.
+    try:
+        from aidot_cameras._vendor.aiortc.rtcdtlstransport import (
+            RTCCertificate as _AidotRTCCert,
+        )
+
+        if not getattr(_AidotRTCCert, "_aidot_dtls10_patched", False):
+            _orig_create_ctx = _AidotRTCCert._create_ssl_context
+            _DTLS1_VERSION = 0xFEFF  # not exposed in pyOpenSSL; raw OpenSSL constant
+            _DTLS1_2_VERSION = 0xFEFD  # likewise
+
+            def _aidot_create_ssl_context(self, srtp_profiles):
+                try:
+                    _ctx = _orig_create_ctx(self, srtp_profiles)
+                except TypeError:
+                    # Older pyOpenSSL (<24) requires OpenSSL.crypto.X509
+                    # / PKey for use_certificate / use_privatekey, but
+                    # aiortc 1.14 passes cryptography objects directly,
+                    # raising "cert must be an X509 instance".  This hit
+                    # on a Pi deployment and crashed every DTLS attempt
+                    # in RTCPeerConnection.__connect().  Convert the
+                    # cert/key to legacy pyOpenSSL types in place
+                    # (idempotent via isinstance) and retry the original
+                    # builder so its cipher list, SRTP profiles and
+                    # verify settings are preserved.  Keeps DTLS working
+                    # across pyOpenSSL versions (HA addons may ship old).
+                    from OpenSSL import crypto as _ossl_crypto
+
+                    if not isinstance(self._cert, _ossl_crypto.X509):
+                        self._cert = _ossl_crypto.X509.from_cryptography(self._cert)
+                    if not isinstance(self._key, _ossl_crypto.PKey):
+                        self._key = _ossl_crypto.PKey.from_cryptography_key(self._key)
+                    _ctx = _orig_create_ctx(self, srtp_profiles)
+                # Self-scoped: only lower the DTLS floor for certificates
+                # WE tagged for an aidot camera session (tagged right
+                # after RTCPeerConnection creation below). Other aiortc
+                # peer connections in the same process (e.g. another Home
+                # Assistant integration) use untagged certs and keep the
+                # modern DTLS 1.2 floor - the class-level patch is now a
+                # no-op for them.
+                if getattr(self, "_aidot_dtls10", False):
+                    try:
+                        _ctx.set_min_proto_version(_DTLS1_VERSION)
+                    except Exception as _e:
+                        _LOGGER.warning("DTLS 1.0 enable failed: %s", _e)
+                    # And cap it at DTLS 1.2. OpenSSL 4.1 (in cryptography
+                    # 51's wheels) offers DTLS 1.3 by default, with a
+                    # post-quantum key share that makes our ClientHello about
+                    # 1650 bytes. aiortc sends each datagram with
+                    # bio_read(1500), so that hello went out cut short and no
+                    # peer could answer it: when we are the DTLS client (role
+                    # reversal) the session never connected. Capped at 1.2
+                    # the hello has no key share and is under 200 bytes. The
+                    # cameras speak 1.0 and 1.2 only, so they see the same
+                    # hello as before.
+                    try:
+                        _ctx.set_max_proto_version(_DTLS1_2_VERSION)
+                    except Exception as _e:
+                        _LOGGER.warning("DTLS 1.2 cap failed: %s", _e)
+                return _ctx
+
+            _AidotRTCCert._create_ssl_context = _aidot_create_ssl_context
+            _AidotRTCCert._aidot_dtls10_patched = True
+            _LOGGER.debug("aiortc DTLS min version lowered to 1.0")
+    except Exception as _patch_exc:
+        _LOGGER.warning("DTLS 1.0 patch could not be applied: %s", _patch_exc)
+
+
 async def _dtls_open_head(self, ps: _DtlsOpenState) -> None:
     """Phase of the DTLS open: head.
 
@@ -1768,68 +1850,7 @@ async def _dtls_open_head(self, ps: _DtlsOpenState) -> None:
         # See _install_highport_nomination_patch.
         _install_highport_nomination_patch()
 
-        # Allow DTLS 1.0 client hellos.  An A001513, and likely other
-        # KVS-derived camera firmware sends DTLS 1.0 ClientHello (0xfeff).
-        # OpenSSL 3.x disables DTLS 1.0 by default, so aiortc's SSL context
-        # aborts the handshake immediately ("Unexpected EOF") without
-        # responding.  Monkey-patch RTCCertificate._create_ssl_context to
-        # set the min protocol version to DTLS 1.0.  Safe: A000088 cameras
-        # that negotiate DTLS 1.2 still get DTLS 1.2; this only widens
-        # the floor.
-        try:
-            from aidot_cameras._vendor.aiortc.rtcdtlstransport import (
-                RTCCertificate as _AidotRTCCert,
-            )
-
-            if not getattr(_AidotRTCCert, "_aidot_dtls10_patched", False):
-                _orig_create_ctx = _AidotRTCCert._create_ssl_context
-                _DTLS1_VERSION = (
-                    0xFEFF  # not exposed in pyOpenSSL; raw OpenSSL constant
-                )
-
-                def _aidot_create_ssl_context(self, srtp_profiles):
-                    try:
-                        _ctx = _orig_create_ctx(self, srtp_profiles)
-                    except TypeError:
-                        # Older pyOpenSSL (<24) requires OpenSSL.crypto.X509
-                        # / PKey for use_certificate / use_privatekey, but
-                        # aiortc 1.14 passes cryptography objects directly,
-                        # raising "cert must be an X509 instance".  This hit
-                        # on a Pi deployment and crashed every DTLS attempt
-                        # in RTCPeerConnection.__connect().  Convert the
-                        # cert/key to legacy pyOpenSSL types in place
-                        # (idempotent via isinstance) and retry the original
-                        # builder so its cipher list, SRTP profiles and
-                        # verify settings are preserved.  Keeps DTLS working
-                        # across pyOpenSSL versions (HA addons may ship old).
-                        from OpenSSL import crypto as _ossl_crypto
-
-                        if not isinstance(self._cert, _ossl_crypto.X509):
-                            self._cert = _ossl_crypto.X509.from_cryptography(self._cert)
-                        if not isinstance(self._key, _ossl_crypto.PKey):
-                            self._key = _ossl_crypto.PKey.from_cryptography_key(
-                                self._key
-                            )
-                        _ctx = _orig_create_ctx(self, srtp_profiles)
-                    # Self-scoped: only lower the DTLS floor for certificates
-                    # WE tagged for an aidot camera session (tagged right
-                    # after RTCPeerConnection creation below). Other aiortc
-                    # peer connections in the same process (e.g. another Home
-                    # Assistant integration) use untagged certs and keep the
-                    # modern DTLS 1.2 floor - the class-level patch is now a
-                    # no-op for them.
-                    if getattr(self, "_aidot_dtls10", False):
-                        try:
-                            _ctx.set_min_proto_version(_DTLS1_VERSION)
-                        except Exception as _e:
-                            _LOGGER.warning("DTLS 1.0 enable failed: %s", _e)
-                    return _ctx
-
-                _AidotRTCCert._create_ssl_context = _aidot_create_ssl_context
-                _AidotRTCCert._aidot_dtls10_patched = True
-                _LOGGER.debug("aiortc DTLS min version lowered to 1.0")
-        except Exception as _patch_exc:
-            _LOGGER.warning("DTLS 1.0 patch could not be applied: %s", _patch_exc)
+        _install_dtls_version_patch()
 
 
 async def _dtls_open_credentials_and_mqtt_setup(self, ps: _DtlsOpenState) -> None:

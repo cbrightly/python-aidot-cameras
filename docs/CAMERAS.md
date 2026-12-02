@@ -252,6 +252,19 @@ than retrying at once. The DTLS serve loop then retries after a flat
 `AIDOT_BUSY_RETRY_S` (45 s) that leaves its backoff alone, and the SDES keepalive after
 `AIDOT_BUSY_BACKOFF_S` (20 s), so the camera can release the sessions it holds.
 
+A busy keepalive that nobody here is watching stops instead of retrying. The
+camera's viewers are all taken by something else (the AiDot app, an Alexa
+screen), and a retry would take the camera back the moment that viewer lets go,
+so its next ask is refused. The rule is the idle release's: with a release
+window set (`stream_idle_s` / `AIDOT_STREAM_IDLE_S` above 0) and no viewer known
+for that window - counted from the keepalive's start, and at least
+`AIDOT_STREAM_STARTUP_GRACE_S`, until one has been seen - the keepalive goes
+dormant and logs "is busy ... and nobody here is watching - letting it go until
+the next view" at INFO. The next view starts it again. A window of 0 (keep warm
+for good) retries as before, a viewer that is watching keeps it retrying, and a
+viewer state that cannot be read never lets a mains camera go (a battery camera
+goes after `AIDOT_BATTERY_UNKNOWN_VIEWER_RELEASE_S`).
+
 ### The SDP handed to ffmpeg carries ONE codec
 
 The ffmpeg-input SDP advertises both video codecs (`m=video ... 96 97`) and both

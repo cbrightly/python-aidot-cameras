@@ -42,8 +42,18 @@ def _aiortc():
 
 
 def make_certificate():
-    """A fresh self-signed DTLS certificate, as a camera makes on reset."""
-    return _aiortc().RTCCertificate.generateCertificate()
+    """A fresh self-signed DTLS certificate, as a camera makes on reset.
+
+    Tagged like the library's own, so this camera speaks DTLS 1.0 to 1.2 as a
+    real one does. Untagged under OpenSSL 4.1 it offered DTLS 1.3 with a
+    hello longer than the 1500 bytes aiortc sends per datagram, so the hello
+    went out cut short and no session ever connected."""
+    from aidot_cameras.camera.webrtc_open import _install_dtls_version_patch
+
+    _install_dtls_version_patch()
+    c = _aiortc().RTCCertificate.generateCertificate()
+    c._aidot_dtls10 = True
+    return c
 
 
 def certificate_fingerprint(certificate) -> str:
