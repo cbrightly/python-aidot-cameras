@@ -4,7 +4,12 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.5.1]
+
+A camera nobody here is watching is no longer held when it is busy, so the
+AiDot app or an Alexa screen that has it keeps it. DTLS sessions are held to
+DTLS 1.2, which keeps them connecting under cryptography 51 (OpenSSL 4.1).
+DTLS recordings to `.mp4` are copied rather than re-encoded.
 
 ### Fixed
 - **DTLS sessions are held to DTLS 1.2 at most.** cryptography 51 ships
