@@ -1,12 +1,13 @@
 """An aidot camera session speaks DTLS 1.0 to 1.2, never 1.3.
 
-cryptography 51 ships wheels built on OpenSSL 4.1, which adds DTLS 1.3 and
-offers it by default. The vendored aiortc builds its contexts with
-DTLS_METHOD and no upper bound, so two peers that both had it negotiated 1.3
-and the session never connected: the five certificate-pinning E2E tests
-failed with "ICE connection not established" once CI picked it up. The cameras
-speak 1.0 and 1.2 only, so a context built for an aidot certificate is now
-capped at 1.2; a certificate nobody tagged keeps aiortc's own settings.
+cryptography 51 ships wheels built on OpenSSL 4.1, which offers DTLS 1.3 by
+default with a post-quantum key share: an uncapped ClientHello is about 1650
+bytes. The vendored aiortc sends each datagram with ``bio_read(1500)``, so that
+hello went out cut short and was never answered. When the library is the DTLS
+client (role reversal) the session never connected. The cameras speak 1.0 and
+1.2 only, so a context built for an aidot certificate is now capped at 1.2,
+whose hello carries no key share; a certificate nobody tagged keeps aiortc's
+own settings.
 """
 
 from __future__ import annotations
@@ -70,6 +71,35 @@ def _pump(src, dst) -> None:
         if not data:
             return
         dst.bio_write(data)
+
+
+def _client_hello(tagged: bool) -> "list[int]":
+    _install_dtls_version_patch()
+    conn = SSL.Connection(
+        _cert(tagged=tagged)._create_ssl_context(srtp_profiles=_PROFILES), None
+    )
+    conn.set_connect_state()
+    try:
+        conn.do_handshake()
+    except SSL.WantReadError:
+        pass
+    sizes = []
+    while True:
+        try:
+            data = conn.bio_read(65536)
+        except SSL.WantReadError:
+            break
+        if not data:
+            break
+        sizes.append(len(data))
+    return sizes
+
+
+def test_our_client_hello_fits_the_datagram_aiortc_sends():
+    """aiortc reads each outgoing datagram with bio_read(1500); a hello longer
+    than that is cut short on the wire."""
+    sizes = _client_hello(tagged=True)
+    assert sizes and max(sizes) <= 1500
 
 
 def test_two_aidot_peers_negotiate_dtls_1_2():

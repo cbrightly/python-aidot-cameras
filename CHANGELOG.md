@@ -8,13 +8,17 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ### Fixed
 - **DTLS sessions are held to DTLS 1.2 at most.** cryptography 51 ships
-  wheels built on OpenSSL 4.1, which adds DTLS 1.3 and offers it by default.
-  The vendored aiortc set no upper bound, so two peers that both had it
-  negotiated 1.3 and the session never connected (the certificate-pinning E2E
-  tests failed with "ICE connection not established"). The cameras speak DTLS
+  wheels built on OpenSSL 4.1, which offers DTLS 1.3 by default with a
+  post-quantum key share, making the library's ClientHello about 1650 bytes.
+  The vendored aiortc sends each datagram with a 1500-byte read, so the hello
+  went out cut short and was never answered: where the library is the DTLS
+  client (role reversal) the session never connected. The cameras speak DTLS
   1.0 and 1.2 only; a context built for an aidot camera session is now capped
-  at 1.2, so the ClientHello the camera sees is the same as before. Other
-  aiortc peer connections in the process keep their own settings.
+  at 1.2, whose hello has no key share and is under 200 bytes, the same hello
+  the cameras saw before. Other aiortc peer connections in the process keep
+  their own settings. The E2E fake DTLS camera is capped at 1.2 the same way,
+  as a real camera is; uncapped under OpenSSL 4.1 it sent the same oversized
+  hello, which failed the five certificate-pinning E2E tests.
 
 ### Changed
 - **A busy camera nobody is watching is let go.** When a camera's viewers

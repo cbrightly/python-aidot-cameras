@@ -1610,13 +1610,16 @@ def _install_dtls_version_patch() -> None:
                         _ctx.set_min_proto_version(_DTLS1_VERSION)
                     except Exception as _e:
                         _LOGGER.warning("DTLS 1.0 enable failed: %s", _e)
-                    # And cap it at DTLS 1.2. OpenSSL 4.1 (bundled with
-                    # cryptography 51) adds DTLS 1.3 and offers it by default,
-                    # which the vendored aiortc's DTLS-SRTP handling was never
-                    # written for; two peers that both have it negotiate 1.3
-                    # and the session never connects. The cameras speak 1.0
-                    # and 1.2 only, so the cap also keeps the ClientHello they
-                    # see the same as before.
+                    # And cap it at DTLS 1.2. OpenSSL 4.1 (in cryptography
+                    # 51's wheels) offers DTLS 1.3 by default, with a
+                    # post-quantum key share that makes our ClientHello about
+                    # 1650 bytes. aiortc sends each datagram with
+                    # bio_read(1500), so that hello went out cut short and no
+                    # peer could answer it: when we are the DTLS client (role
+                    # reversal) the session never connected. Capped at 1.2
+                    # the hello has no key share and is under 200 bytes. The
+                    # cameras speak 1.0 and 1.2 only, so they see the same
+                    # hello as before.
                     try:
                         _ctx.set_max_proto_version(_DTLS1_2_VERSION)
                     except Exception as _e:
