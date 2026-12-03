@@ -1476,6 +1476,23 @@ def _busy_yield_due(
     )
 
 
+def _no_viewer_carries(absent_since: "Optional[float]", media_at_end: float) -> bool:
+    """Whether the no-viewer clock carries into a reopened session.
+
+    Both serve loops reopen a session the camera closed or that stopped
+    delivering. Counting the idle window from each reopen let a camera that
+    closes its own session every 20 s outlive a 120 s window for as long as
+    it kept doing so. The clock carries when the viewer's absence was seen
+    while the stream was flowing: ``absent_since`` (when go2rtc first
+    answered "no viewer" after the last known viewer, None if it has not
+    since) is no later than ``media_at_end`` (the last media of the session
+    that ended). Otherwise the absence may be a viewer that dropped because
+    the stream did, and is re-attaching, so the window restarts at the reopen
+    as it always did. Pure; both clocks are the same monotonic clock.
+    """
+    return absent_since is not None and absent_since <= media_at_end
+
+
 def _battery_cap_spans_sessions_due(
     battery: bool,
     unknown_cap_s: "Optional[float]",

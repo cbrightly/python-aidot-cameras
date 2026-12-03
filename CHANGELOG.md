@@ -18,6 +18,25 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   network error) and answered with None, or with the mqttConfig2 broker when
   only `getServerUrlConfig` was cancelled. When the calling task is itself
   being cancelled, the cancellation still propagates.
+- **A camera whose sessions end on their own is released on time when nobody
+  watches.** The no-viewer window was counted from the start of each session:
+  each DTLS serve cycle restarted it, and the SDES keepalive kept a known
+  absence per session on purpose (since 1.0.0rc46, for a viewer re-attaching
+  after a camera-side drop). So every reopen started it again. On 2026-12-02
+  an A000088 warmed with no viewer closed its session about every 20 s and
+  was reopened each time; it was released 120 s after its last reopen, about
+  5 minutes after the warm-up, where the two A000088s that held their
+  sessions were released about 2 minutes after theirs. A mains SDES camera
+  whose sessions ended inside the window was held for as long as they did.
+  Both loops now carry the window, and the start-up grace with it, across
+  reopens once go2rtc has said "no viewer" while the stream was flowing, and
+  restart it only when a viewer is seen, so such a camera is released the
+  configured time after it was last watched (or after its first session, if
+  it never was). A viewer that was still watching when the stream dropped,
+  whose absence is first seen after the media stopped, may be re-attaching:
+  the reopened session still gives it the full window, as every reopen did
+  before. The battery unknown-viewer cap already counted across reopens and
+  is unchanged.
 
 ## [1.5.3]
 

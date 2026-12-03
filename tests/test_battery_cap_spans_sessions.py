@@ -84,20 +84,25 @@ def test_a_known_viewer_refreshes_the_keepalive_anchor(
     assert 300.0 - 15.0 <= held < 300.0 + 60.0, run.dormant_at
 
 
-def test_a_known_absence_keeps_its_per_session_window(
+def test_a_known_absence_counts_across_sessions_that_end_on_their_own(
     monkeypatch, make_camera_device_client
 ):
-    """Unknown counts across reopens; a known absence counts from the session's
-    own open, so a viewer re-attaching after a camera-side drop is not cut.
+    """Unknown counts across reopens, and so does a known absence seen while
+    the stream flowed: sessions that end on their own before the window no
+    longer hold a camera nobody watches. (A viewer that dropped with the stream
+    still gets the full window from the reopen: test_idle_release_across_reopens.)
 
     Mains camera, viewers known absent, 120 s idle window: sessions that end on
-    their own after 100 s never reach it; one that lasts 200 s does.
+    their own after 100 s are released in the second one, as one that lasts
+    200 s is in the first.
     """
     monkeypatch.setenv("AIDOT_STREAM_IDLE_S", "120")
     short = _short_sessions(
         monkeypatch, make_camera_device_client, "A001064", lambda now: False, 100.0, n=6
     )
-    assert short.dormant == []
+    assert short.dormant == [{"release_url": True, "why": "idle release"}]
+    assert 120.0 <= short.dormant_at[0] - short.open_times[0] < 150.0
+    assert len(short.open_times) == 2
     long = _short_sessions(
         monkeypatch, make_camera_device_client, "A001064", lambda now: False, 200.0, n=6
     )
