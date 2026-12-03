@@ -94,7 +94,9 @@ caller retries on its own pacing. What the log says (logger
   serve pacer's 600 s cap, or `AIDOT_OFFLINE_PROBE_S` if longer) are separate
   runs; a success ends a run.
 - `_async_get_mqtt_url failed: <exception>` - an ERROR at once for anything
-  else (a reply that is not JSON, an unexpected shape).
+  else (a reply that is not JSON, an unexpected shape, or a lookup cancelled
+  on its own, logged as `_LookupCancelled(...)`). A cancellation of the
+  calling task itself still propagates.
 - `getServerUrlConfig failed: <exception>; using the mqttConfig2 broker` - the
   call succeeded on the other broker: a WARNING for a transient failure, an
   ERROR for an unexpected one.

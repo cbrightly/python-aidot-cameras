@@ -4,6 +4,21 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Fixed
+- **A cancelled broker lookup no longer escapes `_async_get_mqtt_url` as a
+  bare cancellation.** The mqttConfig2 and `getServerUrlConfig` lookups run
+  under `asyncio.gather(..., return_exceptions=True)`, which hands a cancelled
+  lookup back as a `CancelledError` result. That is a `BaseException`, and it
+  was re-raised inside a handler that catches `Exception` only, so it reached
+  callers that expect None (and raise `AidotMqttUnavailable` in their own
+  words) as an uncaught cancellation. A lookup cancelled on its own is now an
+  ordinary failure of that lookup: logged at ERROR (it is not a transient
+  network error) and answered with None, or with the mqttConfig2 broker when
+  only `getServerUrlConfig` was cancelled. When the calling task is itself
+  being cancelled, the cancellation still propagates.
+
 ## [1.5.3]
 
 Two stalled battery cameras no longer hold up every other camera's stream open

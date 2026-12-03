@@ -173,6 +173,27 @@ _MQTT_URL_TRANSIENT_GRACE_S = 60.0
 _MQTT_URL_RUN_MIN_FAILURES = 3
 
 
+class _LookupCancelled(RuntimeError):
+    """A cloud lookup's task was cancelled while the task awaiting it was not."""
+
+
+def _cancelled_lookup_as_failure(result: Any, lookup: str) -> Any:
+    """``result`` from ``gather(..., return_exceptions=True)``, with a
+    CancelledError turned into an ordinary failure of that lookup.
+
+    Re-raised instead when the current task is itself being cancelled: a real
+    cancellation is never swallowed.
+    """
+    if not isinstance(result, asyncio.CancelledError):
+        return result
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise result
+    exc = _LookupCancelled(f"{lookup} lookup was cancelled")
+    exc.__cause__ = result
+    return exc
+
+
 def _mqtt_url_run_gap_s() -> float:
     """Transient failures further apart than this are separate runs, not one
     long outage: only a success ends a run otherwise, and a camera nobody
@@ -4033,6 +4054,13 @@ class CameraMixin(
         _cfg2_url, body = await asyncio.gather(
             self._async_mqtt_config2_url(), _server_url_config(), return_exceptions=True
         )
+        # return_exceptions hands back a lookup's CancelledError as its result.
+        # It is a BaseException, which the "except Exception" below would let
+        # escape as a bare cancellation to callers that expect None. A real
+        # cancellation of this task still propagates; a lookup cancelled on
+        # its own is that lookup failing, not a transient blip.
+        _cfg2_url = _cancelled_lookup_as_failure(_cfg2_url, "mqttConfig2")
+        body = _cancelled_lookup_as_failure(body, "getServerUrlConfig")
         try:
             # Either failure is this function's failure: logged, and None to
             # the caller, which raises AidotMqttUnavailable in its own words.
