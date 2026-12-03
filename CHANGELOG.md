@@ -4,23 +4,6 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
-
-### Fixed
-- **A brief DNS or connect failure at stream open no longer logs an ERROR.**
-  `_async_get_mqtt_url` logged every failure at ERROR, including the transient
-  network errors the motion poll already treats as routine. On 2026-11-26 the
-  box briefly could not resolve the vendor cloud host while four cameras were
-  opening, and four ERROR lines paged the soak watcher; the serve loop retries
-  a failed open anyway. A transient failure is now a WARNING and escalates to
-  ERROR once a run of them - at least three in a row - has gone on for 60 s
-  (failures further apart than half again the slowest open retry are separate
-  runs); any other failure is still an ERROR at once. When the mqttConfig2
-  broker stands in for a failed getServerUrlConfig, the call succeeds and says
-  so on its own line (`getServerUrlConfig failed: ...; using the mqttConfig2
-  broker`), a WARNING for a transient failure. The line keeps its prefix and
-  still names the exception type.
-
 ## [1.5.1]
 
 A camera nobody here is watching is no longer held when it is busy, so the
@@ -41,6 +24,19 @@ DTLS recordings to `.mp4` are copied rather than re-encoded.
   their own settings. The E2E fake DTLS camera is capped at 1.2 the same way,
   as a real camera is; uncapped under OpenSSL 4.1 it sent the same oversized
   hello, which failed the five certificate-pinning E2E tests.
+- **A brief DNS or connect failure at stream open no longer logs an ERROR.**
+  `_async_get_mqtt_url` logged every failure at ERROR, including the transient
+  network errors the motion poll already treats as routine. On 2026-11-26 the
+  box briefly could not resolve the vendor cloud host while four cameras were
+  opening, and four ERROR lines paged the soak watcher; the serve loop retries
+  a failed open anyway. A transient failure is now a WARNING and escalates to
+  ERROR once a run of them - at least three in a row - has gone on for 60 s
+  (failures further apart than half again the slowest open retry are separate
+  runs); any other failure is still an ERROR at once. When the mqttConfig2
+  broker stands in for a failed getServerUrlConfig, the call succeeds and says
+  so on its own line (`getServerUrlConfig failed: ...; using the mqttConfig2
+  broker`), a WARNING for a transient failure. The line keeps its prefix and
+  still names the exception type.
 
 ### Changed
 - **A busy camera nobody is watching is let go.** When a camera's viewers
