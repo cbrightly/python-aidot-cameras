@@ -9,7 +9,12 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 A camera nobody here is watching is no longer held when it is busy, so the
 AiDot app or an Alexa screen that has it keeps it. DTLS sessions are held to
 DTLS 1.2, which keeps them connecting under cryptography 51 (OpenSSL 4.1).
-DTLS recordings to `.mp4` are copied rather than re-encoded.
+DTLS recordings to `.mp4` are copied rather than re-encoded. A brief DNS or
+connect failure at stream open logs a WARNING rather than an ERROR. An SDES
+session whose camera has moved its media to a newer open on it is no longer
+nudged, and an SDES open no longer waits a blind 1.5 s when ffmpeg is slow to
+bind its ports. `scripts/live_validate.py` shows a real media count for SDES
+cameras and no longer logs into the account's lights.
 
 ### Fixed
 - **DTLS sessions are held to DTLS 1.2 at most.** cryptography 51 ships
