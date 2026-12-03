@@ -81,10 +81,15 @@ needs a clone rather than a pip install. See its `--help`.
 
 Every open first needs the MQTT broker URL: `getServerUrlConfig` on the smart
 home API, or with `AIDOT_MQTT_CONFIG2` the broker that `mqttConfig2` named
-(both are asked; `getServerUrlConfig` is still wanted for its `ip`). The URL is
-cached for the client's life, so a failure here costs only that one call; its
-caller retries on its own pacing. What the log says (logger
-`aidot_cameras.camera.client`):
+(both are asked; `getServerUrlConfig` is still wanted for its `ip`, the srflx
+candidate of an SDES offer). The URL is cached for the client's life, so a
+failure here costs only that one call; its caller retries on its own pacing.
+When `getServerUrlConfig` fails and the mqttConfig2 broker stands in, the `ip`
+is still owed: a later call starts a background lookup of `getServerUrlConfig`,
+at most once a minute and one at a time, until it names one. The call does not
+wait for it, so the open that starts it may go without the srflx candidate; a
+later open has it. Those lookups log at DEBUG only, and closing the client
+cancels one in flight. What the log says (logger `aidot_cameras.camera.client`):
 
 - `_async_get_mqtt_url failed: ClientConnectorDNSError(...) (transient,
   failure N, failing for S s)` - a WARNING for a DNS, connect or timeout

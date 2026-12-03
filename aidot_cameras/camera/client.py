@@ -172,6 +172,10 @@ _MQTT_URL_TRANSIENT_GRACE_S = 60.0
 #: blips on a camera released between them (nothing retried) are not an
 #: outage, while a real outage keeps its callers retrying and gets there.
 _MQTT_URL_RUN_MIN_FAILURES = 3
+#: When getServerUrlConfig failed and the mqttConfig2 broker stood in, its "ip"
+#: (the srflx candidate) is still owed: a later call starts a background lookup
+#: for it, at most this often, until it is learned.
+_MQTT_IP_RETRY_S = 60.0
 
 
 class _LookupCancelled(RuntimeError):
@@ -3247,6 +3251,11 @@ class CameraMixin(
         self._mqtt_url: Optional[str] = None
         # The scheme of a broker URL refused for having no TLS, else None.
         self._mqtt_url_refused_scheme: Optional[str] = None
+        # Monotonic time of the last getServerUrlConfig attempt while its "ip"
+        # is still owed (see _schedule_public_ip_retry), else None.
+        self._mqtt_ip_retry_last: Optional[float] = None
+        # The background lookup for that "ip", while one is in flight.
+        self._mqtt_ip_retry_task: Optional[asyncio.Task] = None
         # Cache slot for Leedarson smarthome auth (mqttUser, mqttPassword, userId)
         # Fetched lazily via _async_get_smarthome_auth()
         self._smarthome_auth: Optional[dict] = None
@@ -4072,6 +4081,9 @@ class CameraMixin(
         # getServerUrlConfig.  The full response is stored in self._smarthome_auth
         # so mqttUser / mqttPassword are captured in the same call.
         if self._mqtt_url:
+            # A getServerUrlConfig "ip" still owed after a fallback is asked
+            # for in the background: never on this call's time.
+            self._schedule_public_ip_retry()
             return self._mqtt_url
 
         # Test seam: point the whole client at a local broker without any cloud
@@ -4083,28 +4095,13 @@ class CameraMixin(
             self._mqtt_url = _env_mqtt
             return self._mqtt_url
 
-        def _hdrs():
-            return {
-                k: v
-                for k, v in self._leedarson_headers().items()
-                if k != "Content-Type"
-            }
-
-        async def _server_url_config():
-            return await _cloud_request(
-                self,
-                "get",
-                f"{self._smarthome_base}/commonController/getServerUrlConfig",
-                headers=_hdrs,
-                params={"version": "1.0.1", "clientId": f"app-{self.user_id}"},
-                timeout=10,
-            )
-
         # AIDOT_MQTT_CONFIG2: the broker that endpoint named with the password.
         # getServerUrlConfig is still called, alongside, for its "ip" (the
         # srflx candidate), and is the URL whenever that endpoint named none.
         _cfg2_url, body = await asyncio.gather(
-            self._async_mqtt_config2_url(), _server_url_config(), return_exceptions=True
+            self._async_mqtt_config2_url(),
+            self._async_server_url_config(),
+            return_exceptions=True,
         )
         # return_exceptions hands back a lookup's CancelledError as its result.
         # It is a BaseException, which the "except Exception" below would let
@@ -4179,6 +4176,7 @@ class CameraMixin(
 
             self._mqtt_url_fail_since = self._mqtt_url_fail_last = None
             self._mqtt_url_fail_count = 0
+            self._mqtt_ip_retry_last = None
             return self._mqtt_url
 
         except Exception as exc:
@@ -4193,6 +4191,9 @@ class CameraMixin(
                     self._mqtt_url_fail_since = None
                     self._mqtt_url_fail_last = None
                     self._mqtt_url_fail_count = 0
+                    # The "ip" that lookup carries is still owed; later
+                    # calls ask for it (see _schedule_public_ip_retry).
+                    self._mqtt_ip_retry_last = time.monotonic()
                     # The call succeeds. A transient lookup failure is then
                     # worth a WARNING; anything unexpected stays an ERROR,
                     # fallback or not. Its own prefix: this is not a failure
@@ -4243,6 +4244,90 @@ class CameraMixin(
                 now - since,
             )
             return None
+
+    async def _async_server_url_config(self) -> Any:
+        """The decoded getServerUrlConfig reply: broker URL, MQTT credentials
+        and the broker-observed public "ip"."""
+
+        def _hdrs():
+            return {
+                k: v
+                for k, v in self._leedarson_headers().items()
+                if k != "Content-Type"
+            }
+
+        return await _cloud_request(
+            self,
+            "get",
+            f"{self._smarthome_base}/commonController/getServerUrlConfig",
+            headers=_hdrs,
+            params={"version": "1.0.1", "clientId": f"app-{self.user_id}"},
+            timeout=10,
+        )
+
+    def _schedule_public_ip_retry(self) -> None:
+        """Start a background lookup of the "ip" a failed getServerUrlConfig
+        left owed, if one is due.
+
+        When that lookup failed and the mqttConfig2 broker stood in, the URL
+        was cached and every later _async_get_mqtt_url returned it at once, so
+        the broker-observed public IP was never asked for again until a token
+        refresh, and SDES offers carried no srflx candidate for a camera on
+        another subnet or across the WAN. A cached-URL call now starts one
+        lookup, at most every _MQTT_IP_RETRY_S, until a reply names the ip.
+
+        Never awaited by the caller: an open does not wait on a lookup that is
+        only for a later offer. One at a time, and cancelled by
+        _cancel_public_ip_retry when the client closes.
+        """
+        last = getattr(self, "_mqtt_ip_retry_last", None)
+        if last is None or getattr(self, "_is_close", False):
+            return
+        task = getattr(self, "_mqtt_ip_retry_task", None)
+        if task is not None and not task.done():
+            return
+        raw = (self._smarthome_auth or {}).get("raw")
+        if not isinstance(raw, dict):
+            # Nowhere to put it yet; the credentials are fetched later.
+            return
+        if raw.get("ip"):
+            self._mqtt_ip_retry_last = None
+            return
+        now = time.monotonic()
+        if now - last < _MQTT_IP_RETRY_S:
+            return
+        # Spaced from the start of each try, as a failure leaves it owed.
+        self._mqtt_ip_retry_last = now
+        self._mqtt_ip_retry_task = _spawn_bg(self._async_retry_public_ip())
+
+    def _cancel_public_ip_retry(self) -> None:
+        """Cancel the background "ip" lookup, if one is in flight."""
+        task = getattr(self, "_mqtt_ip_retry_task", None)
+        self._mqtt_ip_retry_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _async_retry_public_ip(self) -> None:
+        """One getServerUrlConfig lookup for its "ip", copied into
+        _smarthome_auth["raw"] as the success path does. Run in the background
+        by _schedule_public_ip_retry; a failure is a DEBUG line, and the ip
+        stays owed for the next try."""
+        try:
+            body = await self._async_server_url_config()
+            ip = ((body or {}).get("data") or {}).get("ip")
+        except Exception as exc:
+            _LOGGER.debug("getServerUrlConfig (for its ip) failed: %r", exc)
+            return
+        if not ip:
+            _LOGGER.debug("getServerUrlConfig (for its ip) named no ip")
+            return
+        # Read again: a token refresh inside the lookup replaces the auth.
+        raw = (self._smarthome_auth or {}).get("raw")
+        if isinstance(raw, dict):
+            if not raw.get("ip"):
+                raw["ip"] = ip
+            self._mqtt_ip_retry_last = None
+        _LOGGER.debug("getServerUrlConfig (for its ip): ip=%s", ip)
 
     def _accept_mqtt_url(self, url: str, source: str) -> Optional[str]:
         """Cache and return ``url`` as the broker URL, or None if it is refused.

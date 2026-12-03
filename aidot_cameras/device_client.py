@@ -333,4 +333,9 @@ class CameraDeviceClient(CameraMixin, LanRetryMixin, _UpstreamDeviceClient):
                 "%s: stop streaming during close failed", self._TAG, exc_info=True
             )
         finally:
-            await super().close()
+            try:
+                await super().close()
+            finally:
+                # After super(), which marks the client closed, so no later
+                # call starts another background lookup for the srflx ip.
+                self._cancel_public_ip_retry()

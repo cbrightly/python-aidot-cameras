@@ -37,6 +37,20 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   the reopened session still gives it the full window, as every reopen did
   before. The battery unknown-viewer cap already counted across reopens and
   is unchanged.
+- **The mqttConfig2 fallback no longer loses the srflx IP until a token
+  refresh.** `_async_get_mqtt_url` asks `getServerUrlConfig` alongside
+  mqttConfig2 for its `ip`, the broker-observed public IP that SDES offers
+  carry as a srflx candidate for a camera on another subnet or across the WAN.
+  When that lookup failed and the mqttConfig2 broker stood in, the URL was
+  cached and every later call returned it at once, so the `ip` was never asked
+  for again until a token refresh dropped the cache, and SDES offers went out
+  without the srflx candidate. A later call now starts a background lookup of
+  `getServerUrlConfig`, at most once every 60 s and one at a time, until it
+  names an `ip`, and copies it where the SDES open reads it. The call returns
+  the cached URL at once, so no open waits on that lookup; one that fails logs
+  at DEBUG, and closing the client cancels one in flight. When
+  `getServerUrlConfig` answers, nothing changes: the URL is cached and no
+  later call asks again.
 
 ## [1.5.3]
 
