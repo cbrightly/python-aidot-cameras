@@ -163,6 +163,26 @@ def _is_transient_cloud_error(exc: BaseException) -> bool:
     return isinstance(exc, tuple(transient))
 
 
+#: How long _async_get_mqtt_url may keep failing transiently (DNS, connect,
+#: timeout) before its log escalates from WARNING to ERROR. A box-side DNS blip
+#: clears in seconds; a minute of it is an outage worth an ERROR.
+_MQTT_URL_TRANSIENT_GRACE_S = 60.0
+#: ...and only once that many failures in a row have been seen: two separate
+#: blips on a camera released between them (nothing retried) are not an
+#: outage, while a real outage keeps its callers retrying and gets there.
+_MQTT_URL_RUN_MIN_FAILURES = 3
+
+
+def _mqtt_url_run_gap_s() -> float:
+    """Transient failures further apart than this are separate runs, not one
+    long outage: only a success ends a run otherwise, and a camera nobody
+    opens again (idle release, offline pause) would carry its last failure
+    for hours. Half again the slowest open retry - the serve pacer's cap or
+    the offline probe interval, whichever is longer - so an outage retried at
+    that pace stays one run."""
+    return 1.5 * max(_DTLS_RETRY_CAP_S, float(_OFFLINE_PROBE_S or 0))
+
+
 # Offline keepalive pause (see CameraMixin._backoff_or_offline_pause): while the
 # cloud explicitly reports a device offline, failed-open retries re-check the
 # flag every RECHECK seconds and only probe a real open every PROBE seconds,
@@ -4013,15 +4033,71 @@ class CameraMixin(
             if data.get("ip") and isinstance(_raw_ref, dict) and "ip" not in _raw_ref:
                 _raw_ref["ip"] = data["ip"]
 
+            self._mqtt_url_fail_since = self._mqtt_url_fail_last = None
+            self._mqtt_url_fail_count = 0
             return self._mqtt_url
 
         except Exception as exc:
-            _LOGGER.error("_async_get_mqtt_url failed: %r", exc)
+            transient = _is_transient_cloud_error(exc)
             # The mqttConfig2 broker stands on its own when only
-            # getServerUrlConfig failed; when that lookup is what failed,
-            # _cfg2_url is its exception, not a URL.
+            # getServerUrlConfig failed (when that lookup is what failed,
+            # _cfg2_url is its exception, not a URL).
+            accepted = None
             if isinstance(_cfg2_url, str) and _cfg2_url:
-                return self._accept_mqtt_url(_cfg2_url, "mqttConfig2")
+                accepted = self._accept_mqtt_url(_cfg2_url, "mqttConfig2")
+                if accepted:
+                    self._mqtt_url_fail_since = None
+                    self._mqtt_url_fail_last = None
+                    self._mqtt_url_fail_count = 0
+                    # The call succeeds. A transient lookup failure is then
+                    # worth a WARNING; anything unexpected stays an ERROR,
+                    # fallback or not. Its own prefix: this is not a failure
+                    # of the call.
+                    (_LOGGER.warning if transient else _LOGGER.error)(
+                        "getServerUrlConfig failed: %r; using the mqttConfig2 broker",
+                        exc,
+                    )
+                    return accepted
+                # Refused (a non-TLS broker): that, not the network, is why
+                # this returns None - an ERROR on every call, as before.
+                _LOGGER.error(
+                    "_async_get_mqtt_url failed: %r (and the mqttConfig2 broker"
+                    " was refused)",
+                    exc,
+                )
+                return None
+            # A DNS or connect blip on the box fails this one call, and its
+            # caller retries on its own pacing; that is a WARNING. Only a run
+            # of transient failures - _MQTT_URL_RUN_MIN_FAILURES or more, over
+            # at least _MQTT_URL_TRANSIENT_GRACE_S - or any failure not known
+            # to be transient is an ERROR. Measured 2026-11-26: four cameras
+            # opened inside 8 s while the box briefly could not resolve the
+            # cloud host, and four ERROR lines paged the soak watcher. Same
+            # prefix at either level, so one grep finds every occurrence.
+            if not transient:
+                # Not part of a run of transient failures, and never quiet.
+                _LOGGER.error("_async_get_mqtt_url failed: %r", exc)
+                return None
+            now = time.monotonic()
+            since = getattr(self, "_mqtt_url_fail_since", None)
+            last = getattr(self, "_mqtt_url_fail_last", None)
+            count = getattr(self, "_mqtt_url_fail_count", 0)
+            if since is None or last is None or now - last > _mqtt_url_run_gap_s():
+                since, count = now, 0
+                self._mqtt_url_fail_since = since
+            count += 1
+            self._mqtt_url_fail_last, self._mqtt_url_fail_count = now, count
+            outage = (
+                count >= _MQTT_URL_RUN_MIN_FAILURES
+                and now - since >= _MQTT_URL_TRANSIENT_GRACE_S
+            )
+            (_LOGGER.error if outage else _LOGGER.warning)(
+                "_async_get_mqtt_url failed: %r (transient, failure %d,"
+                " failing for %.0f s)",
+                exc,
+                count,
+                now - since,
+            )
             return None
 
     def _accept_mqtt_url(self, url: str, source: str) -> Optional[str]:

@@ -77,6 +77,30 @@ Opening a stream is shown in the README's quick start.
 exits non-zero if no media arrives). It is in the git repo, not the wheel, so it
 needs a clone rather than a pip install. See its `--help`.
 
+### The broker URL, and what its failures log
+
+Every open first needs the MQTT broker URL: `getServerUrlConfig` on the smart
+home API, or with `AIDOT_MQTT_CONFIG2` the broker that `mqttConfig2` named
+(both are asked; `getServerUrlConfig` is still wanted for its `ip`). The URL is
+cached for the client's life, so a failure here costs only that one call; its
+caller retries on its own pacing. What the log says (logger
+`aidot_cameras.camera.client`):
+
+- `_async_get_mqtt_url failed: ClientConnectorDNSError(...) (transient,
+  failure N, failing for S s)` - a WARNING for a DNS, connect or timeout
+  failure, as on a box whose DNS blips for a few seconds. It becomes an ERROR
+  only once the run is an outage: at least 3 failures in a row over at least
+  60 s. Failures further apart than half again the slowest open retry (the
+  serve pacer's 600 s cap, or `AIDOT_OFFLINE_PROBE_S` if longer) are separate
+  runs; a success ends a run.
+- `_async_get_mqtt_url failed: <exception>` - an ERROR at once for anything
+  else (a reply that is not JSON, an unexpected shape).
+- `getServerUrlConfig failed: <exception>; using the mqttConfig2 broker` - the
+  call succeeded on the other broker: a WARNING for a transient failure, an
+  ERROR for an unexpected one.
+- `... (and the mqttConfig2 broker was refused)` - an ERROR: the broker it
+  named is not TLS and `AIDOT_ALLOW_PLAINTEXT_MQTT` is not set.
+
 ### Signaling handshake (MQTT)
 
 Before any media flows the library exchanges JSON messages with the camera over
