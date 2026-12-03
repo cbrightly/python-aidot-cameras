@@ -55,6 +55,16 @@ DTLS recordings to `.mp4` are copied rather than re-encoded.
   goes on as soon as the ports are bound, up to the same 1.5 s for a live
   session; behind the SD playback media hold it waits for the bind (up to
   10 s), since releasing held packets into unbound ports would drop them.
+- **`scripts/live_validate.py` shows a real media count for SDES cameras.**
+  The per-camera line printed `frames=` from the on_frame count, which only
+  the DTLS path calls, so every SDES camera showed `frames=0` beside
+  `decoded=180-390`. An SDES camera now shows the bridge's forwarded
+  `packets=`; the JSON report keeps both fields.
+- **`scripts/live_validate.py` no longer logs into the account's lights.** It
+  built a device client for every device to find the cameras, and a light's
+  client starts LAN discovery and logs into the light: 36 login errors,
+  lan_retry give-ups and dead addresses in one run. Cameras are now picked
+  from the cloud records, and no client is built for anything else.
 
 ### Changed
 - **A busy camera nobody is watching is let go.** When a camera's viewers

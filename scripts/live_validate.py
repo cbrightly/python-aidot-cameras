@@ -92,8 +92,10 @@ from aidot_cameras.const import (
     CONF_ACCESS_TOKEN,
     CONF_DEVICE_LIST,
     CONF_ID,
+    CONF_MODEL_ID,
     CONF_NAME,
     CONF_REFRESH_TOKEN,
+    is_camera_model,
 )
 from aidot_cameras.cloud_auth import _make_client
 from aidot_cameras.credentials import load_credentials
@@ -354,6 +356,25 @@ def _is_camera(device_client) -> bool:
     return "IPC" in model
 
 
+def _camera_devices(devices: list) -> list:
+    """The cameras among the account's devices, decided from each cloud record
+    alone. No device client is built for anything else: a light's client
+    starts the LAN discovery sweep and logs into the light."""
+    return [d for d in devices if is_camera_model(d.get(CONF_MODEL_ID))]
+
+
+def _frames_or_packets(res: dict) -> str:
+    """The media count for a camera's result line. ``frames`` is the on_frame
+    count, which only the DTLS path calls: an SDES session decodes nothing
+    in-process, so it printed frames=0 beside decoded=180-390 (live run
+    2026-12-03). An SDES result shows the bridge's forwarded packets
+    (media_stats) instead; the JSON keeps both."""
+    stats = res.get("media_stats")
+    if isinstance(stats, dict) and stats.get("packets") is not None:
+        return f"  packets={stats['packets']}"
+    return f"  frames={res['frames']}" if "frames" in res else ""
+
+
 def _model_of(dc) -> str:
     return getattr(getattr(dc, "info", None), "model_id", "") or ""
 
@@ -554,7 +575,9 @@ async def _ffprobe_streams(path: str, timeout: float = 30.0) -> list:
             stderr=asyncio.subprocess.DEVNULL,
         )
         out, _ = await asyncio.wait_for(probe.communicate(), timeout)
-        return list(json.loads((out or b"{}").decode("utf-8", "replace")).get("streams") or [])
+        return list(
+            json.loads((out or b"{}").decode("utf-8", "replace")).get("streams") or []
+        )
     except Exception:
         return []
 
@@ -733,8 +756,18 @@ async def _audio_probe(
         if not os.path.exists(raw) or os.path.getsize(raw) == 0:
             return {**base, "audio_seconds": 0.0}
         cmd = [
-            "ffmpeg", "-nostdin", "-loglevel", _PROBE_LOGLEVEL,
-            "-f", law, "-ar", "8000", "-ac", "1", "-i", raw,
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            _PROBE_LOGLEVEL,
+            "-f",
+            law,
+            "-ar",
+            "8000",
+            "-ac",
+            "1",
+            "-i",
+            raw,
         ]
     elif audio_pt is None and data is None:
         # Neither an audio track nor a data stream: the session carried no
@@ -1556,7 +1589,7 @@ async def _validate_camera(client, device, args, cooldown_until: dict) -> dict:
         print(
             f"    -> {res['verdict']}"
             + (f"  handshake={res['handshake_s']}s" if "handshake_s" in res else "")
-            + (f"  frames={res['frames']}" if "frames" in res else "")
+            + _frames_or_packets(res)
             + (f"  bytes={res['recorded_bytes']}" if "recorded_bytes" in res else "")
             + (f"  decoded={res['decoded_frames']}" if "decoded_frames" in res else "")
             + (
@@ -1681,7 +1714,12 @@ async def _run(args) -> int:
         )
         try:
             devices = (await client.async_get_all_device())[CONF_DEVICE_LIST]
-            cameras = [d for d in devices if _is_camera(client.get_device_client(d))]
+            # Decided from the cloud record, before any client exists: asking
+            # get_device_client of a light builds a light client, which starts
+            # the LAN discovery sweep and logs into the light - 36 login
+            # errors and lan_retry give-ups in one run (2026-12-03), none of
+            # them anything to do with the cameras under test.
+            cameras = _camera_devices(devices)
             print(f"found {len(cameras)} camera(s) of {len(devices)} device(s)")
             for cam in cameras:
                 dc = client.get_device_client(cam)
@@ -1795,7 +1833,9 @@ def _summarize(report: dict, args) -> int:
             media += f"  audio={c['audio']}"
             det = c.get("audio_detail") or {}
             if det.get("audio_seconds") and det.get("audio_peak_dbfs") is not None:
-                media += f"({det['audio_seconds']}s, peak {det['audio_peak_dbfs']} dBFS)"
+                media += (
+                    f"({det['audio_seconds']}s, peak {det['audio_peak_dbfs']} dBFS)"
+                )
         print(
             f"  {c['verdict']:9} {c['name']!r:32} {c['model']:18} "
             f"{c['transport']}  attempts={c['attempts_used']}{media}{tag}"
@@ -1867,7 +1907,8 @@ def _summarize(report: dict, args) -> int:
     audio_failed = [
         c["name"]
         for c in report["cameras"]
-        if c["verdict"] == "PASS" and c.get("audio") not in (None, "PASS", "NOT_NEGOTIATED")
+        if c["verdict"] == "PASS"
+        and c.get("audio") not in (None, "PASS", "NOT_NEGOTIATED")
     ]
     report["audio_failed"] = audio_failed
     report["audio_gates"] = AUDIO_GATES
