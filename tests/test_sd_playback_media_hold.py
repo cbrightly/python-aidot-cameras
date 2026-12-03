@@ -106,7 +106,8 @@ def test_the_open_releases_after_the_serve_is_bound():
             module_tree("aidot_cameras.camera.sdes_open"), "_open_sdes_stream_impl"
         )
     )
-    bound = src.index("_udp_port_bound(_lo_audio_port)")
+    # The bind wait: polled, and behind a hold it waits for the bind itself.
+    bound = src.index("_await_ports_bound(_udp_port_bound")
     released = src.index("_media_hold.release()")
     created = src.index("_media_hold = _new_media_hold(ps.sd_playback)")
     bridge = src.index("make_sdes_bridge(")

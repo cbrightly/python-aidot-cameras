@@ -10,12 +10,14 @@ breaks the client<->sdes_open cycle).  CameraMixin inherits this mixin, so
 import asyncio
 import collections
 import functools
+import itertools
 import hashlib as _hashlib_mod
 import logging
 import os
 import re
 import secrets as _secrets_mod
 import struct as _struct_mod
+import threading
 import time
 import dataclasses
 from typing import Any, Callable, Optional  # noqa: F401 - method annotations
@@ -3125,6 +3127,76 @@ def _stall_nudge_due(
     return since_last_nudge_s >= interval_s
 
 
+#: Every SDES bridge running, per camera, as ``(open number, media progress)``;
+#: see _superseded_by_newer_open. A bridge registers when it starts and is
+#: removed when it ends, so the lists only ever hold sessions still open.
+_OPEN_SESSIONS: "dict[str, list[tuple[int, list]]]" = {}
+_OPEN_SESSIONS_LOCK = threading.Lock()
+_OPEN_NUMBERS = itertools.count(1)
+
+
+def _register_open(device_id: str, media_progress: list) -> int:
+    """Record a starting SDES bridge for ``device_id``; its open number."""
+    number = next(_OPEN_NUMBERS)
+    with _OPEN_SESSIONS_LOCK:
+        _OPEN_SESSIONS.setdefault(str(device_id), []).append((number, media_progress))
+    return number
+
+
+def _unregister_open(device_id: str, number: int) -> None:
+    """Forget a bridge that has ended."""
+    with _OPEN_SESSIONS_LOCK:
+        opens = _OPEN_SESSIONS.get(str(device_id))
+        if opens is None:
+            return
+        opens[:] = [o for o in opens if o[0] != number]
+        if not opens:
+            del _OPEN_SESSIONS[str(device_id)]
+
+
+def _superseded_by_newer_open(
+    device_id: str, number: int, media_progress: list
+) -> bool:
+    """Whether a newer open on the same camera has had media more recently
+    than this session: the camera has moved its stream there.
+
+    Measured in a live validation run (2026-12-03): the feature probe's
+    snapshot opened a second SDES session on a camera whose stream session
+    was still open, the camera sent its media to the new one, and the stream's
+    bridge took the silence for a stall and sent three LIVING nudges - pulling
+    against the snapshot - on all three SDES cameras. A newer open that has
+    had no media yet does not count: then nothing has taken the stream, and a
+    stall is a stall.
+    """
+    with _OPEN_SESSIONS_LOCK:
+        opens = list(_OPEN_SESSIONS.get(str(device_id), ()))
+    mine = media_progress[0]
+    return any(n > number and progress[0] > mine for n, progress in opens)
+
+
+#: After the first 3 s without ffmpeg's ports bound, how much longer the open
+#: keeps looking - polling, so it goes on the moment they are. A live session
+#: (no media hold) caps it at the 1.5 s the blind fallback sleep used to cost.
+#: Behind a media hold (SD playback) nothing is lost by waiting, while
+#: releasing into ports nobody has bound would drop every held packet - the
+#: opening keyframe among them - so it waits for the bind itself.
+_BIND_EXTRA_S = 1.5
+_BIND_EXTRA_HELD_S = 10.0
+
+
+async def _await_ports_bound(probe, ports, timeout_s: float, interval_s: float = 0.05):
+    """Poll ``probe(port)`` for every port until all are bound or ``timeout_s``
+    passes; whether they were. Pure but for the sleep, so it is testable
+    with a fake probe."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        if all(probe(port) for port in ports):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(interval_s)
+
+
 def _bridge_should_break(rc, teardown_requested: bool) -> bool:
     """Whether the bridge observe loop should end on this poll() result.
 
@@ -3729,6 +3801,8 @@ def make_sdes_bridge(
             )
             return True
 
+        _open_number = _register_open(self.device_id, _media_progress)
+        _superseded_logged = False
         try:
             while True:
                 if _media_hold is not None and _media_hold.pending_flush():
@@ -4247,13 +4321,31 @@ def make_sdes_bridge(
                 ):
                     _stall_silence = _time_br.monotonic() - _media_progress[0]
                     if _stall_silence <= _STALL_NUDGE_AFTER_S:
+                        _superseded_logged = False
                         if _stall_active:
                             _stall_active = False
                             _stall_nudges_sent = 0
                             # Ask for an immediate IDR so recovery is not
                             # hostage to the 30s PLI cadence.
                             _bridge_fn._last_pli_ts = 0.0
-                            _status("SDES: media resumed after stall - PLI re-armed")
+                            _status(
+                                f"camera {self.device_id}: SDES: media resumed"
+                                " after stall - PLI re-armed"
+                            )
+                    elif _superseded_by_newer_open(
+                        self.device_id, _open_number, _media_progress
+                    ):
+                        # The camera moved its media to a newer open on it (a
+                        # snapshot beside a running stream): this is not a
+                        # stall, and a LIVING here would pull against that
+                        # session. Said once per silence.
+                        if not _superseded_logged:
+                            _superseded_logged = True
+                            _status(
+                                f"camera {self.device_id}: SDES: no media for"
+                                f" {_stall_silence:.1f}s - a newer open on this"
+                                " camera has it; not nudging"
+                            )
                     elif _session_mode == 1 and _stall_nudge_due(
                         silence_s=_stall_silence,
                         nudges_sent=_stall_nudges_sent,
@@ -4264,8 +4356,9 @@ def make_sdes_bridge(
                         _stall_nudges_sent += 1
                         _stall_last_nudge = _time_br.time()
                         _status(
-                            f"SDES: no media for {_stall_silence:.1f}s"
-                            f" - LIVING nudge {_stall_nudges_sent}/3"
+                            f"camera {self.device_id}: SDES: no media for"
+                            f" {_stall_silence:.1f}s - LIVING nudge"
+                            f" {_stall_nudges_sent}/3"
                         )
                         _resend_avio_living()
 
@@ -5997,6 +6090,7 @@ def make_sdes_bridge(
                 exc_info=True,
             )
         finally:
+            _unregister_open(self.device_id, _open_number)
             try:
                 _lo_a.close()
             except Exception:
@@ -8989,29 +9083,39 @@ class _SdesOpenMixin:
             except Exception:
                 return False
 
+        # The probe is not what misses: ffmpeg binds 0.0.0.0, which a try-bind
+        # of 127.0.0.1 on the same port collides with, and on the runner the
+        # probe saw the bind the instant ffmpeg made it (about 0.3 s after
+        # spawn, idle; measured 2026-12-03). What took 2-3 s in the live run
+        # was ffmpeg itself starting on a loaded host - its ports are opened
+        # before any probing of the input. So past the first 3 s the open
+        # keeps polling instead of sleeping blind, and goes on the moment
+        # the ports are bound.
         _t0 = time.monotonic()
-        _bind_deadline = _t0 + 3.0
-        _bound = False
-        while time.monotonic() < _bind_deadline:
-            if _udp_port_bound(_lo_audio_port) and _udp_port_bound(_lo_video_port):
-                _bound = True
-                break
-            await asyncio.sleep(0.05)
+        _ports = (_lo_audio_port, _lo_video_port)
+        _bound = await _await_ports_bound(_udp_port_bound, _ports, 3.0)
+        _late = False
+        if not _bound:
+            _late = True
+            _bound = await _await_ports_bound(
+                _udp_port_bound,
+                _ports,
+                _BIND_EXTRA_S if _media_hold is None else _BIND_EXTRA_HELD_S,
+            )
 
         _bind_ms = int((time.monotonic() - _t0) * 1000)
         self._cold_phase("serving (sdes ffmpeg bound)")
         if _bound:
             ps._status(
-                f"SDES ffmpeg ready - loopback audio={_lo_audio_port}"
-                f" video={_lo_video_port} bound in {_bind_ms} ms  (pid={proc.pid})"
+                f"camera {self.device_id}: SDES ffmpeg ready - loopback"
+                f" audio={_lo_audio_port} video={_lo_video_port} bound in"
+                f" {_bind_ms} ms{' (late start)' if _late else ''}  (pid={proc.pid})"
             )
         else:
-            # /proc/net/udp unavailable or ffmpeg very slow - use fixed delay
             ps._status(
-                f"ffmpeg port bind not confirmed after {_bind_ms} ms"
-                " - sleeping 1.5 s as fallback"
+                f"camera {self.device_id}: ffmpeg ports not bound after"
+                f" {_bind_ms} ms - going on without"
             )
-            await asyncio.sleep(1.5)
         if _media_hold is not None:
             # The serve is listening (or its fallback wait is over): the
             # bridge hands it what it held, then forwards as usual.

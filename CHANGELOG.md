@@ -37,6 +37,24 @@ DTLS recordings to `.mp4` are copied rather than re-encoded.
   so on its own line (`getServerUrlConfig failed: ...; using the mqttConfig2
   broker`), a WARNING for a transient failure. The line keeps its prefix and
   still names the exception type.
+- **A session whose camera has moved to a newer open is not nudged.** When a
+  second SDES session opened on a camera whose first was still open (the
+  validation run's snapshot beside a running stream), the camera sent its
+  media to the new one, and the first session's bridge took the silence for a
+  stall and sent three LIVING nudges, pulling against the newer session; seen
+  on all three SDES cameras in one run. A session is no longer nudged once a
+  newer open on the same camera has had media more recently than it, and says
+  so once. A newer open with no media yet does not count, so a real stall is
+  still nudged. The stall and nudge lines now name the camera.
+- **No blind 1.5 s wait when ffmpeg is slow to bind its ports.** The SDES
+  open waited up to 3 s for ffmpeg's loopback ports and then slept a fixed
+  1.5 s; that happened on 4 of 6 opens in one run. The port probe was not
+  missing a bind: ffmpeg binds 0.0.0.0, the probe's 127.0.0.1 collides with
+  it, and on the same host the probe saw the bind the moment ffmpeg made it.
+  ffmpeg itself started late on a loaded host. The open now keeps polling and
+  goes on as soon as the ports are bound, up to the same 1.5 s for a live
+  session; behind the SD playback media hold it waits for the bind (up to
+  10 s), since releasing held packets into unbound ports would drop them.
 
 ### Changed
 - **A busy camera nobody is watching is let go.** When a camera's viewers
