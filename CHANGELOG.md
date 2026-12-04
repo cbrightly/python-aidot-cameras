@@ -2385,10 +2385,6 @@ soak time.
   the new entry point, and a caller's own refresh callback that takes no
   argument keeps working.
 
-- **Two comments cited private working-note filenames.** Rewritten to carry the
-  fact without the reference, and a test now guards the packaged module and the
-  repo's prose against it.
-
 ## [1.0.0rc19]
 
 ### Changed

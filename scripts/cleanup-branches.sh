@@ -17,8 +17,6 @@ REMOTE="origin"
 # Branches to delete - merged into main or stale/superseded experiments.
 DELETE_BRANCHES=(
   wip/fix-camera-user-info                       # content identical to main (fully merged)
-  codex/diagnose-test_camera.py-stream-issues    # junk: 22k files / +2.6M lines (committed venv/deps)
-  codex/add-cli-switch-for-authorization-cache   # old codex experiment (May 2)
   fix-srcaddr                                     # old webrtc fix, superseded by squash to main
   fix/webrtc-ice-patch                            # old webrtc fix, superseded by squash to main
   wip/add-camera-snapshots                        # old WIP (Mar 25), superseded
