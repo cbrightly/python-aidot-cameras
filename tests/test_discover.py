@@ -6,6 +6,8 @@ do with a received packet: per-interface enumeration and its fallbacks, the
 split-log packet handler, and the per-account discovered-address map.
 """
 
+import asyncio
+import errno
 import json
 import subprocess
 from unittest import mock
@@ -217,11 +219,124 @@ def test_close_is_idempotent():
     d.close()  # must not raise with nothing to cancel
 
 
-async def test_send_broadcast_hits_every_interface():
-    d = _discover()
-    p1, p2 = mock.Mock(), mock.Mock()
-    d._protocols = [p1, p2]
-    # Sockets already exist, so _ensure_sockets returns immediately.
+class _EndpointDouble:
+    """Stands in for loop.create_datagram_endpoint; binds succeed unless listed."""
+
+    def __init__(self, fail=()):
+        self.fail = set(fail)
+        self.bound = []
+        self.closed = []
+
+    async def __call__(self, factory, local_addr):
+        if local_addr[0] in self.fail:
+            raise OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+        proto = factory()
+        double = self
+
+        class _Transport:
+            def close(self):
+                double.closed.append(proto.key)
+                proto._is_closed = True
+
+        proto.transport = _Transport()
+        self.bound.append(proto.key)
+        return proto.transport, proto
+
+
+def _sweep(monkeypatch, rounds, fail=()):
+    """A CameraDiscover whose interface listing returns ``rounds`` in turn."""
+    listing = iter(rounds)
+    monkeypatch.setattr(discover, "_get_broadcast_candidates", lambda: next(listing))
+    endpoint = _EndpointDouble(fail)
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "create_datagram_endpoint", endpoint)
+    return _discover(), endpoint
+
+
+LAN = ("192.0.2.111", "192.0.2.255")
+WIFI_OLD = ("198.51.100.182", "198.51.100.255")
+WIFI_NEW = ("192.0.2.108", "192.0.2.255")
+BRIDGE = ("203.0.113.1", "203.0.113.255")
+
+
+async def test_send_broadcast_hits_every_interface(monkeypatch):
+    d, _ = _sweep(monkeypatch, [[LAN, BRIDGE]])
     await d.send_broadcast()
-    p1.send_broadcast.assert_called_once()
-    p2.send_broadcast.assert_called_once()
+    assert sorted(p.key for p in d._protocols) == sorted([LAN, BRIDGE])
+
+
+async def test_an_interface_that_changes_address_is_rebound(monkeypatch, caplog):
+    """The field case: Wi-Fi moved to another address under a running sweep.
+
+    The socket bound to the old address failed every send with ENETUNREACH
+    (one ERROR per 120 s round, for hours) and the new address was never
+    broadcast from. Each round now lists the interfaces again.
+    """
+    d, endpoint = _sweep(monkeypatch, [[LAN, WIFI_OLD], [LAN, WIFI_NEW]])
+    await d._ensure_sockets()
+    lan_socket = next(p for p in d._protocols if p.key == LAN)
+    caplog.set_level("INFO", logger="aidot_cameras.discover")
+    await d._ensure_sockets()
+    assert sorted(p.key for p in d._protocols) == sorted([LAN, WIFI_NEW])
+    assert endpoint.closed == [WIFI_OLD]
+    assert next(p for p in d._protocols if p.key == LAN) is lan_socket  # kept
+    changed = [r for r in caplog.records if "interface addresses changed" in r.message]
+    assert len(changed) == 1 and changed[0].levelname == "INFO"
+
+
+async def test_an_unchanged_listing_keeps_every_socket_and_says_nothing(
+    monkeypatch, caplog
+):
+    d, endpoint = _sweep(monkeypatch, [[LAN, BRIDGE]] * 3)
+    await d._ensure_sockets()
+    caplog.set_level("DEBUG", logger="aidot_cameras.discover")
+    await d._ensure_sockets()
+    await d._ensure_sockets()
+    assert endpoint.bound == [LAN, BRIDGE] and endpoint.closed == []
+    assert not [r for r in caplog.records if r.levelname in ("INFO", "WARNING")]
+
+
+async def test_a_socket_whose_address_is_gone_is_replaced_and_warned_once(
+    monkeypatch, caplog
+):
+    d, endpoint = _sweep(monkeypatch, [[LAN]] * 2)
+    await d._ensure_sockets()
+    sock = d._protocols[0]
+    caplog.set_level("DEBUG", logger="aidot_cameras.discover")
+    gone = OSError(errno.ENETUNREACH, "Network is unreachable")
+    sock.error_received(gone)
+    sock.error_received(gone)
+    levels = [r.levelname for r in caplog.records if "send from" in r.message]
+    assert levels == ["WARNING", "DEBUG"]
+    assert sock.stale
+    await d._ensure_sockets()
+    assert d._protocols[0] is not sock and d._protocols[0].key == LAN
+    assert endpoint.closed == [LAN]
+
+
+def test_a_transient_send_error_does_not_mark_the_socket_stale():
+    proto = _proto(lambda *a: None)
+    proto.error_received(OSError(errno.ENOBUFS, "No buffer space available"))
+    assert not proto.stale
+
+
+async def test_when_every_bind_fails_the_global_socket_is_used(monkeypatch):
+    d, _ = _sweep(monkeypatch, [[LAN]], fail={LAN[0]})
+    await d._ensure_sockets()
+    assert [p.key for p in d._protocols] == [("0.0.0.0", "255.255.255.255")]
+
+
+async def test_close_during_a_rebind_leaks_no_socket(monkeypatch):
+    d, endpoint = _sweep(monkeypatch, [[LAN]])
+    real = endpoint.__call__
+
+    async def close_mid_bind(factory, local_addr):
+        result = await real(factory, local_addr)
+        d.close()
+        return result
+
+    monkeypatch.setattr(
+        asyncio.get_running_loop(), "create_datagram_endpoint", close_mid_bind
+    )
+    await d._ensure_sockets()
+    assert d._protocols == [] and endpoint.closed == [LAN]

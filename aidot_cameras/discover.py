@@ -15,7 +15,9 @@ the fan-out and lifecycle:
 * an instance-based lifecycle (``start_repeat_broadcast()`` / ``close()``) so an
   integration can stop discovery on unload;
 * a fast-then-slow cadence, so a restart re-finds devices quickly without
-  broadcasting every few seconds forever.
+  broadcasting every few seconds forever;
+* the interfaces are listed again before every round, so a socket bound to an
+  address the host no longer has is replaced rather than failing every round.
 
 Discovered addresses are kept in ``CameraDiscover.discovered_device`` - the very
 map upstream's ``AidotClient.get_device_client`` reads off
@@ -27,6 +29,7 @@ entirely and are probed from ``aidot_cameras.camera.lan_control``.
 """
 
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -50,6 +53,12 @@ _DISCOVER_FAST = 6  # fast discovery cadence right after startup
 _DISCOVER_SLOW = 120  # slow maintenance cadence once stable
 _DISCOVER_FAST_ROUNDS = 5
 _DISCOVER_PORT = 6666
+
+#: Send errors that mean "this socket's source address or interface is gone",
+#: not "the network is busy": the socket is replaced on the next round.
+_GONE_ERRNOS = frozenset(
+    {errno.ENETUNREACH, errno.EADDRNOTAVAIL, errno.ENODEV, errno.EHOSTUNREACH}
+)
 
 
 def _resolve_tool(name: str, absolute_fallback: str) -> Optional[str]:
@@ -148,6 +157,54 @@ class InterfaceBroadcastProtocol(_UpstreamBroadcastProtocol):
         super().__init__(callback, user_id)
         self.user_id = user_id
         self._broadcast_addr = broadcast_addr
+        #: The local address this socket is bound to ("0.0.0.0" for the
+        #: single-socket fallback); set by the sweep that binds it.
+        self.bind_ip = "0.0.0.0"
+        #: Set when a send fails in a way that means the bound address or
+        #: interface is gone; the sweep replaces the socket on its next round.
+        self.stale = False
+        self._warned = False
+
+    @property
+    def key(self) -> Tuple[str, str]:
+        """(bind address, broadcast address): what the sweep compares."""
+        return (self.bind_ip, self._broadcast_addr)
+
+    def error_received(self, exc) -> None:
+        """A send on this socket failed (asyncio reports sendto errors here).
+
+        Upstream logs every one at ERROR. A socket bound to an address the host
+        has since lost (a DHCP lease that moved the interface to another
+        address) fails EVERY round with ENETUNREACH - measured on a Home
+        Assistant box: one ERROR every 120 s for over twelve hours after its
+        Wi-Fi interface changed address. So: mark the socket for replacement,
+        say so once, and leave the rest at DEBUG.
+        """
+        gone = getattr(exc, "errno", None) in _GONE_ERRNOS
+        if gone:
+            self.stale = True
+        if not self._warned:
+            self._warned = True
+            _LOGGER.warning(
+                "discovery: send from %s failed (%s)%s",
+                self.bind_ip,
+                exc,
+                "; re-binding on the next round" if gone else "",
+            )
+        else:
+            _LOGGER.debug("discovery: send from %s failed: %s", self.bind_ip, exc)
+
+    def connection_lost(self, exc) -> None:
+        """Upstream's, minus its INFO line (a literal "{self.user_id}:...").
+
+        A socket closed on purpose - unload, or a re-bind after an address
+        change - is routine; only a close caused by an error is worth a line.
+        """
+        self._is_closed = True
+        if exc:
+            _LOGGER.warning("discovery: socket on %s lost: %s", self.bind_ip, exc)
+        else:
+            _LOGGER.debug("discovery: socket on %s closed", self.bind_ip)
 
     def send_broadcast(self, message: "Optional[dict]" = None) -> None:
         """Broadcast a discovery request to THIS interface's broadcast address.
@@ -232,6 +289,8 @@ class CameraDiscover(_UpstreamDiscover):
         self._fast_discover_count = 0
         # See `discovered_device`.
         self._discovered_device: dict[str, str] = {}
+        # One (re)bind at a time: a manual sweep and the timer's can overlap.
+        self._sockets_lock = asyncio.Lock()
 
     @property
     def discovered_device(self) -> dict[str, str]:
@@ -245,41 +304,95 @@ class CameraDiscover(_UpstreamDiscover):
         return self._discovered_device
 
     async def _ensure_sockets(self) -> None:
-        """Create one datagram endpoint per active interface (idempotent)."""
-        if self._is_close or self._protocols:
+        """Have one datagram endpoint per active interface address.
+
+        Listed again on every call, not once: an interface whose address
+        changes (a DHCP lease that moves Wi-Fi to another address) would leave
+        a socket bound to an address the host no longer has, failing every
+        send with ENETUNREACH while the new address was never broadcast from.
+        Sockets whose (bind, broadcast) pair is still wanted and that have not
+        reported a gone-address error are kept; the rest are closed and the
+        missing ones bound. The listing runs in a thread (it is a subprocess).
+        """
+        if self._is_close:
             return
+        async with self._sockets_lock:
+            if self._is_close:
+                return
+            candidates = await asyncio.to_thread(_get_broadcast_candidates)
+            if self._is_close:
+                return
+            wanted = list(dict.fromkeys(candidates))
+            first = not self._protocols
 
-        # subprocess-based interface enumeration must not block the loop
-        candidates = await asyncio.to_thread(_get_broadcast_candidates)
-        user_id = self._login_info[CONF_ID]
+            keep: List[InterfaceBroadcastProtocol] = []
+            dropped: List[InterfaceBroadcastProtocol] = []
+            for proto in self._protocols:
+                if (
+                    proto.key in wanted
+                    and not proto.stale
+                    and not proto._is_closed
+                    and proto.key not in {k.key for k in keep}
+                ):
+                    keep.append(proto)
+                else:
+                    dropped.append(proto)
+            for proto in dropped:
+                proto.close()
+            self._protocols = keep
 
-        for bind_ip, broadcast_ip in candidates:
-            protocol = InterfaceBroadcastProtocol(
-                self._discover_callback, user_id, broadcast_addr=broadcast_ip
-            )
-            try:
-                await asyncio.get_running_loop().create_datagram_endpoint(
-                    lambda p=protocol: p,
-                    local_addr=(bind_ip, 0),
+            have = {p.key for p in keep}
+            added: List[Tuple[str, str]] = []
+            user_id = self._login_info[CONF_ID]
+            for bind_ip, broadcast_ip in wanted:
+                if (bind_ip, broadcast_ip) in have:
+                    continue
+                if await self._bind(user_id, bind_ip, broadcast_ip):
+                    added.append((bind_ip, broadcast_ip))
+            if self._is_close:
+                return
+
+            if not self._protocols:
+                # Last-resort fallback: upstream's single 0.0.0.0 socket.
+                if not await self._bind(user_id, "0.0.0.0", "255.255.255.255"):
+                    raise AidotOSError
+                added.append(("0.0.0.0", "255.255.255.255"))
+
+            if not first and (added or dropped):
+                _LOGGER.info(
+                    "discovery: interface addresses changed; broadcasting on "
+                    "%d interface(s) (%d re-bound, %d closed)",
+                    len(self._protocols),
+                    len(added),
+                    len(dropped),
                 )
-                self._protocols.append(protocol)
                 _LOGGER.debug(
-                    "discovery socket: bind=%s  broadcast=%s", bind_ip, broadcast_ip
+                    "discovery: closed %s, bound %s",
+                    [p.key for p in dropped],
+                    added,
                 )
-            except OSError as exc:
-                _LOGGER.debug("discovery socket bind %s failed: %s", bind_ip, exc)
 
-        if not self._protocols:
-            # Last-resort fallback: upstream's single 0.0.0.0 socket.
-            protocol = InterfaceBroadcastProtocol(self._discover_callback, user_id)
-            try:
-                await asyncio.get_running_loop().create_datagram_endpoint(
-                    lambda: protocol,
-                    local_addr=("0.0.0.0", 0),
-                )
-                self._protocols.append(protocol)
-            except OSError:
-                raise AidotOSError
+    async def _bind(self, user_id: str, bind_ip: str, broadcast_ip: str) -> bool:
+        """Bind one interface's endpoint; False (logged at DEBUG) if it fails."""
+        protocol = InterfaceBroadcastProtocol(
+            self._discover_callback, user_id, broadcast_addr=broadcast_ip
+        )
+        protocol.bind_ip = bind_ip
+        try:
+            await asyncio.get_running_loop().create_datagram_endpoint(
+                lambda p=protocol: p,
+                local_addr=(bind_ip, 0),
+            )
+        except OSError as exc:
+            _LOGGER.debug("discovery socket bind %s failed: %s", bind_ip, exc)
+            return False
+        if self._is_close:
+            # close() ran while this bind was in flight: do not leak it.
+            protocol.close()
+            return False
+        self._protocols.append(protocol)
+        _LOGGER.debug("discovery socket: bind=%s  broadcast=%s", bind_ip, broadcast_ip)
+        return True
 
     async def try_create_broadcast(self) -> None:
         """Ensure discovery sockets are open without sending a broadcast yet."""

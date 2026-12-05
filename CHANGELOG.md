@@ -4,6 +4,23 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Fixed
+- **LAN discovery follows an interface that changes address.** Discovery
+  bound one socket per interface address when it started and never looked
+  again. When an interface's DHCP lease moved it to another address, its
+  socket stayed bound to an address the host no longer had: every broadcast
+  from it failed with `[Errno 101] Network unreachable`, logged at ERROR by
+  upstream once per round (every 120 s; measured on a Home Assistant box,
+  over twelve hours after its Wi-Fi interface changed address), and the new
+  address was never broadcast from. The interfaces are now listed again
+  before every round: a socket whose address is gone, or whose send failed
+  in a way that means its address or interface is gone, is closed and the
+  current addresses bound, with one INFO line saying so. The first failed
+  send on a socket is a WARNING and the rest DEBUG. A routine socket close
+  no longer logs upstream's INFO line.
+
 ## [1.5.1]
 
 A camera nobody here is watching is no longer held when it is busy, so the
