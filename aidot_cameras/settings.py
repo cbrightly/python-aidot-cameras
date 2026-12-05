@@ -431,6 +431,8 @@ KNOBS: "dict[str, Knob]" = _registry(
     Knob(
         "AIDOT_SDES_PLI_GAPS", ["0", "1.5", "2", "3"], "list", note="each entry a float"
     ),
+    Knob("AIDOT_SDES_LOSS_PLI", False, "bool_off"),
+    Knob("AIDOT_PUBLISH_DROP_DAMAGED", False, "bool_off"),
     Knob("AIDOT_SDES_STALL_NUDGE", True, "bool_zero"),
     Knob("AIDOT_SDES_STALL_NUDGE_AFTER_S", 2.5, "float"),
     Knob("AIDOT_SDES_AUDIO_GAIN_DB", -8.0, "float"),

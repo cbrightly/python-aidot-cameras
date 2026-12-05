@@ -20,9 +20,26 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   says whether viewers lost picture or sound (one camera lost 2172 video and
   103 audio packets in a 30 s live check). Many late with little lost points
   at the reorder window; both high is loss on the path.
-  `SdesSession.media_stats()` carries the same two
-  counts. Through ffmpeg there is no such count and the line still says
-  nothing rather than a misleading zero.
+  `SdesSession.media_stats()` carries the same counts. Through ffmpeg there
+  is no such count and the line still says nothing rather than a misleading
+  zero.
+
+### Experimental (off by default)
+- **`AIDOT_SDES_LOSS_PLI`**: when the SDES bridge gives up on a lost video
+  packet (its retransmission requests went unanswered, or it fell too far
+  behind), it asks the camera for a keyframe at once, at most once a second,
+  instead of waiting for the 30 s safety request or the camera's own
+  keyframe. Only the timer's requests advance its schedule, so the
+  cold-start burst is unchanged.
+- **`AIDOT_PUBLISH_DROP_DAMAGED`**: after the SDES direct publisher gives up
+  on a video gap, it holds the H.264 video back until the next keyframe (at
+  most 3 s) instead of forwarding frames the gap damaged: a short freeze
+  instead of a smeared picture. Counted in `publish_stats()`
+  (`damaged_episodes`, `damaged_dropped`, `damaged_hold_expired`).
+
+Both are being compared against the default on a camera that loses heavy
+bursts of video (one A001513 lost about a third of its video in a 30 s live
+check, most of it never answered). Neither changes anything unless set.
 
 ## [1.5.5]
 

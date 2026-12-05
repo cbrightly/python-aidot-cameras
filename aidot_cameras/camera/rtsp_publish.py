@@ -822,6 +822,38 @@ class RtspPublisher:
 # --------------------------------------------------------------------------- #
 
 
+def h264_rtp_starts_keyframe(payload: bytes) -> bool:
+    """Does this H.264 RTP payload (RFC 6184) start a keyframe?
+
+    True for an IDR slice or an SPS (which precedes the IDR a camera sends)
+    as a single NAL unit, inside a STAP-A aggregate, or as the first
+    fragment of an FU-A. A decoder can start cleanly from there.
+    """
+    if not payload:
+        return False
+    nal = payload[0] & 0x1F
+    if 1 <= nal <= 23:
+        return nal in (5, 7)
+    if nal == 24:  # STAP-A: [hdr][size16][nal]...
+        i = 1
+        while i + 2 < len(payload):
+            size = (payload[i] << 8) | payload[i + 1]
+            if size == 0 or i + 2 + size > len(payload):
+                return False
+            if payload[i + 2] & 0x1F in (5, 7):
+                return True
+            i += 2 + size
+        return False
+    if nal == 28 and len(payload) >= 2:  # FU-A: start bit + original type
+        return bool(payload[1] & 0x80) and (payload[1] & 0x1F) in (5, 7)
+    return False
+
+
+#: AIDOT_PUBLISH_DROP_DAMAGED holds damaged video back at most this long; past
+#: it a smeared picture is better than a frozen one.
+_DAMAGED_HOLD_MAX_S = 3.0
+
+
 class RtpReorderBuffer:
     """Put one track's RTP back into sequence order before it is published.
 
@@ -1352,6 +1384,13 @@ class LoopbackRtpPublisher:
             announced_ports.index(p) if p in announced_ports else None for p in ports
         ]
         self._reorder = [RtpReorderBuffer() for _ in self._tracks]
+        # AIDOT_PUBLISH_DROP_DAMAGED: H.264 video tracks hold back what a
+        # given-up gap damaged until the next keyframe. idx -> when it began.
+        self._drop_damaged = bool(settings.read("AIDOT_PUBLISH_DROP_DAMAGED"))
+        self._damaged_since: dict = {}
+        self.damaged_episodes = 0
+        self.damaged_dropped = 0
+        self.damaged_hold_expired = 0
         self._input_timeout = input_timeout_s
         # Same conditioning as the DTLS publisher, then the caller's trim as
         # an offset on top of the normalized level. The AAC track is fed the
@@ -1546,6 +1585,9 @@ class LoopbackRtpPublisher:
             # total that mixes the two cannot be compared with the bridge's
             # video retransmission counts.
             "reorder_by_kind": self._reorder_by_kind(),
+            "damaged_episodes": self.damaged_episodes,
+            "damaged_dropped": self.damaged_dropped,
+            "damaged_hold_expired": self.damaged_hold_expired,
             "tracks": [f"{t.kind}:{t.codec}/{t.pt}" for t in self._publish_tracks],
             **self._sink.aac_stats(),
         }
@@ -1737,16 +1779,49 @@ class LoopbackRtpPublisher:
             self.law_converted += 1
             payload = payload.translate(law)
         self.last_media = arrival
-        for item in self._reorder[idx].push(
+        buf = self._reorder[idx]
+        skipped = buf.skipped
+        out = buf.push(
             in_seq, (marker, ts, payload, arrival, ssrc, in_seq), arrival, ssrc
-        ):
+        )
+        self._note_gap(idx, buf.skipped > skipped, arrival)
+        for item in out:
             self._send(pub, idx, item)
 
     def _expire(self, pub: RtspPublisher, now: float) -> None:
         """Release packets held behind a gap that has waited long enough."""
         for idx, buf in enumerate(self._reorder):
-            for item in buf.expire(now):
+            skipped = buf.skipped
+            out = buf.expire(now)
+            self._note_gap(idx, buf.skipped > skipped, now)
+            for item in out:
                 self._send(pub, idx, item)
+
+    def _note_gap(self, idx: int, gave_up: bool, now: float) -> None:
+        """A video gap was given up on: hold what follows until a keyframe."""
+        if not (gave_up and self._drop_damaged):
+            return
+        track = self._tracks[idx]
+        if track.kind != "video" or str(track.codec).upper() != "H264":
+            return
+        if idx not in self._damaged_since:
+            self._damaged_since[idx] = now
+            self.damaged_episodes += 1
+
+    def _held_as_damaged(self, idx: int, payload: bytes, arrival: float) -> bool:
+        """Drop this video packet because a given-up gap damaged its frame?"""
+        since = self._damaged_since.get(idx)
+        if since is None:
+            return False
+        if h264_rtp_starts_keyframe(payload):
+            del self._damaged_since[idx]
+            return False
+        if arrival - since > _DAMAGED_HOLD_MAX_S:
+            del self._damaged_since[idx]
+            self.damaged_hold_expired += 1
+            return False
+        self.damaged_dropped += 1
+        return True
 
     def _reset_resent_filter(self, dedup: dict) -> None:
         """Start a video track's re-sent-frame filter fresh from the next
@@ -1762,6 +1837,8 @@ class LoopbackRtpPublisher:
 
     def _send(self, pub: RtspPublisher, idx: int, item) -> None:
         marker, ts, payload, arrival, ssrc = item[:5]
+        if self._damaged_since and self._held_as_damaged(idx, payload, arrival):
+            return
         track = self._tracks[idx]
         depack = self._depack.get(idx)
         if depack is not None and len(item) > 5:

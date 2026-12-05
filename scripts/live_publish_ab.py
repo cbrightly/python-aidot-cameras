@@ -114,7 +114,13 @@ def _read_back(url: str, view_s: float, hold_s: float = 0.0) -> dict:
     stall a viewer would see."""
     import av
 
-    out: dict = {"frames": 0, "decode_errors": 0, "hold_packets": 0, "max_gap_s": 0.0}
+    out: dict = {
+        "frames": 0,
+        "decode_errors": 0,
+        "damaged_decodes": 0,
+        "hold_packets": 0,
+        "max_gap_s": 0.0,
+    }
     t0 = time.monotonic()
     try:
         c = av.open(url, options={"rtsp_transport": "tcp", "timeout": "15000000"})
@@ -130,6 +136,13 @@ def _read_back(url: str, view_s: float, hold_s: float = 0.0) -> dict:
         # carries on. The count is reported; the live gate counts them too
         # (decode_err), so the two can be compared.
         done = False
+        # The decoder conceals most damage without raising; it logs it, as
+        # "error while decoding MB ..." per damaged slice. Counted as
+        # damaged_decodes: pictures a viewer was shown smeared. The capture
+        # is process-wide, so only h264 messages of that shape count.
+        av.logging.set_level(av.logging.ERROR)
+        capture = av.logging.Capture()
+        logs = capture.__enter__()
         for packet in c.demux(video):
             try:
                 frames = packet.decode()
@@ -143,6 +156,12 @@ def _read_back(url: str, view_s: float, hold_s: float = 0.0) -> dict:
             if time.monotonic() - t0 >= view_s:
                 done = True
                 break
+        capture.__exit__(None, None, None)
+        out["damaged_decodes"] = sum(
+            1
+            for _lvl, name, msg in logs
+            if name == "h264" and ("error while decoding" in msg or "conceal" in msg)
+        )
         if not done and out["frames"] == 0:
             out["error"] = "the stream ended before any frame"
         span = time.monotonic() - t0 - out.get("first_frame_s", 0)
@@ -251,6 +270,9 @@ def _publish_counters(session) -> dict:
         "reorder_duplicate",
         "reorder_by_kind",
         "dropped_resent",
+        "damaged_episodes",
+        "damaged_dropped",
+        "damaged_hold_expired",
     )
     return {k: s.get(k) for k in keys if k in s}
 
@@ -369,6 +391,7 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                     f" first_frame={res.get('first_frame_s')}s"
                     f" frames={res.get('frames')} fps={res.get('fps')}"
                     f" decode_errors={res.get('decode_errors', 0)}"
+                    f" damaged={res.get('damaged_decodes', 0)}"
                     + (
                         f" lost={res['publish'].get('reorder_skipped')}"
                         f" late={res['publish'].get('reorder_late')}"
@@ -385,6 +408,8 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                         f" abandoned={res['nack'].get('abandoned')}"
                         f" pruned={res['nack'].get('pruned')}"
                         f" sent={res['nack'].get('nack_sent')}"
+                        f" pli timer={res['nack'].get('pli_timer_sent')}"
+                        f" loss={res['nack'].get('pli_loss_sent')}"
                         if res.get("nack") and "error" not in res["nack"]
                         else ""
                     )
@@ -417,6 +442,7 @@ async def _run(args) -> int:
     report: dict = {
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "go2rtc": args.go2rtc,
+        "env": list(args.env),
         "cameras": [],
     }
     async with aiohttp.ClientSession() as http:
@@ -540,8 +566,21 @@ def main() -> int:
         help="print and record camera names and device ids (default: model + index"
         " only, so the output can be shared without the camera owner's details)",
     )
+    p.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="set an AIDOT_* setting for this run (repeatable), e.g."
+        " AIDOT_SDES_LOSS_PLI=1; recorded in the report",
+    )
     p.add_argument("--report", default="/tmp/aidot-publish-ab.json")
     args = p.parse_args()
+    for pair in args.env:
+        name, sep, value = pair.partition("=")
+        if not sep or not name.startswith("AIDOT_"):
+            p.error(f"--env takes AIDOT_NAME=VALUE, not {pair!r}")
+        os.environ[name] = value
     if args.parallel > 1 and len(args.arms) != 1:
         p.error("--parallel > 1 needs exactly one --arms value (e.g. --arms direct)")
     return asyncio.run(_run(args))

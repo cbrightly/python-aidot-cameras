@@ -799,6 +799,41 @@ def _video_repeat_too_late(
     return age is not None and age > budget
 
 
+#: The fastest the bridge asks for a keyframe because of loss
+#: (AIDOT_SDES_LOSS_PLI); go2rtc's own keyframe requests are limited the same.
+_LOSS_PLI_MIN_INTERVAL_S = 1.0
+
+
+def _loss_keyframe_due(bridge_fn, now: float, enabled: bool) -> bool:
+    """Ask for a keyframe now because video loss could not be repaired?
+
+    True when the NACK tracker has given up on a video packet - asked the
+    camera max_requests times without an answer, fell too far behind, or was
+    cleared by a jump - since the last such request, and no keyframe request
+    of any kind went out in the last _LOSS_PLI_MIN_INTERVAL_S. A loss the
+    tracker gives up on is a frame viewers get damaged; without this the next
+    clean picture waits for the 30 s safety PLI or the camera's own keyframe.
+    Records what it acted on, so one loss asks once.
+    """
+    if not enabled:
+        return False
+    tracker = getattr(bridge_fn, "_nack_tracker", None)
+    if tracker is None:
+        return False
+    gone = (
+        getattr(tracker, "abandoned", 0)
+        + getattr(tracker, "pruned", 0)
+        + getattr(tracker, "cleared", 0)
+    )
+    if gone <= getattr(bridge_fn, "_loss_pli_seen", 0):
+        return False
+    if now - getattr(bridge_fn, "_last_pli_ts", 0.0) < _LOSS_PLI_MIN_INTERVAL_S:
+        return False
+    bridge_fn._loss_pli_seen = gone
+    bridge_fn._loss_pli_count = getattr(bridge_fn, "_loss_pli_count", 0) + 1
+    return True
+
+
 def _video_nack_seqs(
     bridge_fn, seq: int, now: float, enabled: "Optional[bool]" = None
 ) -> "list":
@@ -4209,11 +4244,21 @@ def make_sdes_bridge(
                 _pli_interval = (
                     _pli_gaps[_pli_done] if _pli_done < len(_pli_gaps) else 30.0
                 )
+                _pli_now = _time_br.time()
+                _pli_timer_due = (
+                    _pli_now - getattr(_bridge_fn, "_last_pli_ts", 0.0) >= _pli_interval
+                )
+                if not hasattr(_bridge_fn, "_loss_pli_on"):
+                    _bridge_fn._loss_pli_on = bool(settings.read("AIDOT_SDES_LOSS_PLI"))
                 if (
                     hasattr(_bridge_fn, "_cam_video_ssrc")
                     and hasattr(_bridge_fn, "_cam_srtp_sock")
-                    and _time_br.time() - getattr(_bridge_fn, "_last_pli_ts", 0.0)
-                    >= _pli_interval
+                    and (
+                        _pli_timer_due
+                        or _loss_keyframe_due(
+                            _bridge_fn, _pli_now, _bridge_fn._loss_pli_on
+                        )
+                    )
                 ):
                     import base64 as _b64_pli
 
@@ -4274,7 +4319,12 @@ def make_sdes_bridge(
                                 exc_info=True,
                             )
                     _bridge_fn._last_pli_ts = _time_br.time()
-                    _pli_n = getattr(_bridge_fn, "_pli_count", 0) + 1
+                    # Only the timer's PLIs advance its schedule: a loss PLI
+                    # (AIDOT_SDES_LOSS_PLI) must not shorten the cold-start
+                    # burst or bring the 30 s safety cadence forward.
+                    _pli_n = getattr(_bridge_fn, "_pli_count", 0) + (
+                        1 if _pli_timer_due else 0
+                    )
                     _bridge_fn._pli_count = _pli_n
                     if _pli_n <= len(_pli_gaps):
                         _trace(
