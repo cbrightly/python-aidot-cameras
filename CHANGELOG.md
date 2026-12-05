@@ -20,6 +20,17 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   current addresses bound, with one INFO line saying so. The first failed
   send on a socket is a WARNING and the rest DEBUG. A routine socket close
   no longer logs upstream's INFO line.
+- **The "every candidate is on a subnet this host cannot reach" warning no
+  longer misfires on a host with more than one network.** The check assumed
+  the host was on a single /24 around its default-route address. On a Home
+  Assistant box with wired Ethernet on one subnet and Wi-Fi on another it
+  called a camera on the Wi-Fi subnet unreachable and blamed its network
+  segment (2026-12-03, an A001513). It now uses the network of every
+  interface, with its real prefix, read from the kernel (Linux; no
+  subprocess, since it runs during a stream open); the old guess remains the
+  fallback elsewhere and is kept for a default-route address no interface
+  listing covers. The check only ever decided a warning; streaming is
+  unchanged.
 
 ## [1.5.4]
 

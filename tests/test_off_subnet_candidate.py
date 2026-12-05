@@ -95,3 +95,63 @@ class TestItOnlyWarnsWhenEveryCandidateIsUnreachable:
             for c in calls_to(fn, "_warn_if_every_candidate_off_subnet")
         ]
         assert len(callers) >= 2
+
+
+class TestItKnowsEveryInterface:
+    """The host's networks come from every interface, not a /24 guess.
+
+    Field case (2026-12-03): a Home Assistant box with wired Ethernet on one
+    subnet and Wi-Fi on another. The guess saw only the default route's
+    subnet and called a camera on the Wi-Fi subnet unreachable.
+    """
+
+    def _host(self, interface_nets, default_src):
+        import ipaddress
+
+        class _Sock:
+            def __init__(self, *a):
+                pass
+
+            def connect(self, _addr):
+                pass
+
+            def getsockname(self):
+                return (default_src, 40000)
+
+            def close(self):
+                pass
+
+        return (
+            mock.patch.object(
+                sdes_open,
+                "_interface_ipv4_networks",
+                lambda: [ipaddress.ip_network(n) for n in interface_nets],
+            ),
+            mock.patch("socket.socket", _Sock),
+        )
+
+    def test_a_camera_on_the_second_interfaces_subnet_is_on_subnet(self):
+        a, b = self._host(["192.0.2.0/24", "198.51.100.0/24"], "192.0.2.111")
+        with a, b:
+            assert sdes_open._candidate_is_off_subnet("198.51.100.37") is False
+            assert sdes_open._candidate_is_off_subnet("10.0.100.4") is True
+
+    def test_a_real_prefix_narrower_than_24_is_honoured(self):
+        a, b = self._host(["10.0.0.0/25"], "10.0.0.20")
+        with a, b:
+            assert sdes_open._candidate_is_off_subnet("10.0.0.200") is True
+
+    def test_the_default_route_guess_stays_when_no_interface_covers_it(self):
+        a, b = self._host(["192.0.2.0/24"], "10.0.0.20")
+        with a, b:
+            nets = [str(n) for n in sdes_open._local_ipv4_networks()]
+        assert nets == ["192.0.2.0/24", "10.0.0.0/24"]
+
+    def test_with_no_interface_listing_it_falls_back_to_the_guess(self):
+        a, b = self._host([], "10.0.0.20")
+        with a, b:
+            assert [str(n) for n in sdes_open._local_ipv4_networks()] == ["10.0.0.0/24"]
+
+    def test_the_kernel_listing_runs_and_skips_loopback(self):
+        nets = sdes_open._interface_ipv4_networks()
+        assert all(not n.network_address.is_loopback for n in nets)
