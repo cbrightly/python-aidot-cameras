@@ -203,6 +203,13 @@ async def _one_open(dc, g2, http, arm, args, soak_s: float) -> dict:
             await asyncio.sleep(args.view_s)
             res["soak"] = await _soak(g2, http, name, soak_s)
         res.update(await reader)
+        # What the publisher saw over the same view, read before teardown:
+        # a viewer's undecodable packets set beside the packets the reorder
+        # buffer gave up on (lost) or got too late, which tells loss on the
+        # path from damage that arrived whole.
+        pub = _publish_counters(getattr(dc, "_stream_session", None))
+        if pub:
+            res["publish"] = pub
         if args.idle_check:
             res["idle_release"] = await _idle_release(dc, g2, http, name, args)
     finally:
@@ -213,6 +220,23 @@ async def _one_open(dc, g2, http, arm, args, soak_s: float) -> dict:
         res["ffmpeg_children_after"] = _ffmpeg_children()
         await g2.remove_stream(name)
     return res
+
+
+def _publish_counters(session) -> dict:
+    """The direct publisher's counters for a live session, or {}.
+
+    SDES direct publish runs a LoopbackRtpPublisher as the session's media
+    process; its publish_stats() carries the reorder buffer's counts. Other
+    transports have no such process and give {}."""
+    stats = getattr(getattr(session, "_proc", None), "publish_stats", None)
+    if not callable(stats):
+        return {}
+    try:
+        s = stats()
+    except Exception as exc:  # a diagnostic must never fail the open
+        return {"error": repr(exc)}
+    keys = ("packets", "reorder_skipped", "reorder_late", "dropped_resent")
+    return {k: s.get(k) for k in keys if k in s}
 
 
 async def _idle_release(dc, g2, http, name, args) -> dict:
@@ -329,8 +353,14 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                     f" first_frame={res.get('first_frame_s')}s"
                     f" frames={res.get('frames')} fps={res.get('fps')}"
                     f" decode_errors={res.get('decode_errors', 0)}"
-                    f" codecs={res.get('codecs')}"
-                    f" ffmpeg={res.get('ffmpeg_children_live')}"
+                    + (
+                        f" lost={res['publish'].get('reorder_skipped')}"
+                        f" late={res['publish'].get('reorder_late')}"
+                        if res.get("publish")
+                        else ""
+                    )
+                    + f" codecs={res.get('codecs')}"
+                    + f" ffmpeg={res.get('ffmpeg_children_live')}"
                     + (
                         f" soak={soak_s:.0f}s lost={soak.get('publisher_lost')}"
                         f" up={soak.get('uptime_pct')}%"
