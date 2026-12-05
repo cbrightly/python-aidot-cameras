@@ -23,6 +23,20 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   nothing, wakes no camera, never prints camera names. Exit status 1 when a
   check failed outright.
 
+### Changed
+- **A short frame gap the camera caused is INFO, not a WARNING.** The direct
+  publisher's "N s without a frame to publish" line was a WARNING for each
+  session's first gap of a second or more. Measured through Home Assistant,
+  every such gap on the A000088 has been the camera - it sent nothing, or only
+  frames already served - with the publish itself 0.00-0.01 s of it (2026-09-20
+  and again 2026-12-04: 1.23 s with 1.20 s silent, 1.09 s of 45 re-sent
+  frames). Nothing here can shorten those, and a WARNING nobody can act on
+  trains people to skip the log. Such a gap is now INFO below 3 s (longer than
+  any measured); a gap the publish itself caused, or any of 3 s or more, is
+  still a WARNING. Each level is said once per session, so a camera gap that
+  comes first no longer silences a later one of our own. The line's content
+  is unchanged.
+
 ### Fixed
 - **LAN discovery follows an interface that changes address.** Discovery
   bound one socket per interface address when it started and never looked
