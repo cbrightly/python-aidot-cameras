@@ -12,23 +12,20 @@ permissions:
 
 jobs:
   # Gate the release on a green test run so a broken build can never publish to
-  # PyPI (the publish job holds id-token: write). Mirrors ci.yml's Alpine/musl
-  # test job - the same libc the target runtime uses.
+  # PyPI (the publish job holds id-token: write). This job holds no token.
+  #
+  # It runs .github/actions/unit-tier, the same action as ci.yml's gating unit
+  # job, in the same container, so "the tests that gate publish" and "the
+  # tests that run in CI" cannot quietly diverge. They had, twice: 1.5.1's
+  # gate ran without go2rtc or the skip guard and passed 3442 with 9 skipped,
+  # where CI ran all 3449.
   test:
     name: Unit tests (Alpine / musl)
     runs-on: ubuntu-latest
-    container: python:3.13-alpine
+    container: python:3.14-alpine
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1 (node24)
-      # Keep this job's install + invocation IDENTICAL to ci.yml's test job, so
-      # "the tests that gate publish" and "the tests that run in CI" can never
-      # quietly diverge (they had: pytest-asyncio here vs pytest-cov there).
-      - name: System deps
-        run: apk add --no-cache git ffmpeg gcc musl-dev libffi-dev
-      - name: Install package + test deps
-        run: pip install -e ".[webrtc]" pytest pytest-cov pytest-asyncio pyflakes
-      - name: Run tests
-        run: pytest tests/ -q -m "not e2e and not live" --ignore=tests/e2e --cov=aidot_cameras --cov-report=term-missing
+      - uses: ./.github/actions/unit-tier
 
   # Releases must be validated against REAL cameras before they reach PyPI.
   #
@@ -161,7 +158,7 @@ jobs:
           fi
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       - name: Build sdist and wheel
         run: |
           pip install build twine

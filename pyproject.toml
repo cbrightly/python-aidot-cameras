@@ -23,6 +23,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Home Automation",
     "Typing :: Typed",
 ]
@@ -40,9 +41,10 @@ dependencies = [
     # private API this package attaches to three times inside 0.3.x:
     # 0.3.54-0.3.55 refactored to typed dataclasses, 0.3.56 REVERTED that, and
     # 0.3.57 added a required account-client argument to DeviceClient and moved
-    # the cloud API from v17 to v35.  Home Assistant core pins
-    # `python-aidot==0.3.56` in its own aidot integration, so an exact pin here
-    # on any other version is unsatisfiable alongside it.  Every variant is
+    # the cloud API from v17 to v35.  Home Assistant core pins one exact
+    # python-aidot in its own aidot integration (0.3.56 in HA 2026.8-2026.9,
+    # 0.3.59 from 2026.10), so an exact pin here on any other version is
+    # unsatisfiable alongside it.  Every variant is
     # handled in aidot_cameras/_upstream.py; see docs/UPSTREAM.md.
     #
     # The floor is 0.3.56, not 0.3.55: the typed shape (0.3.54-0.3.55) is no

@@ -138,8 +138,8 @@ Three separate things, because each catches a different failure:
 
 | What | Where | Catches |
 | --- | --- | --- |
-| **Upstream version matrix** on the unit tests | `ci.yml`, `test` job | the newest version the range resolves, and `0.3.56` - Home Assistant core's pin and the declared floor. Both gate |
-| **Scheduled upstream watch** | `upstream-watch.yml`, daily | a new python-aidot release, on the day it ships. Installs the newest release even past our `<0.4` cap and runs the seam contract, then the unit tier. Gating on the schedule, so a break sends mail; advisory on pull requests |
+| **Upstream version matrix** on the unit tests | `ci.yml`, `test` job | the newest version the range resolves (0.3.59 in December 2026; Home Assistant core has pinned it since 2026.10) and `0.3.56`, the declared floor. Both gate |
+| **Scheduled upstream watch** | `upstream-watch.yml`, daily | a new python-aidot release, on the day it ships. Installs the newest release even past our `<0.4` cap and runs the unit tier (the same `.github/actions/unit-tier` as CI), then the seam contract. Gating on the schedule, so a break sends mail; advisory on pull requests |
 | **Home Assistant's own pin** | `ci.yml`, `ha-constraints` job | whether we resolve alongside core. Core pins python-aidot in its aidot integration's manifest, not in `package_constraints.txt`, so the job appends that manifest's requirements to the constraints |
 
 Without the matrix, CI only ever tests the newest release the range admits:
