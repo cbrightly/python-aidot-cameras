@@ -1,0 +1,112 @@
+name: Unit tier (Alpine / musl)
+description: >-
+  Install the package and its test deps and run the unit tier, the one way.
+  ci.yml's unit job, publish.yml's release gate and upstream-watch.yml all
+  call this, so the tests that gate a release are the tests CI runs. They had
+  drifted twice: pytest-asyncio vs pytest-cov, then (2026-12-04, 1.5.1) a
+  release gate with no go2rtc and no skip guard, which passed with the nine
+  direct-publish tests skipped. Runs inside a python:<version>-alpine
+  container: the libc Home Assistant OS and Container use.
+
+inputs:
+  upstream:
+    description: >-
+      Which python-aidot to test against: "resolved" (whatever the declared
+      range resolves to), "newest" (the newest release on PyPI, even past our
+      own cap) or an exact version.
+    required: false
+    default: resolved
+
+runs:
+  using: composite
+  steps:
+    # git for checkout; curl for go2rtc; ffmpeg for the mux-path tests
+    # (tests/test_audio_mux_offline.py and friends exercise the real
+    # libavformat pipeline); a small build toolchain as a safety net for any
+    # transitive dep without a musllinux wheel (the heavy ones all have them).
+    # actions/cache shells out to GNU tar (busybox tar rejects --posix and the
+    # save fails), hence tar + zstd.
+    - name: System deps
+      shell: sh
+      run: apk add --no-cache git curl ffmpeg gcc musl-dev libffi-dev tar zstd
+    - name: Python version for the cache key
+      id: py
+      shell: sh
+      run: echo "version=$(python -c 'import sys; print("%d.%d" % sys.version_info[:2])')" >> "$GITHUB_OUTPUT"
+    # No setup-python in the container, so the pip cache is wired up by hand:
+    # PIP_CACHE_DIR is pinned to a path inside the container, which holds both
+    # downloaded wheels and any wheel built from source on musl.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9         # v6.1.0 (node24, mandatory in a musl container)
+      with:
+        path: /root/.cache/pip
+        key: pip-alpine-py${{ steps.py.outputs.version }}-unit-${{ hashFiles('pyproject.toml') }}
+        restore-keys: |
+          pip-alpine-py${{ steps.py.outputs.version }}-unit-
+          pip-alpine-py${{ steps.py.outputs.version }}-
+    - name: go2rtc (the publish tests run against a real one)
+      # Without it tests/test_rtsp_publish_go2rtc.py skips - nine tests of the
+      # direct publish path. The release binary is static, so it runs on musl;
+      # pinned by checksum.
+      shell: sh
+      run: |
+        curl -sSfL -o /usr/local/bin/go2rtc https://github.com/AlexxIT/go2rtc/releases/download/v1.9.14/go2rtc_linux_amd64
+        echo "32d616af226bd731678ffde328b94cfb94e30339bfefc469cfb76323144615a6  /usr/local/bin/go2rtc" | sha256sum -c -
+        chmod +x /usr/local/bin/go2rtc
+        go2rtc --version
+    # pytest-asyncio is needed even though the unit tier skips e2e: the
+    # asyncio_mode / asyncio_default_fixture_loop_scope settings live in
+    # pyproject, and without the plugin pytest warns they are unknown AND
+    # would silently not run any async test added outside tests/e2e.
+    # pytest-timeout: unit tests carry timeout marks, which are unknown (and
+    # not enforced) without it.
+    - name: Install package + test deps
+      shell: sh
+      env:
+        PIP_CACHE_DIR: /root/.cache/pip
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e ".[webrtc]" pytest pytest-cov pytest-asyncio pytest-timeout pyflakes
+    # "newest" may go past our own <0.4 cap on purpose: pip installs it, prints
+    # the conflict and exits 0, so a 0.4.0 is tested the day it appears.
+    - name: Pick python-aidot
+      if: inputs.upstream != 'resolved'
+      shell: sh
+      env:
+        PIP_CACHE_DIR: /root/.cache/pip
+        UPSTREAM: ${{ inputs.upstream }}
+      run: |
+        if [ "$UPSTREAM" = newest ]; then
+          pip install --upgrade python-aidot
+        else
+          pip install "python-aidot==$UPSTREAM"
+        fi
+    # Record what actually ran. A pin that silently failed to apply would
+    # otherwise make an arm test the same version as `resolved`.
+    - name: Record the installed python-aidot
+      shell: sh
+      env:
+        UPSTREAM: ${{ inputs.upstream }}
+      run: |
+        python - <<'PY'
+        import importlib.metadata as m, os, sys
+        got = m.version("python-aidot")
+        want = os.environ["UPSTREAM"]
+        print(f"::notice::Python {sys.version.split()[0]}, python-aidot {got} (requested: {want})")
+        if want not in ("resolved", "newest") and got != want:
+            sys.exit(f"requested python-aidot=={want} but {got} is installed")
+        PY
+    # Coverage gates: pyproject's [tool.coverage.report] fail_under fails this
+    # step if unit-tier coverage drops below the floor. term-missing shows
+    # which lines regressed. The suite includes tests/test_scripts_importable.py,
+    # which fails if any scripts/ harness rots against the installed package.
+    #
+    # --ignore, not just -m: marker filtering happens AFTER collection, so -m
+    # alone still imports tests/e2e/conftest.py and its e2e-only deps (amqtt).
+    #
+    # AIDOT_FAIL_ON_SKIP: a test that skips for a missing tool fails the run
+    # instead of passing silently (tests/skip_guard.py).
+    - name: Run unit tests
+      shell: sh
+      env:
+        AIDOT_FAIL_ON_SKIP: "1"
+      run: pytest tests/ -q -m "not e2e and not live" --ignore=tests/e2e --cov=aidot_cameras --cov-report=term-missing --durations=15
