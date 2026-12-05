@@ -4,6 +4,21 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Added
+- **The SDES health line reports loss.** It carried no loss figure, so a
+  lossy SDES link (the A001064 PTZ after dark: 1.41% over four sessions,
+  4.22% worst, measured only from end-of-session reports) looked the same as
+  a clean one minute by minute. With direct publish (the default) the line
+  now has `lost=N (x%)`, the sequence numbers the publisher gave up waiting
+  for - what viewers were not sent, after NACK recovery had its chance - and
+  `late=N`, packets that arrived after their gap was given up on (duplicates
+  included). Many late with little lost points at the reorder window; both
+  high is loss on the path. `SdesSession.media_stats()` carries the same two
+  counts. Through ffmpeg there is no such count and the line still says
+  nothing rather than a misleading zero.
+
 ## [1.5.1]
 
 A camera nobody here is watching is no longer held when it is busy, so the

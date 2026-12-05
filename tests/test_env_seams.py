@@ -163,3 +163,38 @@ def test_sdes_session_media_defaults_when_not_wired():
     )
     assert sess.media_stats()["packets"] == 0
     assert sess.media_stats()["video_pt"] is None
+
+
+def _bare_sdes_session(proc):
+    sess = SdesSession.__new__(SdesSession)
+    sess._proc = proc
+    sess._media_counts = [0, 0]
+    sess._media_progress = [0.0]
+    sess._first_video_pt = [None]
+    sess._first_audio_pt = [None]
+    sess._media_path = [None]
+    return sess
+
+
+def test_sdes_media_stats_carries_the_direct_publishers_loss():
+    class _Publisher:
+        def publish_stats(self):
+            return {"reorder_skipped": 7, "reorder_late": 30, "packets": 99}
+
+    stats = _bare_sdes_session(_Publisher()).media_stats()
+    assert (stats["lost"], stats["late"]) == (7, 30)
+
+
+def test_sdes_media_stats_has_no_loss_through_ffmpeg():
+    """An ffmpeg Popen counts nothing, so the snapshot says nothing."""
+    stats = _bare_sdes_session(object()).media_stats()
+    assert "lost" not in stats and "late" not in stats
+
+
+def test_sdes_media_stats_survives_a_failing_publisher():
+    class _Broken:
+        def publish_stats(self):
+            raise RuntimeError("worker gone")
+
+    stats = _bare_sdes_session(_Broken()).media_stats()
+    assert "lost" not in stats and stats["packets"] == 0

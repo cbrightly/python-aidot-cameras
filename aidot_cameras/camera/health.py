@@ -8,6 +8,8 @@ then logs one line with the **deltas** for that period:
     camera <id>: health 60s: packets=1200 (20.0/s) bytes=60.0KB lost=2 (0.2%)
         stall=0.5s path=direct viewers=present
 
+(an SDES session by direct publish adds ``late=N`` after ``lost``)
+
 Zero loss and a sub-second stall is the normal reading between reconnects. A
 steady non-zero loss is packet loss on the path from the camera. A growing
 stall with a present viewer is the picture freezing. These were all available
@@ -98,10 +100,17 @@ def format_health_line(
         parts.append(f"bytes={_fmt_bytes(_delta(prev, cur, 'bytes', reset))}")
     if "lost" in cur:
         # Only a transport that counts loss says so: aiortc's inbound-rtp
-        # report on DTLS. The SDES bridge recovers loss with NACK and has no
-        # receiver-side count, so its line carries no misleading zero.
+        # report on DTLS, and on SDES the direct publisher's reorder buffer -
+        # sequence numbers it gave up on, i.e. gaps in what viewers were sent
+        # after NACK recovery (SdesSession.media_stats). SDES through ffmpeg
+        # has no count, so its line carries no misleading zero.
         lost = _delta(prev, cur, "lost", reset)
         parts.append(f"lost={lost} ({_pct(lost, packets + lost):.1f}%)")
+    if "late" in cur:
+        # SDES direct publish: packets that came after their gap was given up
+        # on (and duplicates). Many late with little lost means the reorder
+        # window is short for this path; both high means real loss.
+        parts.append(f"late={_delta(prev, cur, 'late', reset)}")
     last_media = float(cur.get("last_media_monotonic") or 0.0)
     if last_media > 0.0 and math.isfinite(last_media):
         parts.append(f"stall={max(0.0, now - last_media):.1f}s")
