@@ -61,7 +61,7 @@ Out of scope
   already assumes a go2rtc it can reach on `127.0.0.1:1984`/`8554`; this design
   does not change that (see "Open questions").
 
-## What go2rtc accepts (v1.9.14, which HA pins)
+## What go2rtc accepts (v1.9.14, which HA pinned through 2026.10; 1.9.15 since passes the same tests)
 
 Verified in source (`pkg/rtsp/server.go`, `internal/rtsp/rtsp.go`,
 `pkg/rtsp/conn.go`, `pkg/rtsp/helpers.go`):
