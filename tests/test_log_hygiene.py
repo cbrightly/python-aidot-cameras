@@ -262,3 +262,44 @@ def test_an_unexpected_failure_is_still_an_error(caplog, monkeypatch):
     with caplog.at_level(logging.DEBUG, logger="aidot_cameras.camera.client"):
         assert asyncio.run(c.async_get_device_user_info()) is None
     assert [r.levelno for r in _records(caplog)] == [logging.ERROR]
+
+
+def _gaps(monkeypatch):
+    from aidot_cameras.camera import rtsp_publish as rp
+
+    monkeypatch.setattr(rp, "_publish_gap_warn_s", lambda: 1.0)
+    return rp.FrameGaps("cam")
+
+
+def _levels(caplog):
+    return [
+        r.levelname for r in caplog.records if "without a frame to publish" in r.message
+    ]
+
+
+def test_a_camera_gap_is_information_not_a_warning(caplog, monkeypatch):
+    """The A000088 field case: 1.23 s, 1.20 s of it the camera silent."""
+    caplog.set_level(logging.DEBUG, logger="aidot_cameras.camera.rtsp_publish")
+    g = _gaps(monkeypatch)
+    g.published(100.0, 0.0)
+    g.published(101.23, 0.0)  # nothing arrived, nothing blocked
+    g.published(103.0, 0.0)  # a second camera gap in the session
+    assert _levels(caplog) == ["INFO", "DEBUG"]
+
+
+def test_a_gap_the_publish_caused_is_still_a_warning(caplog, monkeypatch):
+    caplog.set_level(logging.DEBUG, logger="aidot_cameras.camera.rtsp_publish")
+    g = _gaps(monkeypatch)
+    g.published(100.0, 0.0)
+    g.published(101.2, 0.0)  # camera gap first: INFO
+    g.blocked(1.1)  # then a send that blocked for most of the next gap
+    g.published(102.5, 0.0)
+    assert _levels(caplog) == ["INFO", "WARNING"]
+
+
+def test_a_camera_gap_longer_than_any_measured_is_a_warning(caplog, monkeypatch):
+    caplog.set_level(logging.DEBUG, logger="aidot_cameras.camera.rtsp_publish")
+    g = _gaps(monkeypatch)
+    g.published(100.0, 0.0)
+    g.published(103.5, 0.0)
+    assert _levels(caplog) == ["WARNING"]

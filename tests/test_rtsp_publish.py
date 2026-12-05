@@ -2505,7 +2505,7 @@ def _run_gap(go2rtc, feed):
 
 def test_gap_warning_separates_starvation_from_dropped_frames(go2rtc, caplog):
     """The gap line has to say WHICH cause, not just that there was a gap."""
-    with caplog.at_level(logging.WARNING, logger="aidot_cameras.camera.rtsp_publish"):
+    with caplog.at_level(logging.INFO, logger="aidot_cameras.camera.rtsp_publish"):
         _run_gap(go2rtc, lambda vq: time.sleep(1.3))
     got = _gap_fields(caplog)
     assert got is not None, "expected a gap warning"
@@ -2522,7 +2522,7 @@ def test_gap_warning_separates_starvation_from_dropped_frames(go2rtc, caplog):
             vq.put((b"\x00\x00\x00\x01\x41" + b"c" * 30, 0, False))
             time.sleep(0.05)
 
-    with caplog.at_level(logging.WARNING, logger="aidot_cameras.camera.rtsp_publish"):
+    with caplog.at_level(logging.INFO, logger="aidot_cameras.camera.rtsp_publish"):
         _run_gap(go2rtc, keep_arriving)
     got = _gap_fields(caplog)
     assert got is not None
@@ -2547,7 +2547,7 @@ def test_a_silence_ending_in_a_resend_burst_still_reads_as_silence(go2rtc, caplo
         for _ in range(5):
             vq.put((b"\x00\x00\x00\x01\x41" + b"r" * 30, 0, False))
 
-    with caplog.at_level(logging.WARNING, logger="aidot_cameras.camera.rtsp_publish"):
+    with caplog.at_level(logging.INFO, logger="aidot_cameras.camera.rtsp_publish"):
         _run_gap(go2rtc, silence_then_burst)
     got = _gap_fields(caplog)
     assert got is not None, "expected a gap warning"

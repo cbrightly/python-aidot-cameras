@@ -140,6 +140,15 @@ def _publish_gap_warn_s() -> float:
     return settings.read("AIDOT_PUBLISH_GAP_WARN_S")
 
 
+#: A gap the camera caused (it sent nothing, or only frames already served) is
+#: a WARNING only from this long. Below it, it is INFO: measured through Home
+#: Assistant (docs/DESIGN-direct-publish.md, open question 5) every such gap
+#: was the camera - 1.00 to 2.51 s, the publish itself 0.00-0.01 s of it -
+#: and nothing here can shorten it. Longer than any measured one, a freeze a
+#: viewer certainly saw, it is worth a WARNING whoever caused it.
+_CAMERA_GAP_WARN_S = 3.0
+
+
 # --------------------------------------------------------------------------- #
 # SDP                                                                          #
 # --------------------------------------------------------------------------- #
@@ -1008,6 +1017,10 @@ class FrameGaps:
         self._blocked = 0.0
         self._gap_skipped = 0
         self._gap_dropped = 0
+        # First-loud counters, one per severity, so a camera gap that came
+        # first cannot use up the line a later gap of our own deserves.
+        self._warned = 0
+        self._informed = 0
 
     def arrived(self) -> None:
         """A frame came off the queue (published or not)."""
@@ -1039,11 +1052,21 @@ class FrameGaps:
             if self._warn_s and gap >= self._warn_s:
                 idle = max(0.0, (self._first_arrival or now) - last)
                 self.count += 1
-                # WARNING for a session's first gap, DEBUG for the rest: a
-                # camera that sends gappy video (the A000088 family does,
-                # fleet-wide and not fixable here) says the same thing all day.
+                # Ours when the publish itself held most of the gap; else the
+                # camera's (silence, or a run of frames already served). A
+                # camera gap is INFO below _CAMERA_GAP_WARN_S - the A000088
+                # family sends gappy video fleet-wide, and a WARNING nobody
+                # can act on teaches people to ignore the log. Each severity
+                # is said once per session and DEBUG after that.
+                ours = self._blocked >= 0.5 * gap
+                if ours or gap >= _CAMERA_GAP_WARN_S:
+                    level = _repeat_log_level(self._warned, loud=logging.WARNING)
+                    self._warned += 1
+                else:
+                    level = _repeat_log_level(self._informed, loud=logging.INFO)
+                    self._informed += 1
                 _LOGGER.log(
-                    _repeat_log_level(self.count - 1, loud=logging.WARNING),
+                    level,
                     "camera %s: %s: %.2f s without a"
                     " frame to publish (queue %d; %.2f s idle waiting"
                     " for one to arrive, %.2f s inside the publish,"
