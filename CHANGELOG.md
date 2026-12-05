@@ -6,6 +6,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Added
+- **`CameraStatusData.charging`.** Battery cameras report `charging` in
+  their cloud properties, which the library read only as evidence that a
+  camera is battery-powered. It is now a status field: True exactly when the
+  value is "1", which is how the app decides to show its charging icon
+  (NewLiveFragment); False for any other value; None where the camera does
+  not report it (mains models). It comes from the device list the account
+  refresh already reads, so reading it never wakes a camera.
+
 ### Fixed
 - **LAN discovery follows an interface that changes address.** Discovery
   bound one socket per interface address when it started and never looked

@@ -128,6 +128,11 @@ class CameraStatusData(DeviceStatusData):
     speaker_volume: Optional[int] = None  # SoundLevel 0-100
     # Diagnostic / read-only camera fields
     battery_remaining: Optional[int] = None  # Battery_remaining 0-100 (%)
+    #: Battery cameras report ``charging`` in their cloud properties ("0" on
+    #: both A001513s, 2026-12-05). The app shows its charging icon exactly when
+    #: it equals "1" (NewLiveFragment, both call sites), so that is the test
+    #: here too. None on a camera that does not report it (every mains model).
+    charging: Optional[bool] = None
     occupancy: Optional[bool] = None  # Occupancy live presence
     sd_card_status: Optional[str] = None  # SDcardStatus
     # Tri-state: True in the slot, False slot empty, None nobody said. Reads
@@ -207,6 +212,8 @@ class CameraStatusData(DeviceStatusData):
         # Diagnostic / read-only
         if (i := _as_int(attr.get("Battery_remaining"))) is not None:
             self.battery_remaining = i
+        if (c := attr.get("charging")) is not None and str(c).strip() != "":
+            self.charging = str(c).strip() == "1"
         if (b := _as_bool(attr.get("Occupancy"))) is not None:
             self.occupancy = b
         if (v := attr.get("SDcardStatus")) is not None:

@@ -223,3 +223,36 @@ def test_evidence_detected_battery_keeps_the_turn_relay(monkeypatch):
 def test_evidence_detected_battery_closes_the_livestreamparam_gate(monkeypatch):
     c = _cam("LK.IPC.A009999", props={"batteryMode": 2}, _live_stream_param_opt=True)
     assert c._resolve_live_stream_param() is False
+
+
+# -- charging ----------------------------------------------------------------- #
+# The app shows its charging icon exactly when `charging` equals "1"
+# (NewLiveFragment, both call sites); both A001513s reported "0" with
+# Battery_remaining 48 and 100 on 2026-12-05.
+
+
+def _status_from(props):
+    from aidot_cameras.camera.models import CameraStatusData
+
+    s = CameraStatusData()
+    s.update_from_camera_attributes(props)
+    return s
+
+
+def test_charging_is_true_only_for_the_apps_one():
+    assert _status_from({"charging": "1"}).charging is True
+    assert _status_from({"charging": 1}).charging is True
+    assert _status_from({"charging": "0"}).charging is False
+    assert _status_from({"charging": "2"}).charging is False
+
+
+def test_charging_is_unknown_where_the_camera_does_not_report_it():
+    """A mains A000088 reports batteryMode and nothing battery-related."""
+    assert _status_from({"batteryMode": "2"}).charging is None
+    assert _status_from({"charging": ""}).charging is None
+
+
+def test_a_partial_push_without_charging_keeps_the_last_reading():
+    s = _status_from({"charging": "1", "Battery_remaining": "48"})
+    s.update_from_camera_attributes({"Occupancy": "0"})
+    assert s.charging is True
