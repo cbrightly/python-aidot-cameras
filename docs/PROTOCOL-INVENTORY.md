@@ -87,7 +87,7 @@ The app's property bean lists these. "App writes" is from the app's
 | `spkNSLevel` | yes | no | no: speaker noise suppression level; read-only in the app |
 | `digitZoom` | yes | no | no: digital zoom state; the PTZ zoom command covers the action |
 | `PrivacyNo` | yes | no | no: unknown meaning (a privacy-zone count?), never written by the app |
-| `Battery_remaining`, `charging`, `lowPowerStatus`, `networkRssi`, `WifiStrength` | yes | no | yes (sensors), except `WifiStrength` (RSSI is used) |
+| `Battery_remaining`, `charging`, `lowPowerStatus`, `networkRssi`, `WifiStrength` | yes | no | `Battery_remaining` and `networkRssi` yes (sensors); `charging` yes (`CameraStatusData.charging`: true exactly when it is "1", as the app tests it); `lowPowerStatus` no - read for battery detection only, its meaning is not in the app (it is passed through, never interpreted); `WifiStrength` no (RSSI is used) |
 | `enableSdes`, `isDTLS`, `liveType`, `p2pCache`, `sptPreconn`, `audioCodec`, `videoCodec` | yes | no | yes: transport selection reads these |
 | `dynamicStream`, `isAuto`, `isSupportAuto` | yes | no | read-only capability flags behind the three-arm quality picker; not needed |
 | `splicingDistance`, `supportIpv6` | yes | no | skip: panoramic stitching and IPv6 flags, no supported model uses them |

@@ -110,7 +110,7 @@ Its `outcome` is `REGISTERED` (PUT accepted), `UNCHANGED` (PUT rejected,
 stream present: go2rtc still serves it from its old definition) or `FAILED`
 (stream absent); `ok` is true for the first two.
 
-Two of these carry a promise about what they DO NOT say, and callers depend on it:
+These carry a promise about what they DO NOT say, and callers depend on it:
 
 - **`CameraStatusData.sd_card_present`** is a tri-state. `True` and `False` are
   readings; **`None` means no camera reported anything** and is not evidence that
@@ -118,6 +118,9 @@ Two of these carry a promise about what they DO NOT say, and callers depend on i
   neither source key, including a model whose siblings report normally. Code that
   collapses `None` into `False` will tell someone with a working camera that
   their card slot is empty.
+- **`CameraStatusData.charging`** is a tri-state too. `True` is the camera's
+  "1", `False` any other value it reported, and **`None` means it reports no
+  `charging` at all** (every mains model) - not "not charging".
 - **`async_get_sd_recordings`** answers `None` (no session, nothing sent),
   `answered=False` (asked, camera silent - NOT a statement about the card), or
   `answered=True` (only now does an empty `records` mean an empty card).

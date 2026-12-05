@@ -4,6 +4,17 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Added
+- **`CameraStatusData.charging`.** Battery cameras report `charging` in
+  their cloud properties, which the library read only as evidence that a
+  camera is battery-powered. It is now a status field: True exactly when the
+  value is "1", which is how the app decides to show its charging icon
+  (NewLiveFragment); False for any other value; None where the camera does
+  not report it (mains models). It comes from the device list the account
+  refresh already reads, so reading it never wakes a camera.
+
 ## [1.5.1]
 
 A camera nobody here is watching is no longer held when it is busy, so the
