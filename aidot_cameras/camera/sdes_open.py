@@ -230,26 +230,65 @@ async def _await_rtsp_publish_target(
     return False
 
 
+def _interface_ipv4_networks():
+    """Every IPv4 network an interface of this host is on, from the kernel.
+
+    Linux only (SIOCGIFADDR / SIOCGIFNETMASK per interface, no subprocess - it
+    runs inside a stream open); an empty list elsewhere or on any failure.
+    Loopback is skipped. One address per interface (the primary), which is
+    what decides the on-link subnet.
+    """
+    import fcntl as _fcntl
+    import ipaddress as _ipa
+    import socket as _sk
+    import struct as _st
+
+    nets = []
+    try:
+        names = [name for _i, name in _sk.if_nameindex()]
+    except (AttributeError, OSError):
+        return nets
+    with _sk.socket(_sk.AF_INET, _sk.SOCK_DGRAM) as _s:
+        for name in names:
+            req = _st.pack("256s", name.encode()[:15])
+            try:
+                addr = _sk.inet_ntoa(_fcntl.ioctl(_s.fileno(), 0x8915, req)[20:24])
+                mask = _sk.inet_ntoa(_fcntl.ioctl(_s.fileno(), 0x891B, req)[20:24])
+                net = _ipa.ip_network(f"{addr}/{mask}", strict=False)
+            except (OSError, ValueError):
+                continue  # no IPv4 address on this interface
+            if not net.network_address.is_loopback:
+                nets.append(net)
+    return nets
+
+
 def _local_ipv4_networks():
     """The IPv4 networks this host is actually on, as ``ipaddress`` networks.
 
-    Best-effort and deliberately conservative: it asks the OS which source
-    address it would use to reach the internet and assumes a /24 around it,
-    which is the common home case. A wrong guess here must never block a
-    candidate, so callers treat "not in this set" as a hint, not a verdict.
+    Every interface's real network where the kernel can be asked (Linux).
+    Assuming a /24 around the default-route address alone was wrong on a host
+    with two interfaces on two subnets - a Home Assistant box with wired
+    Ethernet on one subnet and Wi-Fi on another - where it called a camera on
+    the Wi-Fi subnet unreachable. That guess remains the fallback where the
+    interfaces cannot be listed, and is added when the default-route address
+    is not on any listed network (a secondary address: only each interface's
+    primary is listed), so the set never shrinks below what it used to be. A
+    wrong answer here must never block a candidate, so callers treat "not in
+    this set" as a hint, not a verdict.
     """
     import ipaddress as _ipa
     import socket as _sk
 
-    nets = []
+    nets = _interface_ipv4_networks()
     try:
         _s = _sk.socket(_sk.AF_INET, _sk.SOCK_DGRAM)
         try:
             _s.connect(("8.8.8.8", 53))
-            _ip = _s.getsockname()[0]
+            _ip = _ipa.ip_address(_s.getsockname()[0])
         finally:
             _s.close()
-        nets.append(_ipa.ip_network(f"{_ip}/24", strict=False))
+        if not any(_ip in _n for _n in nets):
+            nets.append(_ipa.ip_network(f"{_ip}/24", strict=False))
     except Exception:
         pass
     return nets
