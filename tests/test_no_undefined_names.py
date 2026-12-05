@@ -34,7 +34,7 @@ _SOURCES = [
 
 # Names pyflakes can't resolve because they're bound in an inner runtime scope
 # (closure) and referenced from a sibling scope; verified working in production
-# and already marked `# noqa: F821` in the source.
+# and already carry an F821 suppression comment in the source.
 _ALLOWLIST = {"_enc_c8_sctp"}
 
 

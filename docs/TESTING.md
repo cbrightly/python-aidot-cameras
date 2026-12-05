@@ -147,7 +147,7 @@ available:
 AIDOT_GO2RTC_BIN=/path/to/go2rtc pytest tests/test_rtsp_publish_go2rtc.py
 ```
 
-Use the version Home Assistant pins (1.9.14 at the time of writing): its RTSP
+Use the version Home Assistant pins (1.9.15 since HA 2026.11; 1.9.14 before): its RTSP
 server's publish rules are what the publisher is written against.
 
 Some of those tests start go2rtc **shaped like Home Assistant's bundled copy**
@@ -175,7 +175,7 @@ and come from the system.
 
 CI runs with `AIDOT_FAIL_ON_SKIP=1`, so a test that skips for a missing tool
 fails the run. To match it locally you need `ffmpeg`, a go2rtc binary
-(`AIDOT_GO2RTC_BIN=/path/to/go2rtc`, 1.9.14 is what CI pins) and `pyflakes`
+(`AIDOT_GO2RTC_BIN=/path/to/go2rtc`, 1.9.15 is what CI pins) and `pyflakes`
 in the venv; without them the real-go2rtc tests and the undefined-names test
 skip, and the guard turns those skips into failures. The only skips the suite
 expects are the account back-reference ones (`upstream takes no account

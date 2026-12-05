@@ -46,11 +46,13 @@ runs:
     - name: go2rtc (the publish tests run against a real one)
       # Without it tests/test_rtsp_publish_go2rtc.py skips - nine tests of the
       # direct publish path. The release binary is static, so it runs on musl;
-      # pinned by checksum.
+      # pinned by checksum (GitHub's published asset digest). 1.9.15 is what
+      # Home Assistant 2026.11 and later ship (go2rtc/const.py
+      # RECOMMENDED_VERSION); 2026.9-2026.10 shipped 1.9.14.
       shell: sh
       run: |
-        curl -sSfL -o /usr/local/bin/go2rtc https://github.com/AlexxIT/go2rtc/releases/download/v1.9.14/go2rtc_linux_amd64
-        echo "32d616af226bd731678ffde328b94cfb94e30339bfefc469cfb76323144615a6  /usr/local/bin/go2rtc" | sha256sum -c -
+        curl -sSfL -o /usr/local/bin/go2rtc https://github.com/AlexxIT/go2rtc/releases/download/v1.9.15/go2rtc_linux_amd64
+        echo "20b46c6910734cb05ecefb234066f36868ff19b42ba1418a7a32e13a3e035712  /usr/local/bin/go2rtc" | sha256sum -c -
         chmod +x /usr/local/bin/go2rtc
         go2rtc --version
     # pytest-asyncio is needed even though the unit tier skips e2e: the

@@ -1,4 +1,4 @@
-"""Direct publish against a REAL go2rtc binary (the version HA pins: 1.9.14).
+"""Direct publish against a REAL go2rtc binary (CI pins the version HA ships: 1.9.15 since HA 2026.11).
 
 Skipped unless a go2rtc binary is available: ``AIDOT_GO2RTC_BIN`` or
 ``go2rtc`` on PATH. The stream is defined the way the HA integration defines

@@ -55,18 +55,10 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0 (node24)
         with:
           python-version: "3.14"
+      # No mypy cache: the one this job had never saved (actions/cache rejects
+      # a path outside the workspace, "../mypy-base/.mypy_cache", and gave up on
+      # the whole entry every run), and a cold run is about 11 s.
       - run: pip install mypy
-      # Incremental mypy state for both runs (this change and its baseline).
-      # A fresh checkout has new mtimes, so mypy falls back to content hashes
-      # and still reuses every unchanged module. Keyed per commit so each run
-      # saves its own state; restore-keys picks up the most recent one.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9         # v6.1.0 (node24)
-        with:
-          path: |
-            .mypy_cache
-            ../mypy-base/.mypy_cache
-          key: mypy-${{ runner.os }}-${{ github.sha }}
-          restore-keys: mypy-${{ runner.os }}-
       - name: Mypy (non-blocking)
         run: |
           mypy aidot_cameras/ > mypy-head.txt || true
