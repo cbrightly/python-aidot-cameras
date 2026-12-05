@@ -3140,7 +3140,7 @@ def test_a_gap_the_publisher_gives_up_on_reaches_the_sdes_health_line(go2rtc):
         line = health.format_health_line(
             "cam", 60.0, {**before, "packets": 0}, {**after, "packets": 10}, 0.0
         )
-        assert "lost=1 (9.1%)" in line and "late=1" in line
+        assert "lost=1 (9.1%; video=1 audio=0)" in line and "late=1" in line
     finally:
         tx.close()
         proc.terminate()

@@ -317,3 +317,12 @@ def test_no_late_field_without_a_late_count():
     r = health.HealthReporter("dev1", period_s=60.0)
     r.tick(0.0, _snap())
     assert "late=" not in r.tick(60.0, _snap(packets=50))
+
+
+def test_sdes_loss_says_how_much_was_picture_and_how_much_sound():
+    """Audio is never re-requested, video is: run 47562211553 lost 2172
+    video and 103 audio packets on one camera in 30 s."""
+    r = health.HealthReporter("dev1", period_s=60.0)
+    r.tick(0.0, _snap(packets=0, lost=0, lost_video=0, lost_audio=0))
+    line = r.tick(60.0, _snap(packets=4306, lost=2275, lost_video=2172, lost_audio=103))
+    assert "lost=2275 (34.6%; video=2172 audio=103)" in line

@@ -320,6 +320,12 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
                 pub = publish_stats()
                 out["lost"] = int(pub.get("reorder_skipped") or 0)
                 out["late"] = int(pub.get("reorder_late") or 0)
+                # Audio is never re-requested, video is: the split is what
+                # says whether viewers lost picture or sound.
+                by_kind = pub.get("reorder_by_kind") or {}
+                for kind in ("video", "audio"):
+                    if kind in by_kind:
+                        out[f"lost_{kind}"] = int(by_kind[kind].get("skipped") or 0)
             except Exception:  # a diagnostic must never break a caller
                 pass
         return out

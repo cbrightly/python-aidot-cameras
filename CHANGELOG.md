@@ -14,9 +14,13 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   now has `lost=N (x%)`, the sequence numbers the publisher gave up waiting
   for - what viewers were not sent, after NACK recovery had its chance - and
   `late=N`, packets that arrived after their gap was given up on
-  (duplicates are counted apart since 1.5.4 and are not in it). Many late
-  with little lost points at the reorder window; both high is loss on the
-  path. `SdesSession.media_stats()` carries the same two
+  (duplicates are counted apart since 1.5.4 and are not in it). The loss is
+  split by track, `lost=N (x%; video=V audio=A)`: video gaps are
+  re-requested from the camera and audio gaps never are, so only the split
+  says whether viewers lost picture or sound (one camera lost 2172 video and
+  103 audio packets in a 30 s live check). Many late with little lost points
+  at the reorder window; both high is loss on the path.
+  `SdesSession.media_stats()` carries the same two
   counts. Through ffmpeg there is no such count and the line still says
   nothing rather than a misleading zero.
 

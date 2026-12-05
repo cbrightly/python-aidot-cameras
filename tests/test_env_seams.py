@@ -179,10 +179,16 @@ def _bare_sdes_session(proc):
 def test_sdes_media_stats_carries_the_direct_publishers_loss():
     class _Publisher:
         def publish_stats(self):
-            return {"reorder_skipped": 7, "reorder_late": 30, "packets": 99}
+            return {
+                "reorder_skipped": 7,
+                "reorder_late": 30,
+                "packets": 99,
+                "reorder_by_kind": {"video": {"skipped": 5}, "audio": {"skipped": 2}},
+            }
 
     stats = _bare_sdes_session(_Publisher()).media_stats()
     assert (stats["lost"], stats["late"]) == (7, 30)
+    assert (stats["lost_video"], stats["lost_audio"]) == (5, 2)
 
 
 def test_sdes_media_stats_has_no_loss_through_ffmpeg():

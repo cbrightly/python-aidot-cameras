@@ -105,7 +105,16 @@ def format_health_line(
         # after NACK recovery (SdesSession.media_stats). SDES through ffmpeg
         # has no count, so its line carries no misleading zero.
         lost = _delta(prev, cur, "lost", reset)
-        parts.append(f"lost={lost} ({_pct(lost, packets + lost):.1f}%)")
+        split = "".join(
+            f" {kind}={_delta(prev, cur, f'lost_{kind}', reset)}"
+            for kind in ("video", "audio")
+            if f"lost_{kind}" in cur
+        )
+        parts.append(
+            f"lost={lost} ({_pct(lost, packets + lost):.1f}%"
+            + (f";{split}" if split else "")
+            + ")"
+        )
     if "late" in cur:
         # SDES direct publish: packets that came after their gap was given up
         # on (duplicates are counted apart, 1.5.4). Many late with little
