@@ -307,6 +307,24 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             "media_path": self._media_path[0],
         }
 
+    def nack_stats(self) -> dict:
+        """What the bridge's retransmission requests achieved (diagnostics).
+
+        From the NACK tracker the SDES bridge keeps for the camera's video
+        (NackTracker.stats()), with the bridge's own counts: requests sent,
+        sequence numbers asked for, and repeats dropped as too late to help.
+        {} before the bridge has a tracker, or when there is no bridge.
+        """
+        bridge = getattr(self, "_bridge_diag", None)
+        tracker = getattr(bridge, "_nack_tracker", None)
+        if tracker is None or not hasattr(tracker, "stats"):
+            return {}
+        out = dict(tracker.stats())
+        out["nack_sent"] = getattr(bridge, "_nack_sent", 0)
+        out["nack_seqs"] = getattr(bridge, "_nack_seqs", 0)
+        out["late_repeats_dropped"] = getattr(bridge, "_nack_late_drops", 0)
+        return out
+
     def _drained_stderr_tail(self) -> bytes:
         """The stderr the drain thread already consumed, for the teardown log.
 

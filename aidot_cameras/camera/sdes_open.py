@@ -9406,7 +9406,7 @@ class _SdesOpenMixin:
 
                 _spawn_bg(_late_second_answer_task())
 
-        return SdesSession(
+        _session = SdesSession(
             proc=proc,
             sdp_path=ps.sdp_path,
             outgoing_q=ps.outgoing_q,
@@ -9436,3 +9436,7 @@ class _SdesOpenMixin:
             recording_capture=_capture,
             recording_output=output_path if _capture is not None else None,
         )
+        # For nack_stats() only: the bridge keeps the NACK tracker and its
+        # counters, and nothing else on the session reaches it.
+        _session._bridge_diag = _bridge_fn
+        return _session

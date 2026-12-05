@@ -207,9 +207,18 @@ async def _one_open(dc, g2, http, arm, args, soak_s: float) -> dict:
         # a viewer's undecodable packets set beside the packets the reorder
         # buffer gave up on (lost) or got too late, which tells loss on the
         # path from damage that arrived whole.
-        pub = _publish_counters(getattr(dc, "_stream_session", None))
+        session = getattr(dc, "_stream_session", None)
+        pub = _publish_counters(session)
         if pub:
             res["publish"] = pub
+        # And what the retransmission requests achieved over the same view.
+        nack_stats = getattr(session, "nack_stats", None)
+        if callable(nack_stats):
+            try:
+                if nack := nack_stats():
+                    res["nack"] = nack
+            except Exception as exc:  # a diagnostic must never fail the open
+                res["nack"] = {"error": repr(exc)}
         if args.idle_check:
             res["idle_release"] = await _idle_release(dc, g2, http, name, args)
     finally:
@@ -357,6 +366,17 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                         f" lost={res['publish'].get('reorder_skipped')}"
                         f" late={res['publish'].get('reorder_late')}"
                         if res.get("publish")
+                        else ""
+                    )
+                    + (
+                        f" nack: missed={res['nack'].get('missed')}"
+                        f" answered={res['nack'].get('recovered_asked')}"
+                        f" {res['nack'].get('recovered_asked_by_s')}"
+                        f" reordered={res['nack'].get('recovered_unasked')}"
+                        f" abandoned={res['nack'].get('abandoned')}"
+                        f" pruned={res['nack'].get('pruned')}"
+                        f" sent={res['nack'].get('nack_sent')}"
+                        if res.get("nack") and "error" not in res["nack"]
                         else ""
                     )
                     + f" codecs={res.get('codecs')}"

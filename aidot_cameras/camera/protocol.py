@@ -3065,6 +3065,41 @@ class NackTracker:
         # been waiting since then, which is the same clock ffmpeg's max_delay
         # is counting on.
         self._pending = {}
+        # Diagnostics only (stats()): what became of each loss noticed.
+        self.missed = 0
+        self.recovered_unasked = 0  # arrived before any request: reordering
+        self.recovered_asked = 0  # arrived after at least one request
+        #: recovered_asked by time since the loss was first noticed:
+        #: <=0.1, <=0.25, <=0.5, <=1 s, longer.
+        self.recovered_asked_by_s = [0, 0, 0, 0, 0]
+        self.abandoned = 0  # asked max_requests times, never came
+        self.pruned = 0  # fell max_behind behind while outstanding
+        self.cleared = 0  # dropped by a jump past max_gap
+
+    def stats(self) -> dict:
+        """What became of the losses this tracker noticed (diagnostics)."""
+        return {
+            "missed": self.missed,
+            "recovered_unasked": self.recovered_unasked,
+            "recovered_asked": self.recovered_asked,
+            "recovered_asked_by_s": list(self.recovered_asked_by_s),
+            "abandoned": self.abandoned,
+            "pruned": self.pruned,
+            "cleared": self.cleared,
+            "outstanding": len(self._pending),
+        }
+
+    def _note_arrival(self, state, now: float) -> None:
+        if not state[0]:
+            self.recovered_unasked += 1
+            return
+        self.recovered_asked += 1
+        age = now - state[2]
+        for i, limit in enumerate((0.1, 0.25, 0.5, 1.0)):
+            if age <= limit:
+                self.recovered_asked_by_s[i] += 1
+                return
+        self.recovered_asked_by_s[4] += 1
 
     def observe(self, seq: int, now: float) -> "list":
         seq &= 0xFFFF
@@ -3087,6 +3122,7 @@ class NackTracker:
 
         if abs(signed) > self.max_gap:
             self._highest = seq
+            self.cleared += len(self._pending)
             self._pending.clear()
             return []
 
@@ -3094,9 +3130,13 @@ class NackTracker:
             missing = self._highest
             for _ in range(signed - 1):
                 missing = (missing + 1) & 0xFFFF
-                self._pending.setdefault(missing, [0, None, now])
+                if missing not in self._pending:
+                    self.missed += 1
+                    self._pending[missing] = [0, None, now]
             self._highest = seq
-        self._pending.pop(seq, None)
+        arrived = self._pending.pop(seq, None)
+        if arrived is not None:
+            self._note_arrival(arrived, now)
 
         self._prune()
         return self._due(now)
@@ -3132,6 +3172,7 @@ class NackTracker:
             stale.append(s)
         for s in stale:
             del self._pending[s]
+        self.pruned += len(stale)
 
     def _due(self, now: float) -> "list":
         if (
@@ -3146,6 +3187,7 @@ class NackTracker:
             sent, last = state[0], state[1]
             if sent >= self.max_requests:
                 del self._pending[s]
+                self.abandoned += 1
                 continue
             if last is not None and now - last < self.retry_after:
                 continue
