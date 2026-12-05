@@ -3088,3 +3088,60 @@ def test_publish_stats_split_reorder_loss_by_track_kind(go2rtc):
         tx.close()
         proc.terminate()
         proc.wait(3)
+
+
+def test_a_gap_the_publisher_gives_up_on_reaches_the_sdes_health_line(go2rtc):
+    """The SDES health line's loss is the direct publisher's own count.
+
+    A sequence number that never arrives is skipped once the reorder window
+    passes; that skip is what viewers miss, so it is the line's ``lost``. The
+    packet arriving after that is ``late``. Read end to end: real publisher,
+    real UDP, ``SdesSession.media_stats()``, ``format_health_line``.
+    """
+    from aidot_cameras.camera import health
+    from aidot_cameras.camera.sdes import SdesSession
+
+    a_port, v_port = _free_udp_ports(2)
+    proc = rp.LoopbackRtpPublisher(
+        _serve_sdp(a_port, v_port), go2rtc.url(), device_id="cam"
+    )
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    idr = b"\x65" + b"\x00" * 50  # one complete IDR slice per packet
+
+    def send(seq):
+        pkt = rp.build_rtp(96, True, seq, 3000 * seq, 0xCAFE, idr)
+        tx.sendto(pkt, ("127.0.0.1", v_port))
+
+    try:
+        assert _wait(lambda: "RECORD" in go2rtc.requests)
+        sess = SdesSession.__new__(SdesSession)
+        sess._proc = proc
+        sess._media_counts = [0, 0]
+        sess._media_progress = [0.0]
+        sess._first_video_pt = [None]
+        sess._first_audio_pt = [None]
+        sess._media_path = ["direct"]
+        before = sess.media_stats()
+        assert (before["lost"], before["late"]) == (0, 0)
+
+        for seq in (1, 2, 4, 5):  # 3 never comes in time
+            send(seq)
+            time.sleep(0.02)
+        # The window expires on a later packet or the worker's own poll.
+        assert _wait(lambda: sess.media_stats()["lost"] >= 1, timeout=5.0)
+        for seq in range(6, 12):
+            send(seq)
+            time.sleep(0.02)
+        send(3)  # now it arrives: too late to publish
+        assert _wait(lambda: sess.media_stats()["late"] >= 1, timeout=5.0)
+        after = sess.media_stats()
+        assert after["lost"] == 1
+
+        line = health.format_health_line(
+            "cam", 60.0, {**before, "packets": 0}, {**after, "packets": 10}, 0.0
+        )
+        assert "lost=1 (9.1%)" in line and "late=1" in line
+    finally:
+        tx.close()
+        proc.terminate()
+        proc.wait(3)

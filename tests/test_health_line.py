@@ -304,3 +304,16 @@ def test_fmt_bytes():
     assert health._fmt_bytes(60000) == "60.0KB"
     assert health._fmt_bytes(2_000_000) == "2.0MB"
     assert health._fmt_bytes(3_000_000_000) == "3.0GB"
+
+
+def test_sdes_direct_publish_late_count_is_a_delta():
+    r = health.HealthReporter("dev1", period_s=60.0)
+    r.tick(0.0, _snap(packets=100, lost=1, late=4))
+    line = r.tick(60.0, _snap(packets=1300, lost=3, late=10))
+    assert "lost=2 (0.2%)" in line and "late=6" in line
+
+
+def test_no_late_field_without_a_late_count():
+    r = health.HealthReporter("dev1", period_s=60.0)
+    r.tick(0.0, _snap())
+    assert "late=" not in r.tick(60.0, _snap(packets=50))

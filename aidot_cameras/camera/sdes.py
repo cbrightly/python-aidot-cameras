@@ -297,8 +297,16 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         media_path}``;
         the payload types are ``None`` until the camera's first packet of that
         kind arrives.
+
+        When the media goes out by direct publish (no ffmpeg), the snapshot
+        also carries the publisher's reorder counters: ``lost``, the sequence
+        numbers it gave up waiting for (gaps in what viewers were sent, after
+        NACK recovery had its chance), and ``late``, packets that arrived after
+        their gap was given up on (duplicates are counted apart). The ffmpeg
+        path has no such count and carries neither key, rather than a
+        misleading zero.
         """
-        return {
+        out = {
             "packets": self._media_counts[0],
             "bytes": self._media_counts[1],
             "last_media_monotonic": self._media_progress[0],
@@ -306,6 +314,15 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             "audio_pt": self._first_audio_pt[0],
             "media_path": self._media_path[0],
         }
+        publish_stats = getattr(getattr(self, "_proc", None), "publish_stats", None)
+        if callable(publish_stats):
+            try:
+                pub = publish_stats()
+                out["lost"] = int(pub.get("reorder_skipped") or 0)
+                out["late"] = int(pub.get("reorder_late") or 0)
+            except Exception:  # a diagnostic must never break a caller
+                pass
+        return out
 
     def nack_stats(self) -> dict:
         """What the bridge's retransmission requests achieved (diagnostics).
