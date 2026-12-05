@@ -48,7 +48,13 @@ import aiohttp
 
 from aidot_cameras.camera.go2rtc import Go2rtcClient
 from aidot_cameras.cloud_auth import _make_client
-from aidot_cameras.const import CONF_DEVICE_LIST, CONF_ID, CONF_NAME
+from aidot_cameras.const import (
+    CONF_DEVICE_LIST,
+    CONF_ID,
+    CONF_MODEL_ID,
+    CONF_NAME,
+    is_camera_model,
+)
 from aidot_cameras.credentials import load_credentials
 
 #: The camera holds a viewer slot ~120 s after a session ends (CAMERAS.md).
@@ -58,10 +64,6 @@ ARMS = ("ffmpeg", "direct")
 
 def _model(dc) -> str:
     return getattr(getattr(dc, "info", None), "model_id", "") or ""
-
-
-def _is_camera(dc) -> bool:
-    return "IPC" in _model(dc)
 
 
 def _ffmpeg_children() -> int:
@@ -112,7 +114,7 @@ def _read_back(url: str, view_s: float, hold_s: float = 0.0) -> dict:
     stall a viewer would see."""
     import av
 
-    out: dict = {"frames": 0, "hold_packets": 0, "max_gap_s": 0.0}
+    out: dict = {"frames": 0, "decode_errors": 0, "hold_packets": 0, "max_gap_s": 0.0}
     t0 = time.monotonic()
     try:
         c = av.open(url, options={"rtsp_transport": "tcp", "timeout": "15000000"})
@@ -122,12 +124,27 @@ def _read_back(url: str, view_s: float, hold_s: float = 0.0) -> dict:
     try:
         out["codecs"] = sorted(s.codec_context.name for s in c.streams)
         video = c.streams.video[0]
-        for _frame in c.decode(video):
-            if out["frames"] == 0:
-                out["first_frame_s"] = round(time.monotonic() - t0, 2)
-            out["frames"] += 1
+        # Packet by packet, so one undecodable packet is counted rather than
+        # ending the read: c.decode() raised InvalidDataError on the first,
+        # and a viewer (ffmpeg, Home Assistant's stream worker) logs it and
+        # carries on. The count is reported; the live gate counts them too
+        # (decode_err), so the two can be compared.
+        done = False
+        for packet in c.demux(video):
+            try:
+                frames = packet.decode()
+            except av.error.InvalidDataError:
+                out["decode_errors"] += 1
+                frames = []
+            for _frame in frames:
+                if out["frames"] == 0:
+                    out["first_frame_s"] = round(time.monotonic() - t0, 2)
+                out["frames"] += 1
             if time.monotonic() - t0 >= view_s:
+                done = True
                 break
+        if not done and out["frames"] == 0:
+            out["error"] = "the stream ended before any frame"
         span = time.monotonic() - t0 - out.get("first_frame_s", 0)
         out["fps"] = round(out["frames"] / span, 2) if span > 0 else 0
         if hold_s > 0:
@@ -311,6 +328,7 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                     f"   {tag} {arm:6} attach={res.get('attach_s')}s"
                     f" first_frame={res.get('first_frame_s')}s"
                     f" frames={res.get('frames')} fps={res.get('fps')}"
+                    f" decode_errors={res.get('decode_errors', 0)}"
                     f" codecs={res.get('codecs')}"
                     f" ffmpeg={res.get('ffmpeg_children_live')}"
                     + (
@@ -354,7 +372,12 @@ async def _run(args) -> int:
             country=creds.get("country", "US"),
         )
         devices = (await client.async_get_all_device())[CONF_DEVICE_LIST]
-        cams = [d for d in devices if _is_camera(client.get_device_client(d))]
+        # Decided from the cloud record, before any client exists: asking
+        # get_device_client of a light builds a light client, which starts the
+        # LAN discovery sweep and logs into the light. A live CI run of this
+        # script (2026-12-05) logged dozens of light login errors that way;
+        # live_validate.py had the same fix on 2026-12-03.
+        cams = [d for d in devices if is_camera_model(d.get(CONF_MODEL_ID))]
         # Labelled before any --name filter, so an index is stable across runs.
         # Anonymous labels by default ("A001513 #2"): the output is what ends
         # up pasted into docs and issues, and camera names are the user's own
