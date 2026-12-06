@@ -227,6 +227,16 @@ async def _one_open(dc, g2, http, arm, args, soak_s: float) -> dict:
         # buffer gave up on (lost) or got too late, which tells loss on the
         # path from damage that arrived whole.
         session = getattr(dc, "_stream_session", None)
+        # Which path the media took: "direct" (the camera reached over the
+        # LAN) or "relay" (through the cloud TURN server). A host on another
+        # subnet than the camera can only use the relay, which is slower and
+        # loses more - so a loss figure means nothing without it.
+        media_stats = getattr(session, "media_stats", None)
+        if callable(media_stats):
+            try:
+                res["media_path"] = media_stats().get("media_path")
+            except Exception:  # a diagnostic must never fail the open
+                pass
         pub = _publish_counters(session)
         if pub:
             res["publish"] = pub
@@ -390,6 +400,7 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                     f"   {tag} {arm:6} attach={res.get('attach_s')}s"
                     f" first_frame={res.get('first_frame_s')}s"
                     f" frames={res.get('frames')} fps={res.get('fps')}"
+                    f" path={res.get('media_path')}"
                     f" decode_errors={res.get('decode_errors', 0)}"
                     f" damaged={res.get('damaged_decodes', 0)}"
                     + (
