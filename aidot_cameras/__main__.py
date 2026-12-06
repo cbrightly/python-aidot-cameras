@@ -11,6 +11,10 @@ Run it as ``aidot-go2rtc`` (console script) or ``python -m aidot_cameras``.
 
 Two modes:
 
+  * --diag                 Check this host: its networks, STUN through its NAT,
+                           the cloud login and the camera signalling broker,
+                           and list the cameras by model. Streams nothing.
+
   * --list                 Print every camera on the account with its device id
                            and transport, followed by a paste-ready go2rtc
                            ``streams:`` block - each camera already paired with
@@ -274,6 +278,12 @@ def main(argv: list[str] | None = None) -> int:
         help="consumer publish/serve URL; pass {output} from the exec: source",
     )
     parser.add_argument("--list", action="store_true", help="list cameras and exit")
+    parser.add_argument(
+        "--diag",
+        action="store_true",
+        help="check this host's networks, STUN, the cloud and the signalling"
+        " broker, list cameras by model; streams nothing",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     args = parser.parse_args(argv)
 
@@ -283,6 +293,13 @@ def main(argv: list[str] | None = None) -> int:
         stream=sys.stderr,  # keep stdout clean - the consumer may read it
     )
 
+    if args.diag:
+        from . import diag
+
+        creds = settings.read("AIDOT_TOKEN_FILE") or (
+            settings.read("AIDOT_USERNAME") and settings.read("AIDOT_PASSWORD")
+        )
+        return asyncio.run(diag.run(_make_client if creds else None))
     if args.list:
         return asyncio.run(cmd_list())
     if not args.dev_id or not args.output_url:

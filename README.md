@@ -171,6 +171,12 @@ is recommended for long-running use, so it does not fight Home Assistant or the
 phone app over a rotating refresh token; set `AIDOT_TOKEN_FILE` to cache the
 login across restarts. `aidot-go2rtc --help` lists every option.
 
+If a camera never streams, run `aidot-go2rtc --diag` first. It checks this
+host's networks, STUN through its NAT, the cloud login and the camera
+signalling broker, and lists the cameras by model with what the cloud reports
+(online, Wi-Fi signal, battery). It streams nothing and wakes no camera. Its
+output includes your addresses: mask them before posting it.
+
 **2. Add one line per camera to `go2rtc.yaml`.** go2rtc starts the process on
 the first viewer and stops it when the last one leaves, so nothing talks to a
 camera nobody is watching:

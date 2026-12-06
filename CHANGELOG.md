@@ -14,6 +14,14 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   (NewLiveFragment); False for any other value; None where the camera does
   not report it (mains models). It comes from the device list the account
   refresh already reads, so reading it never wakes a camera.
+- **`aidot-go2rtc --diag`.** Checks what this host can reach before a camera
+  is involved, one line each: its IPv4 networks and discovery broadcast
+  targets, a STUN binding through its NAT (the public address the cameras
+  would be offered), and - with credentials - the cloud login, the camera
+  signalling broker (a TCP connect), and every camera by model and index
+  with what the cloud reports (online, Wi-Fi signal, battery). Streams
+  nothing, wakes no camera, never prints camera names. Exit status 1 when a
+  check failed outright.
 
 ### Fixed
 - **LAN discovery follows an interface that changes address.** Discovery
