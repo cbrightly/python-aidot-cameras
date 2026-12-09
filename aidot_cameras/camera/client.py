@@ -6183,27 +6183,51 @@ class CameraMixin(
 
     async def _async_set_keep_alive(
         self, keep_alive_s: int = _KEEPALIVE_WINDOW_S
-    ) -> None:
+    ) -> bool:
         """POST setKeepAliveTime so a battery camera stays awake for keep_alive_s
         seconds. Best-effort (errors swallowed). Wire format matches the app
-        (n.java: keepAliveTime=25)."""
-        try:
-            import aiohttp as _aiohttp
+        (n.java: keepAliveTime=25).
 
-            async with _aiohttp.ClientSession() as _s:
-                async with _s.post(
-                    f"{self._aidot_v32_base}/devices/{self.device_id}/setKeepAliveTime",
-                    json={"keepAliveTime": keep_alive_s},
-                    headers=self._aidot_headers(),
-                    timeout=_aiohttp.ClientTimeout(total=8),
-                ) as _r:
-                    _LOGGER.debug(
-                        "setKeepAliveTime HTTP %d for %s", _r.status, self.device_id
-                    )
+        True only when the reply's ``code`` says the cloud accepted it; the
+        cloud reports a refusal there, not in the HTTP status. A stale token is
+        refreshed and the call retried once (``_cloud_request``); a refusal is
+        a WARNING, since the camera may then sleep mid-view. The renewal runs
+        every few seconds while a battery camera is viewed, so only the first
+        refusal of a run is a WARNING (repeats are DEBUG), and the renewal that
+        is accepted again after it says so at INFO.
+        """
+        try:
+            body = await _cloud_request(
+                self,
+                "post",
+                f"{self._aidot_v32_base}/devices/{self.device_id}/setKeepAliveTime",
+                json_body={"keepAliveTime": keep_alive_s},
+                headers=self._aidot_headers,
+                timeout=8,
+            )
         except Exception as _exc:
             _LOGGER.debug(
                 "setKeepAliveTime HTTP failed for %s: %s", self.device_id, _exc
             )
+            return False
+        code = body.get("code") if isinstance(body, dict) else None
+        refusing = getattr(self, "_keepalive_refusing", False)
+        if code in (None, 0, 200, "0", "200"):
+            if refusing:
+                self._keepalive_refusing = False
+                _LOGGER.info("setKeepAliveTime accepted again for %s", self.device_id)
+            else:
+                _LOGGER.debug("setKeepAliveTime code=%s for %s", code, self.device_id)
+            return True
+        self._keepalive_refusing = True
+        _LOGGER.log(
+            logging.DEBUG if refusing else logging.WARNING,
+            "setKeepAliveTime refused for %s: code=%s msg=%s",
+            self.device_id,
+            code,
+            body.get("desc") or body.get("msg"),
+        )
+        return False
 
     def _start_keepalive_renew(self) -> None:
         """Start the battery keep-alive renew loop - battery-only and

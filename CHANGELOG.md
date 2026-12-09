@@ -18,6 +18,16 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   themselves. `async_ensure_mqtt_credential` already shielded its joiners, but
   a cancelled leader handed each of them a `CancelledError` that ended its task
   as if it had been cancelled itself; it now hands the fetch over the same way.
+- **A refused battery keep-alive renewal is no longer taken for success.**
+  `_async_set_keep_alive` read only the HTTP status of setKeepAliveTime, and
+  only to log it at DEBUG, but the cloud reports a refusal - a stale token
+  included - in the reply's `code`, so a renewal it turned down passed
+  silently and the camera could go back to sleep mid-view. The reply's `code`
+  now decides: a stale-token code refreshes the token and retries once, and a
+  refusal logs a WARNING naming the camera - once per run of refusals, since
+  the renewal repeats every few seconds while the camera is viewed, with an
+  INFO line when renewals are accepted again. The call now returns whether
+  the renewal was accepted.
 
 ## [1.5.1]
 
