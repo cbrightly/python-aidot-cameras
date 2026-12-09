@@ -4,7 +4,11 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.5.3]
+
+Two stalled battery cameras no longer hold up every other camera's stream open
+for over a minute: a battery camera's open now gives its place on the shared
+open gate back after 20 s.
 
 ### Fixed
 - **Stalled battery cameras no longer hold up every other camera's open.** A
