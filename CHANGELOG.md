@@ -28,6 +28,17 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   the renewal repeats every few seconds while the camera is viewed, with an
   INFO line when renewals are accepted again. The call now returns whether
   the renewal was accepted.
+- **A failed stream open no longer leaves its signalling handler behind.** An
+  open registers a message handler on the account's one MQTT connection and
+  starts a drain that removes it when the drain ends. An open that failed
+  before a session took the drain over - a camera refusing the stream, a
+  timeout, a cancellation - left the drain running and the handler
+  registered until the next open on that camera or an explicit stop;
+  `_go_dormant` did neither, so a camera that went dormant after a failed open
+  kept a dead handler on the connection. The open's entry point now reaps the
+  drain whenever the open ends by an exception, and the handler is removed
+  when the drain ends however it ends, including a drain cancelled before its
+  first step, which never ran the `finally` that used to remove it.
 
 ## [1.5.1]
 

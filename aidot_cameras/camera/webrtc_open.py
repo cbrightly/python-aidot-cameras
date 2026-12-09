@@ -2155,13 +2155,15 @@ async def _dtls_open_ice_config_and_user_info(self, ps: _DtlsOpenState) -> None:
     await _pm_stream.subscribe(ps.sub_topics)
     _pm_stream.add_handler(_on_mqtt_message)
 
-    async def _pm_stream_drain():
-        try:
-            await _drain_outgoing_queue(ps.outgoing_q, _pm_stream.publish)
-        finally:
-            _pm_stream.remove_handler(_on_mqtt_message)
-
-    ps.mqtt_fut = asyncio.ensure_future(_pm_stream_drain())
+    ps.mqtt_fut = asyncio.ensure_future(
+        _drain_outgoing_queue(ps.outgoing_q, _pm_stream.publish)
+    )
+    # The handler goes when the drain ends, however it ends. A done callback
+    # rather than a finally in the drain: a drain cancelled before its first
+    # step never runs its body, so a finally there would leave the handler.
+    ps.mqtt_fut.add_done_callback(
+        lambda _f: _pm_stream.remove_handler(_on_mqtt_message)
+    )
     # Track the drain AND its queue so teardown (or a replacing open) can
     # reap it even if this open is cancelled before a WebRTCSession takes
     # ownership.  _reap_stream_drain pushes the outgoing_q sentinel and

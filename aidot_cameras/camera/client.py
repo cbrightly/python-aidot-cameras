@@ -8177,6 +8177,20 @@ class CameraMixin(
                             "async_open_webrtc_stream",
                             exc_info=True,
                         )
+                # A failed open handed its signalling drain to no session, so
+                # its message handler is still on the shared MQTT connection.
+                # Nothing else would take it off before the next open on this
+                # camera: _go_dormant does not, and a camera that went dormant
+                # may never open again.
+                try:
+                    await self._reap_stream_drain()
+                except BaseException:
+                    _LOGGER.debug(
+                        "camera %s: swallowed exception in %s",
+                        self.device_id,
+                        "async_open_webrtc_stream",
+                        exc_info=True,
+                    )
                 if self._dtls_pin_refused and not isinstance(
                     _open_exc, (AidotDtlsPinMismatch, asyncio.CancelledError)
                 ):

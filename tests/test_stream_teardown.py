@@ -2,8 +2,8 @@
 
 If a stream open is cancelled before a WebRTCSession takes ownership of the
 drain task, the drain would otherwise block forever on outgoing_q.get with its
-handler still registered. async_stop_streaming must cancel it (its finally then
-removes the handler). No camera needed.
+handler still registered. async_stop_streaming must cancel it (the drain's done
+callback then removes the handler). No camera needed.
 """
 
 import asyncio
@@ -46,7 +46,7 @@ def test_orphaned_drain_is_cancelled():
             try:
                 await asyncio.Event().wait()  # blocks forever, like outgoing_q.get
             finally:
-                handler_removed["v"] = True  # the real finally calls remove_handler
+                handler_removed["v"] = True  # the real drain's done callback does
 
         c._stream_mqtt_drain = asyncio.ensure_future(_drain())
         await asyncio.sleep(0)  # let the drain start blocking
