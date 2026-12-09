@@ -2796,6 +2796,66 @@ def test_sdes_tee_waits_for_a_keyframe_after_a_lost_packet(go2rtc, monkeypatch):
         proc.wait(3)
 
 
+def test_sdes_publish_hands_the_live_still_its_keyframes_without_a_tee(
+    go2rtc, monkeypatch
+):
+    # A battery camera never gets the in-sync TS, but a snapshot taken during
+    # its live view still needs a keyframe from this session rather than a
+    # second session of its own.
+    monkeypatch.setenv("AIDOT_PUBLISH_AAC", "0")
+    stills = []
+    a_port, v_port = _free_udp_ports(2)
+    proc = rp.LoopbackRtpPublisher(
+        _serve_sdp(a_port, v_port),
+        go2rtc.url(),
+        device_id="cam",
+        on_keyframe=stills.append,
+    )
+    assert _wait(lambda: "RECORD" in go2rtc.requests)
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        idr = b"\x65" + b"I" * 40
+        key = [_t_stap(_T_SPS, _T_PPS), idr]
+        _send_frames(tx, v_port, [(1000, key), (7000, [b"\x41P1"])])
+        assert _wait(lambda: len(stills) >= 1)
+        time.sleep(0.3)
+        sc = b"\x00\x00\x00\x01"
+        assert stills == [sc + _T_SPS + sc + _T_PPS + sc + idr]
+    finally:
+        tx.close()
+        proc.terminate()
+        proc.wait(3)
+
+
+def test_sdes_publish_still_failure_never_costs_the_publish(go2rtc, monkeypatch):
+    monkeypatch.setenv("AIDOT_PUBLISH_AAC", "0")
+
+    def _boom(_au):
+        raise RuntimeError("still")
+
+    spy = _SpySession()
+    sess = type("S", (), {"video": spy.video_, "aac": spy.aac_})()
+    a_port, v_port = _free_udp_ports(2)
+    proc = rp.LoopbackRtpPublisher(
+        _serve_sdp(a_port, v_port),
+        go2rtc.url(),
+        device_id="cam",
+        ts_session=sess,
+        on_keyframe=_boom,
+    )
+    assert _wait(lambda: "RECORD" in go2rtc.requests)
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        key = [_t_stap(_T_SPS, _T_PPS), b"\x65" + b"I" * 40]
+        _send_frames(tx, v_port, [(1000, key), (7000, [b"\x41P1"])])
+        assert _wait(lambda: len(spy.video) >= 2)
+        assert proc.poll() is None
+    finally:
+        tx.close()
+        proc.terminate()
+        proc.wait(3)
+
+
 def test_sdes_tee_is_not_held_up_by_dropped_re_sent_frames(go2rtc, monkeypatch):
     # The re-sent-frame filter drops whole frames by design; their sequence
     # numbers still arrived, so the TS keeps every frame actually published.

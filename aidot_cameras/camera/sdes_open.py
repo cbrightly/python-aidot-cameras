@@ -48,6 +48,7 @@ from .constants import (
 )
 from .models import VideoFrame  # noqa: F401 - forward-ref annotation
 from .sdes import SdesSession
+from .live_still import live_still_of
 from .sd_playback import EXT_FRAME_TIME, EXT_TRANSPORT_CC
 from .rtsp_publish import (
     redact_url,
@@ -9151,6 +9152,11 @@ class _SdesOpenMixin:
                         None if ps.sd_playback is not None else self._hls_ts_session()
                     ),
                     stream_settings=_settings,
+                    # A snapshot's still, from the live view rather than a
+                    # second session; never from a playback, which is not live.
+                    on_keyframe=(
+                        None if ps.sd_playback is not None else live_still_of(self).note
+                    ),
                 )
             _p = subprocess.Popen(
                 cmd,

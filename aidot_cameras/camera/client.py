@@ -66,7 +66,8 @@ from .rtsp_publish import (
 from .sdes import (
     SdesSession,
 )  # re-exported (split into sdes.py); also the SDES return type
-from .controls import _CameraControlsMixin, control_session
+from .controls import _CameraControlsMixin, _session_is_live, control_session
+from .live_still import jpeg_from_keyframe, live_still_of
 from .sd_listing import _CameraSdExtrasMixin, _CameraSdMixin
 from .sd_playback import _CameraSdPlaybackMixin
 from .webrtc_open import _PhaseReturn, _WebRTCOpenMixin
@@ -866,6 +867,35 @@ except ImportError as _exc:  # pragma: no cover - ordering contract violation
 # --------------------------------------------------------------------------- #
 # JPEG snapshot helper
 # --------------------------------------------------------------------------- #
+
+
+# A snapshot taken while the camera already has a live session takes its still
+# from that session (see CameraMixin._async_live_still) rather than opening a
+# second one. A still is taken from a keyframe at most _LIVE_STILL_FRESH_S old;
+# with none that recent the snapshot waits up to _LIVE_STILL_WAIT_S (and never
+# past its own timeout) for the next. A DTLS serve asks for a keyframe every
+# 2 s (AIDOT_GOP_PLI_S), so it is normally seconds away, and a short wait costs
+# far less than the second session it saves.
+_LIVE_STILL_FRESH_S = 10.0
+_LIVE_STILL_WAIT_S = 3.5
+# A video path that has kept no keyframe this long is not producing stills
+# (an H.265 or ffmpeg-served session, or keyframes that never carry their
+# parameter sets): the snapshot opens its own session at once, not after a wait.
+_LIVE_STILL_FEEDING_S = 30.0
+
+
+def _write_still(output_path: str, data: bytes) -> bool:
+    """Write an encoded JPEG to ``output_path`` (blocking)."""
+    import os
+
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
+        with open(output_path, "wb") as fh:
+            fh.write(data)
+        return True
+    except OSError as exc:
+        _LOGGER.warning("async_snapshot: could not write %s: %s", output_path, exc)
+        return False
 
 
 def _save_frame_as_jpeg(image_data: Any, output_path: str) -> bool:
@@ -5928,6 +5958,15 @@ class CameraMixin(
     ) -> bool:
         """Capture a JPEG still from the camera's live WebRTC stream.
 
+        When the camera already has a live session running (the serve loop
+        behind a live view, ``async_start_streaming``, or a session the caller
+        opened), the still is taken from that session: its latest keyframe,
+        decoded. Opening a second session would freeze the live view on an
+        SDES camera, which moves its media to the newer session, and take one
+        of a DTLS camera's few viewer slots. Only when there is no live
+        session, or it has no keyframe to give within a few seconds, does the
+        snapshot open its own:
+
         DTLS cameras (A000088): waits for the first keyframe via on_frame callback.
         SDES cameras (A001064/A001513): streams ~5s to a temp TS file, then extracts
         one JPEG with ffmpeg (on_frame is never called for SDES).
@@ -5941,6 +5980,13 @@ class CameraMixin(
             True if the snapshot was saved successfully, False otherwise.
         """
         import asyncio as _asyncio
+
+        # -- A live session is already running: take the still from it ------ #
+        _live = await self._async_live_still(timeout)
+        if _live is not None:
+            return await _asyncio.get_running_loop().run_in_executor(
+                None, _write_still, output_path, _live
+            )
 
         # -- SDES path: stream briefly to a temp TS file, extract one JPEG ---- #
         if self.is_sdes_camera:
@@ -6095,6 +6141,58 @@ class CameraMixin(
         return await _asyncio.get_running_loop().run_in_executor(
             None, _save_frame_as_jpeg, captured[0], output_path
         )
+
+    async def _async_live_still(self, timeout: float) -> Optional[bytes]:
+        """A JPEG of what this camera's running live session is showing, or
+        None when there is no such session or it gave no keyframe in time.
+
+        The session is the one controls ride (control_session). Its still is
+        ``latest_jpeg`` when ``async_start_streaming`` keeps one, else the
+        latest keyframe its video path noted (live_still), decoded off the
+        event loop. With neither fresh, waits up to _LIVE_STILL_WAIT_S, never
+        past ``timeout``, polling for the next one.
+        """
+        session = control_session(self)
+        if session is None or not _session_is_live(session):
+            return None
+        loop = asyncio.get_running_loop()
+        holder = live_still_of(self)
+        deadline = time.monotonic() + max(0.0, min(timeout, _LIVE_STILL_WAIT_S))
+        while True:
+            jpeg = getattr(self, "latest_jpeg", None)
+            frame_at = getattr(self, "_last_frame_time", 0.0)
+            if (
+                jpeg is not None
+                and getattr(self, "_streaming_active", False)
+                and frame_at > 0
+                and loop.time() - frame_at <= _LIVE_STILL_FRESH_S
+            ):
+                return jpeg
+            au = holder.fresh(_LIVE_STILL_FRESH_S)
+            if au is not None:
+                jpeg = await loop.run_in_executor(None, jpeg_from_keyframe, au)
+                if jpeg is not None:
+                    _LOGGER.debug(
+                        "async_snapshot: still taken from the live session of %s",
+                        self.device_id,
+                    )
+                    return jpeg
+                holder.discard(au)
+            if not holder.kept_within(_LIVE_STILL_FEEDING_S):
+                _LOGGER.debug(
+                    "async_snapshot: the live session of %s keeps no stills;"
+                    " opening a session for the still",
+                    self.device_id,
+                )
+                return None
+            if time.monotonic() >= deadline:
+                _LOGGER.info(
+                    "async_snapshot: the live session of %s gave no keyframe;"
+                    " opening a session for the still",
+                    self.device_id,
+                )
+                return None
+            await asyncio.sleep(0.25)
 
     async def async_start_streaming(self) -> None:
         """Start a persistent background WebRTC stream that updates latest_jpeg.
@@ -7488,6 +7586,7 @@ class CameraMixin(
         is_video: bool,
         serve: bool = False,
         device_id: Optional[str] = None,
+        on_keyframe: "Optional[Callable[[bytes], None]]" = None,
     ) -> bool:
         """Tee aiortc's depacketized encoded frames (+ RTP timestamp) into a
         thread-safe queue before decode.  Video frames go as
@@ -7508,7 +7607,11 @@ class CameraMixin(
         cheap keyframe-based canary (no decoding) is kept: it counts frames and
         keyframes, tracks the longest run with no keyframe, and emits a periodic
         DEBUG summary.  It is O(1) per frame and stays at DEBUG so a corrupt
-        camera can't recreate the very flood this removes."""
+        camera can't recreate the very flood this removes.
+
+        ``on_keyframe``, when given, is handed each video keyframe as it goes
+        to the queue, so a snapshot can take its still from this session
+        (see live_still)."""
         _qd = getattr(receiver, "_RTCRtpReceiver__decoder_queue", None)
         if _qd is None:
             return False
@@ -7567,6 +7670,15 @@ class CameraMixin(
                             out_q.put_nowait(_item)
                         except Exception:
                             pass  # full -> drop (PLI re-arms a GOP)
+                        if _kf and on_keyframe is not None:
+                            try:
+                                on_keyframe(_b)
+                            except Exception:
+                                _LOGGER.debug(
+                                    "swallowed exception in %s",
+                                    "_tap_put",
+                                    exc_info=True,
+                                )
                         if _canary is not None:
                             _observe_video_frame(_canary, int(_ts), _kf)
                             if _canary["frames"] % _CANARY_LOG_EVERY == 0:
@@ -7610,7 +7722,12 @@ class CameraMixin(
                 continue
             if _tr.kind == "video" and not got_v:
                 got_v = self._install_encoded_tap(
-                    _r, vq, True, serve=True, device_id=self.device_id
+                    _r,
+                    vq,
+                    True,
+                    serve=True,
+                    device_id=self.device_id,
+                    on_keyframe=live_still_of(self).note,
                 )
                 if got_v:
                     # Keep the canary reachable from the serve loop: it counts

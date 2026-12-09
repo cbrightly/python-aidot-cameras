@@ -1281,6 +1281,10 @@ class LoopbackRtpPublisher:
     Exit semantics mirror the ffmpeg it replaces: ``poll()`` is None while
     running; a publish failure or ``input_timeout_s`` without any media exits
     ``1``; ``terminate()``/``kill()`` exit negative like a signal death.
+
+    ``on_keyframe``, when given, is handed each whole H.264 keyframe access
+    unit rebuilt from what this forwards, so a snapshot can take its still from
+    the live session instead of opening another (see live_still).
     """
 
     #: Lets the SDES teardown log tell this process's own report from ffmpeg's
@@ -1300,8 +1304,10 @@ class LoopbackRtpPublisher:
         publisher_factory=RtspPublisher,
         ts_session=None,
         stream_settings=None,
+        on_keyframe: Optional[Callable[[bytes], None]] = None,
     ):
         self.args = ["<direct-publish>", redact_url(url)]
+        self._on_keyframe = on_keyframe
         # The camera's StreamSettings, for the AAC switch (see make_aac_track).
         self._stream_settings = stream_settings
         self.pid = os.getpid()
@@ -1420,19 +1426,19 @@ class LoopbackRtpPublisher:
             for i, t in enumerate(self._tracks)
             if t.kind == "video"
         }
-        # The in-sync HLS TS (``ts_tee``) takes whole H.264 access units,
-        # rebuilt from the RTP this forwards; what goes to go2rtc stays the
-        # packets as they came. Loss is judged on the reorder buffer's
-        # output, by sequence number, BEFORE the re-sent-frame filter: the
-        # filter drops whole frames on purpose (tens per session), which is
-        # not loss.
+        # The in-sync HLS TS (``ts_tee``) and the live still take whole H.264
+        # access units, rebuilt from the RTP this forwards; what goes to go2rtc
+        # stays the packets as they came. Loss is judged on the reorder
+        # buffer's output, by sequence number, BEFORE the re-sent-frame
+        # filter: the filter drops whole frames on purpose (tens per session),
+        # which is not loss.
         self._depack: dict = (
             {
                 i: H264Depacketizer()
                 for i, t in enumerate(self._tracks)
                 if t.kind == "video" and t.codec == "H264"
             }
-            if ts_session is not None
+            if ts_session is not None or on_keyframe is not None
             else {}
         )
         self._tee_seq: dict = {}
@@ -1821,6 +1827,13 @@ class LoopbackRtpPublisher:
                     aus = []
                 for au, au_media, kf in aus:
                     self._sink.tee_video(au, au_media, kf)
+                    if kf and self._on_keyframe is not None:
+                        try:
+                            self._on_keyframe(au)
+                        except Exception:  # the still must never cost the publish
+                            _LOGGER.debug(
+                                "camera %s: live still", self.device_id, exc_info=True
+                            )
         if idx == self._pcma_idx:
             self._sink.feed_aac(pub, payload, out_ts, arrival)
 
