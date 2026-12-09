@@ -4,7 +4,14 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.5.2]
+
+A shared token refresh now survives one of its callers being cancelled, so a
+stream that gave up mid-refresh no longer breaks or hangs the other cameras
+waiting on the same refresh. A battery camera's keep-alive renewal is judged
+by the cloud's reply code rather than the HTTP status, refreshes a stale token
+and retries once, and logs a refusal. A stream open that fails early no longer
+leaves its signalling handler on the shared MQTT connection.
 
 ### Fixed
 - **A cancelled caller no longer breaks a shared token refresh.** Concurrent
