@@ -257,6 +257,26 @@ def _survivable_token(
     return patched
 
 
+async def _join_flight(fut: "asyncio.Future") -> "tuple[bool, Any]":
+    """Wait on another caller's in-flight attempt without being able to end it.
+
+    ``(True, result)`` when the attempt finished (its exception is re-raised).
+    ``(False, None)`` when its leader was cancelled: this caller was not, it
+    still needs the outcome, so it must start an attempt of its own.
+
+    The shield is what keeps a cancelled joiner from cancelling the shared
+    future, which would leave the leader's ``set_result`` raising
+    ``InvalidStateError`` and the other joiners cancelled with it.
+    """
+    try:
+        return True, await asyncio.shield(fut)
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if not fut.cancelled() or (task is not None and task.cancelling()):
+            raise  # this caller was cancelled, not the leader
+        return False, None
+
+
 async def _prefetch_ice_config(dc: "CameraDeviceClient") -> None:
     """Background task: warm the HTTP ICE config cache for a camera."""
     try:
@@ -540,18 +560,30 @@ class CameraClient(_UpstreamAidotClient):
         does NOT join an in-flight refresh-only attempt: that attempt can only
         deliver the token its own session already invalidated.
         """
-        inflight = self._ensure_token_inflight
-        if inflight is not None and not inflight.done() and not force_login:
-            return await inflight
+        while not force_login:
+            inflight = self._ensure_token_inflight
+            if inflight is None or inflight.done():
+                break
+            joined, result = await _join_flight(inflight)
+            if joined:
+                return result
         fut = asyncio.get_running_loop().create_future()
         self._ensure_token_inflight = fut
         try:
             result = await self._do_ensure_token(force_login)
-            fut.set_result(result)
-            return result
-        except Exception as exc:
-            fut.set_exception(exc)
+        except asyncio.CancelledError:
+            # The joiners were not cancelled; cancelling the future tells
+            # them to take the refresh over (see _join_flight).
+            fut.cancel()
             raise
+        except BaseException as exc:
+            if not fut.done():
+                fut.set_exception(exc)
+            raise
+        else:
+            if not fut.done():
+                fut.set_result(result)
+            return result
         finally:
             if self._ensure_token_inflight is fut:
                 self._ensure_token_inflight = None
@@ -610,16 +642,24 @@ class CameraClient(_UpstreamAidotClient):
         so without coalescing they would each fire their own ``userConfig``
         request and each rotate the credential out from under the others.
         """
-        fut = self._user_config_inflight
-        if fut is not None:
-            await asyncio.shield(fut)
-            return
+        while True:
+            inflight = self._user_config_inflight
+            if inflight is None or inflight.done():
+                break
+            joined, _ = await _join_flight(inflight)
+            if joined:
+                return
         loop = asyncio.get_running_loop()
         fut = self._user_config_inflight = loop.create_future()
         try:
             await self._async_fetch_user_config()
             if not fut.done():
                 fut.set_result(None)
+        except asyncio.CancelledError:
+            # Not set_exception: that handed every joiner a CancelledError of
+            # its own, ending its task as if it had been cancelled.
+            fut.cancel()
+            raise
         except BaseException as exc:
             if not fut.done():
                 fut.set_exception(exc)

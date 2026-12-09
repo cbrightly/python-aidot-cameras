@@ -4,6 +4,21 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Fixed
+- **A cancelled caller no longer breaks a shared token refresh.** Concurrent
+  `async_ensure_token` callers share one in-flight refresh. A joiner awaited
+  the shared future unshielded, so cancelling one joiner cancelled the future:
+  the leader's result then raised `InvalidStateError` and every other joiner
+  was cancelled with it. A cancelled leader never resolved the future at all,
+  because only `Exception` was caught, so its joiners waited forever. Joiners
+  now wait on the future through a shield, and a cancelled leader cancels it,
+  which tells the joiners - who were not cancelled - to start the refresh
+  themselves. `async_ensure_mqtt_credential` already shielded its joiners, but
+  a cancelled leader handed each of them a `CancelledError` that ended its task
+  as if it had been cancelled itself; it now hands the fetch over the same way.
+
 ## [1.5.1]
 
 A camera nobody here is watching is no longer held when it is busy, so the
