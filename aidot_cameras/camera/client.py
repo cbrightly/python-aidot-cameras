@@ -1342,6 +1342,70 @@ def _get_webrtc_open_gate() -> "asyncio.Semaphore":
     return _WEBRTC_OPEN_GATE
 
 
+# How long a BATTERY camera's open may hold its place on the open gate.
+#
+# Most of a battery open is not signalling but waiting on the camera: up to
+# 17 s for it to wake (12 s, a resend, 5 s more) and then up to 75 s for its
+# first media (_FIRST_MEDIA_WAIT_S in sdes_open). Holding the gate through all
+# of that let two stalled battery cameras - the default cap is 2 - hold every
+# other camera's open for over a minute. Past this long a battery open gives
+# its place back and carries on without it.
+#
+# 20 s covers the whole wake wait and the offer sent after it, so the burst
+# the gate exists for is still spaced out; a healthy battery open has its first
+# media 5-11 s in and never reaches it. A mains open keeps its place for the
+# whole open, as before.
+_BATTERY_OPEN_GATE_HOLD_S = 20.0
+
+
+class _OpenGateSlot:
+    """One open's place on the global open gate (_get_webrtc_open_gate).
+
+    ``hold_s`` bounds how long the place is held: past it the place goes back
+    to the gate and the open goes on without it. None holds it for the whole
+    open. Given back exactly once, whichever comes first.
+    """
+
+    def __init__(self, hold_s: Optional[float], device_id: Any = None) -> None:
+        self._hold_s = hold_s
+        self._device_id = device_id
+        self._gate: "Optional[asyncio.Semaphore]" = None
+        self._timer: "Optional[asyncio.TimerHandle]" = None
+        self._released = False
+
+    async def __aenter__(self) -> "_OpenGateSlot":
+        gate = _get_webrtc_open_gate()
+        await gate.acquire()
+        self._gate = gate
+        if self._hold_s is not None:
+            self._timer = asyncio.get_running_loop().call_later(
+                self._hold_s, self._hold_expired
+            )
+        return self
+
+    def _hold_expired(self) -> None:
+        if self._released:
+            return
+        _LOGGER.info(
+            "camera %s: battery open still going after %.0fs - giving its"
+            " open-gate place to the next camera",
+            self._device_id,
+            self._hold_s,
+        )
+        self._release()
+
+    def _release(self) -> None:
+        if not self._released and self._gate is not None:
+            self._released = True
+            self._gate.release()
+
+    async def __aexit__(self, *_exc: Any) -> bool:
+        if self._timer is not None:
+            self._timer.cancel()
+        self._release()
+        return False
+
+
 _STREAM_SLOTS: "Optional[asyncio.Semaphore]" = None
 _STREAM_SLOTS_CAP: int = 0
 
@@ -8128,7 +8192,10 @@ class CameraMixin(
         Holds the global open-gate during the handshake so concurrent camera
         opens don't drown the shared MQTT signaling channel (see
         _get_webrtc_open_gate); the gate is released as soon as the session is
-        established (or fails), so established streams run concurrently.
+        established (or fails), so established streams run concurrently. A
+        battery camera's open holds it for at most _BATTERY_OPEN_GATE_HOLD_S,
+        so one that is slow to wake or stalls waiting for media cannot hold up
+        other cameras' opens.
 
         The parameters are spelled out rather than forwarded as ``*args,
         **kwargs`` because this package ships ``py.typed``: an untyped wrapper
@@ -8146,7 +8213,12 @@ class CameraMixin(
         # during the signalling or ICE wait included - releases the peer
         # connection, the track tasks and the recorder's file.
         abort_holder: list = []
-        async with _get_webrtc_open_gate():
+        _hold_s = (
+            _BATTERY_OPEN_GATE_HOLD_S
+            if getattr(self, "is_battery_camera", False)
+            else None
+        )
+        async with _OpenGateSlot(_hold_s, getattr(self, "device_id", None)):
             self._dtls_pin_refused = False
             try:
                 session = await self._async_open_webrtc_stream_impl(

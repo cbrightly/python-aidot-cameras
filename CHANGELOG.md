@@ -4,6 +4,21 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Fixed
+- **Stalled battery cameras no longer hold up every other camera's open.** A
+  stream open holds a place on the global open gate
+  (`AIDOT_MAX_CONCURRENT_OPENS`, default 2), which spaces out the signalling
+  burst on the shared MQTT connection when every camera is opened at once. A
+  battery camera's open also held its place while it waited on the camera, up
+  to 17 s to wake and then up to 75 s for first media, so two stalled battery
+  cameras filled the gate and every other camera's open waited behind them for
+  over a minute. A battery open now gives its place back after 20 s,
+  which covers the wake wait and the offer sent after it, and carries on
+  without it; a healthy battery open has its first media well inside that. A
+  mains camera's open keeps its place for the whole open, as before.
+
 ## [1.5.2]
 
 A shared token refresh now survives one of its callers being cancelled, so a
