@@ -163,6 +163,48 @@ def remux_to_mp4(ts_path: str, out_path: str) -> None:
         raise
 
 
+def convert_capture(
+    ts_path: str, out_path: str, device_id: Optional[str] = None
+) -> bool:
+    """Copy a closed MPEG-TS capture into ``out_path`` (:func:`remux_to_mp4`)
+    and remove it (blocking; run it in an executor). Never raises.
+
+    A capture that got no data (an open that failed) is removed without a
+    word. When the copy fails the capture is kept and a WARNING names it and
+    says why, so a recording is never lost to the conversion. True when
+    ``out_path`` was written. Shared by every recording that captures to
+    MPEG-TS for an MP4 or QuickTime target: :class:`Mp4CopyRecorder` (DTLS)
+    and the SDES session's ffmpeg capture.
+    """
+    try:
+        size = os.path.getsize(ts_path)
+    except OSError:
+        return False
+    if size == 0:
+        try:
+            os.unlink(ts_path)
+        except OSError:
+            pass
+        return False
+    try:
+        remux_to_mp4(ts_path, out_path)
+    except Exception as exc:
+        _LOGGER.warning(
+            "camera %s: the recording could not be converted to %s (%r);"
+            " it is kept as %s (MPEG-TS, which VLC and ffplay play)",
+            device_id or "?",
+            out_path,
+            exc,
+            ts_path,
+        )
+        return False
+    try:
+        os.unlink(ts_path)
+    except OSError:
+        pass
+    return True
+
+
 class TsCopyRecorder:
     """Record a DTLS session's video and audio to an MPEG-TS file, without
     re-encoding. Same ``start()``/``stop()`` contract as aiortc's MediaRecorder.
@@ -336,35 +378,9 @@ class Mp4CopyRecorder(TsCopyRecorder):
         self._convert()
 
     def _convert(self) -> None:
-        ts_path = self._path
         if self._state.get("failed"):
             # _close has said the write failed, naming this file. Converting a
             # truncated capture would need its size again in free space, and
             # deleting it would lose what was written: keep it as it is.
             return
-        try:
-            size = os.path.getsize(ts_path)
-        except OSError:
-            return
-        if size == 0:
-            try:
-                os.unlink(ts_path)
-            except OSError:
-                pass
-            return
-        try:
-            remux_to_mp4(ts_path, self.final_path)
-        except Exception as exc:
-            _LOGGER.warning(
-                "camera %s: the recording could not be converted to %s (%r);"
-                " it is kept as %s (MPEG-TS, which VLC and ffplay play)",
-                self._device_id,
-                self.final_path,
-                exc,
-                ts_path,
-            )
-            return
-        try:
-            os.unlink(ts_path)
-        except OSError:
-            pass
+        convert_capture(self._path, self.final_path, self._device_id)
