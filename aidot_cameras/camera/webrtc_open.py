@@ -179,6 +179,24 @@ def _deliver_webrtc_answer(
     loop.call_soon_threadsafe(_deliver)
 
 
+def _pc_reaches_the_camera(pc) -> bool:
+    """Whether closing ``pc`` tells the camera the session is over.
+
+    aiortc's close sends the camera an SCTP ABORT for the data channel and a
+    DTLS close_notify, but only over a DTLS transport that is up; before that
+    the camera holds nothing of ours to free. Read before the close, which
+    moves every transport to "closed". Never raises: it only decides whether
+    the teardown is worth an INFO line.
+    """
+    try:
+        transports = [t.receiver.transport for t in pc.getTransceivers()]
+        if pc.sctp is not None:
+            transports.append(pc.sctp.transport)
+        return any(getattr(t, "state", None) == "connected" for t in transports)
+    except Exception:
+        return False
+
+
 def _resolve_ice_budget(timeout: float, ice_wait_timeout_s: "Optional[float]") -> float:
     """How long the ICE wait gets, given the caller's two budgets.
 
@@ -3242,9 +3260,10 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
             "recorder": ps.recorder,
             "dropped": 0,
         }
-    _aborted = [False]
+    # [ran, told the camera]: the second answers every later call.
+    _aborted = [False, False]
 
-    async def _abort_open() -> None:
+    async def _abort_open() -> bool:
         """Undo everything this open holds when it cannot complete.
 
         One place instead of a copy at every failure exit: the MQTT
@@ -3254,10 +3273,17 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
         the open ends by any exception, a cancellation included, because
         nothing between here and the return guards the signalling and ICE
         waits.
+
+        Closing the peer connection is also what tells the camera: the
+        SCTP ABORT and DTLS close_notify a normal stop sends, so it frees
+        its viewer slot at once instead of timing the session out. Returns
+        whether there was a session on the camera to close, so the caller
+        can say so.
         """
         if _aborted[0]:
-            return
+            return _aborted[1]
         _aborted[0] = True
+        _aborted[1] = _pc_reaches_the_camera(ps.pc)
         ps.outgoing_q.put_nowait(None)  # stop MQTT thread
         _cancel_track_tasks()
         if ps.recorder is not None:
@@ -3278,6 +3304,7 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
 
         if isinstance(ps.recorder, TsCopyRecorder):
             await ps.recorder.wait_converted()
+        return _aborted[1]
 
     ps._abort_open = _abort_open
 

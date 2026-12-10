@@ -1432,6 +1432,61 @@ class _OpenGateSlot:
         return False
 
 
+#: How long an open that failed or was cancelled waits for its teardown - the
+#: peer connection's close, which is also what tells the camera the session
+#: is over - before it lets its exception go. A Home Assistant stop cancels
+#: opens and must not wait on a teardown that has stalled; past this the
+#: teardown finishes in the background.
+_OPEN_ABORT_WAIT_S = 3.0
+
+
+def _open_end_word(exc: Optional[BaseException]) -> str:
+    """How an open that did not complete ended, for the teardown line."""
+    return "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+
+
+async def _run_open_abort(
+    abort: "Callable[[], Any]",
+    device_id: Any,
+    exc: Optional[BaseException],
+    wait_s: float = _OPEN_ABORT_WAIT_S,
+) -> None:
+    """Run a failed or cancelled open's teardown, waiting at most ``wait_s``.
+
+    The teardown runs as its own task, shielded, so neither the time bound
+    nor a second cancellation of the open cuts it short: it carries on in the
+    background. Never raises. ``abort`` returns whether it told the camera to
+    close the session (an SCTP ABORT on the data channel, as a normal stop
+    sends), which frees its viewer slot at once rather than when the camera
+    times the session out; that is logged at INFO.
+    """
+    try:
+        task = _spawn_bg(abort())
+        told = await asyncio.wait_for(asyncio.shield(task), wait_s)
+    except TimeoutError:
+        _LOGGER.debug(
+            "camera %s: open teardown still running after %.0fs; finishing it"
+            " in the background",
+            device_id,
+            wait_s,
+        )
+        return
+    except BaseException:
+        _LOGGER.debug(
+            "camera %s: swallowed exception in %s",
+            device_id,
+            "_run_open_abort",
+            exc_info=True,
+        )
+        return
+    if told:
+        _LOGGER.info(
+            "camera %s: open %s - told the camera to close the session",
+            device_id,
+            _open_end_word(exc),
+        )
+
+
 _STREAM_SLOTS: "Optional[asyncio.Semaphore]" = None
 _STREAM_SLOTS_CAP: int = 0
 
@@ -8417,15 +8472,10 @@ class CameraMixin(
                 return session
             except BaseException as _open_exc:
                 if abort_holder:
-                    try:
-                        await abort_holder[-1]()
-                    except BaseException:
-                        _LOGGER.debug(
-                            "camera %s: swallowed exception in %s",
-                            self.device_id,
-                            "async_open_webrtc_stream",
-                            exc_info=True,
-                        )
+                    # Bounded, and never raises. The SDES open tells the
+                    # camera itself, in its own cleanup, before its sockets
+                    # close (see _open_sdes_stream).
+                    await _run_open_abort(abort_holder[-1], self.device_id, _open_exc)
                 # A failed open handed its signalling drain to no session, so
                 # its message handler is still on the shared MQTT connection.
                 # Nothing else would take it off before the next open on this

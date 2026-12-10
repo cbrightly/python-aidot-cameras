@@ -3193,6 +3193,44 @@ def _stays_superseded(
     return _superseded_by_newer_open(device_id, number, media_progress)
 
 
+def _abort_failed_open(
+    abort_chan: list, device_id: str, exc_type, _exc=None, _tb=None
+) -> bool:
+    """Tell the camera a failed or cancelled open's session is over.
+
+    An ExitStack exit callback on the cold open's cleanup stack. Once the
+    bridge has the data channel up it installs the SCTP ABORT sender in
+    ``abort_chan``, and SdesSession.stop() sends it so the camera frees its
+    viewer slot at once (measured 2026-08-07: a reopen 2 s after a silent
+    close is refused with -50002, the camera still holding the old session).
+    An open that failed or was cancelled after that point - a snapshot at its
+    budget, a Home Assistant stop, a serve that would not start - only closed
+    its sockets, and left the camera to time the session out. Best effort:
+    one UDP send, never raises, and never suppresses the exception (returns
+    False). Before the data channel is up there is no association to abort.
+    """
+    abort = abort_chan[0]
+    if abort is None:
+        return False
+    try:
+        if abort():
+            _LOGGER.info(
+                "camera %s: open %s - told the camera to close the session",
+                device_id,
+                "cancelled"
+                if exc_type is not None and issubclass(exc_type, asyncio.CancelledError)
+                else "failed",
+            )
+    except Exception:
+        _LOGGER.debug(
+            "camera %s: swallowed exception in %s",
+            device_id,
+            "_abort_failed_open",
+            exc_info=True,
+        )
+    return False
+
+
 #: After the first 3 s without ffmpeg's ports bound, how much longer the open
 #: keeps looking - polling, so it goes on the moment they are. A live session
 #: (no media hold) caps it at the 1.5 s the blind fallback sleep used to cost.
@@ -7864,23 +7902,23 @@ class _SdesOpenMixin:
         has an owner yet, so a plain call leaks the fds, the thread and a /tmp
         file on every cancelled attempt (eventually "Too many open files").
         The impl registers each resource on an ExitStack as it is allocated;
-        close the stack unless the impl actually returned a session.
+        close the stack unless the impl actually returned a session. It is
+        closed with the exception that ended the open, so a step can tell a
+        cancellation from a failure (the SCTP ABORT's INFO line does).
         """
         from contextlib import ExitStack
 
         _cleanup = ExitStack()
-        _ok = False
         try:
-            _session = await self._open_sdes_stream_impl(_cleanup=_cleanup, **kwargs)
-            _ok = True
-            return _session
-        finally:
-            if not _ok:
-                # Closing the reservation sockets also unblocks the bridge
-                # thread's recv so it exits; ffmpeg is killed and the SDP file
-                # unlinked.  LIFO, and every callback swallows so this never
-                # masks the original CancelledError/exception.
-                _cleanup.close()
+            return await self._open_sdes_stream_impl(_cleanup=_cleanup, **kwargs)
+        except BaseException as _exc:
+            # Closing the reservation sockets also unblocks the bridge
+            # thread's recv so it exits; ffmpeg is killed and the SDP file
+            # unlinked.  LIFO, and every callback swallows (and none
+            # suppresses) so this never masks the original
+            # CancelledError/exception.
+            _cleanup.__exit__(type(_exc), _exc, _exc.__traceback__)
+            raise
 
     async def _open_sdes_stream_impl(
         self,
@@ -8111,6 +8149,13 @@ class _SdesOpenMixin:
         # Bridge installs the SCTP ABORT sender here once the command
         # channel is up; teardown calls it to close the association.
         _abort_chan: list = [None]
+        if ps._cleanup is not None:
+            # An open that fails or is cancelled from here on sends it too.
+            # Registered after the camera sockets, so it runs before they
+            # close (LIFO).
+            ps._cleanup.push(
+                functools.partial(_abort_failed_open, _abort_chan, self.device_id)
+            )
         # The other direction: matches the camera's AVIO replies to the commands
         # that asked for them.  Created here, not in SdesSession, because the
         # bridge thread starts dispatching into it before the session object
