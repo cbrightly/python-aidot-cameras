@@ -71,6 +71,8 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         playback=None,
         playback_clock=None,
         playback_output=None,
+        recording_capture=None,
+        recording_output=None,
     ) -> None:
         # Which camera this session belongs to, for logging only.  Optional so
         # an existing caller that does not pass it still works; the logs then
@@ -149,6 +151,11 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         # stop() moves onto that clock.
         self._playback_clock = playback_clock
         self._playback_output = playback_output
+        # An MP4/QuickTime recording: the MPEG-TS ffmpeg writes beside the
+        # target, and the target. stop() copies the one into the other last,
+        # once the camera is let go (recording.convert_capture).
+        self._recording_capture = recording_capture
+        self._recording_output = recording_output
         # Shared talk state (dict) for outbound two-way audio, or None when the
         # session was not opened talk-capable (offer stayed recvonly).  Populated
         # by the bridge (camera audio addr) and by async_start_talk (provider).
@@ -538,6 +545,51 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             await asyncio.wait_for(self._mqtt_fut, timeout=_STOP_MQTT_WAIT_S)
         except Exception:
             _LOGGER.debug("swallowed exception in %s", "_stop_once", exc_info=True)
+        # Last, as on DTLS: an MP4 recording is copied from its MPEG-TS
+        # capture, which ffmpeg has closed by now. The camera is released, so
+        # the copy holds nothing open; stop() still returns with the file there.
+        await self._convert_recording()
+
+    async def _convert_recording(self) -> None:
+        """Copy the MPEG-TS capture into the MP4/QuickTime target, off the
+        event loop (recording.convert_capture: the capture is kept, and named
+        in a WARNING, if that fails). Nothing for any other recording.
+
+        When ffmpeg outlived its SIGKILL - still holding the capture - the
+        copy waits for it to exit, and stop() does not wait for that: it says
+        so, as a DTLS recording whose writes run late does.
+        """
+        capture, target = self._recording_capture, self._recording_output
+        if capture is None or not target:
+            return
+        from .recording import convert_capture
+
+        loop = asyncio.get_running_loop()
+        if self._proc.poll() is None:
+            _LOGGER.warning(
+                "camera %s: ffmpeg has not exited, so the recording to %s"
+                " will be copied from %s when it does",
+                self._device_id,
+                target,
+                capture,
+            )
+            loop.run_in_executor(None, self._convert_late, capture, target)
+            return
+        try:
+            await loop.run_in_executor(
+                None, convert_capture, capture, target, self._device_id
+            )
+        except Exception:
+            _LOGGER.debug("recording conversion failed", exc_info=True)
+
+    def _convert_late(self, capture: str, target: str) -> None:
+        from .recording import convert_capture
+
+        try:
+            self._proc.wait()
+        except Exception:
+            _LOGGER.debug("swallowed exception in %s", "_convert_late", exc_info=True)
+        convert_capture(capture, target, self._device_id)
 
 
 def _run_sdes_talk_pump(state: dict) -> None:

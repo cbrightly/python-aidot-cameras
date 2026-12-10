@@ -23,6 +23,11 @@ The conversion runs after the capture is closed and off the event loop; a
 session starts it only after the camera is released, and waits for it last. If it fails, or the capture itself failed to
 write, the MPEG-TS is kept and named in a WARNING rather than lost.
 MediaRecorder is still used for every other container.
+
+An SDES session's recording is written by ffmpeg, not by this recorder, but
+an MP4 or QuickTime target is handled the same way: ffmpeg records into an
+MPEG-TS beside it (:func:`reserve_capture`, the same names), and the session
+converts it with :func:`convert_capture` once the camera is released.
 """
 
 from __future__ import annotations
@@ -94,6 +99,18 @@ def open_capture(path: str):
         except FileExistsError:
             continue
     raise FileExistsError(f"no free capture name beside {path!r}")
+
+
+def reserve_capture(path: str) -> str:
+    """Create the MPEG-TS capture for an MP4/QuickTime ``path`` the way
+    :func:`open_capture` does - a new file, never one already there - and
+    return its path, closed, for another process to write: the SDES
+    session's ffmpeg, which runs with ``-y`` (blocking; run it in an
+    executor)."""
+    if not is_mp4_path(path):
+        raise ValueError(f"not an MP4 or QuickTime path: {path!r}")
+    with open_capture(path) as fh:
+        return fh.name
 
 
 def remux_to_mp4(ts_path: str, out_path: str) -> None:

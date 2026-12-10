@@ -936,6 +936,60 @@ def _should_direct_publish(
     )
 
 
+async def _sdes_recording_target(device_id, output_path, rtsp_push_url):
+    """Where the SDES ffmpeg records ``output_path``: ``(path, capture)``.
+
+    An MP4 or QuickTime target (``recording.is_mp4_path``) is recorded into a
+    new MPEG-TS beside it (``recording.reserve_capture``: ``<path>.ts`` or
+    the first free ``<path>.<n>.ts``, never a file already there), returned
+    as both: the session copies it into ``output_path`` after its teardown.
+    Any other target - and no recording at all, or a live serve, which the
+    command prefers - is ffmpeg's own, as before: ``(output_path, None)``.
+    When the capture cannot be created ffmpeg writes the target itself, as
+    it did before, and reports any error the way it always has.
+    """
+    from .recording import is_mp4_path, reserve_capture
+
+    if not output_path or rtsp_push_url or not is_mp4_path(output_path):
+        return output_path, None
+    try:
+        capture = await asyncio.get_running_loop().run_in_executor(
+            None, reserve_capture, output_path
+        )
+    except OSError as exc:
+        _LOGGER.warning(
+            "camera %s: cannot create an MPEG-TS capture beside %s (%s);"
+            " ffmpeg records it directly",
+            device_id,
+            output_path,
+            exc,
+        )
+        return output_path, None
+    return capture, capture
+
+
+def _drop_unused_capture(capture, device_id) -> None:
+    """A failed open's MPEG-TS capture: removed when ffmpeg wrote nothing
+    into it, else kept and named in a WARNING (the open failed, so no session
+    will convert it)."""
+    try:
+        size = os.path.getsize(capture)
+    except OSError:
+        return
+    if size == 0:
+        try:
+            os.unlink(capture)
+        except OSError:
+            pass
+        return
+    _LOGGER.warning(
+        "camera %s: the stream open failed after recording began; what was"
+        " recorded is kept as %s (MPEG-TS, which VLC and ffplay play)",
+        device_id,
+        capture,
+    )
+
+
 def _start_serve_stderr_drain(
     proc, *, maxlines: int = 40, notable_lines: int = 20
 ) -> None:
@@ -8995,10 +9049,21 @@ class _SdesOpenMixin:
             if _keep_v is not None
             else None
         )
+        # An MP4/QuickTime recording is captured as MPEG-TS beside its target
+        # and copied into it once the session has stopped, as a DTLS one is
+        # (recording.convert_capture). ffmpeg writing the MP4 itself leaves
+        # its index for the end: a SIGKILL at stop() - or a +faststart rewrite
+        # of a long recording that runs past stop()'s 5 s wait - loses it.
+        _record_to, _capture = await _sdes_recording_target(
+            self.device_id, output_path, ps.rtsp_push_url
+        )
+        if _capture is not None:
+            # Runs after ffmpeg is killed (the stack is LIFO).
+            ps._cl(_drop_unused_capture, _capture, self.device_id)
         cmd = _build_sdes_serve_cmd(
             sdp_path=ps.sdp_path,
             rtsp_push_url=ps.rtsp_push_url,
-            output_path=output_path,
+            output_path=_record_to,
             max_seconds=max_seconds,
             sdes_audio=_serve_audio,
             audio_gain_db=self._resolve_sdes_audio_gain_db(),
@@ -9318,5 +9383,7 @@ class _SdesOpenMixin:
             playback_end_waiter=_sd_end_waiter,
             playback=ps.sd_playback,
             playback_clock=_media_hold.clock if _media_hold is not None else None,
-            playback_output=output_path if ps.sd_playback is not None else None,
+            playback_output=_record_to if ps.sd_playback is not None else None,
+            recording_capture=_capture,
+            recording_output=output_path if _capture is not None else None,
         )

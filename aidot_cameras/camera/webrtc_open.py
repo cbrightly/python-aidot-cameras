@@ -1707,7 +1707,9 @@ async def _dtls_open_head(self, ps: _DtlsOpenState) -> None:
         (default) makes ICE inherit ``timeout``, the historical behaviour.
     output_path : str or None
         Record the stream to this file (e.g. ``/tmp/live.ts``).  SDES
-        cameras record with ffmpeg ``-c copy``.  DTLS cameras recording to
+        cameras record with ffmpeg ``-c copy``; an ``.mp4``/``.m4v``/``.mov``
+        is recorded into ``<output_path>.ts`` and copied into the requested
+        container when the session stops, as on DTLS.  DTLS cameras recording to
         MPEG-TS (``.ts``/``.m2ts``/``.mts``) copy the camera's H.264 as-is,
         with its audio as 48 kHz AAC - the same mux Home Assistant's DTLS
         path uses.  ``.mp4``/``.m4v``/``.mov`` record the same way into
@@ -1719,7 +1721,8 @@ async def _dtls_open_head(self, ps: _DtlsOpenState) -> None:
         ``.ts``.  ``.ts`` is streamable via vlc/ffplay while recording.
     max_seconds : float or None
         Stop recording after this many seconds (SDES path: passed as
-        ``-t`` to ffmpeg so it exits cleanly).  For DTLS, the caller is
+        ``-t`` to ffmpeg so it exits cleanly; an MP4/QuickTime target is
+        still written by ``session.stop()``).  For DTLS, the caller is
         responsible for calling ``session.stop()`` after the desired
         duration; max_seconds is ignored on the DTLS path.
     force_sdes : bool or None
