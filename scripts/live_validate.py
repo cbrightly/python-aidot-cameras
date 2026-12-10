@@ -1689,8 +1689,9 @@ async def _validate_camera(client, device, args, cooldown_until: dict) -> dict:
 
 
 #: Turns ``--live-still`` on without a command-line change, for a CI workflow
-#: that can set environment variables but not arguments.
-LIVE_STILL_ENV = "LIVE_VALIDATE_LIVE_STILL"
+#: that can set environment variables but not arguments. AIDOT_-prefixed
+#: because the camera workflow's experiment_env input passes only AIDOT_* names.
+LIVE_STILL_ENV = "AIDOT_LIVE_VALIDATE_LIVE_STILL"
 
 
 def _live_still_default() -> bool:

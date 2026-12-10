@@ -303,7 +303,8 @@ and ran no ffmpeg; the ffmpeg arm is the baseline and never fails the run.
 Wiring it into the private `live-validate.yml` as its own step is the way to
 close this hole.
 
-`live_validate.py --live-still` (or `LIVE_VALIDATE_LIVE_STILL=1`) covers part
+`live_validate.py --live-still` (or `AIDOT_LIVE_VALIDATE_LIVE_STILL=1`, which
+the camera workflow's `experiment_env` input can set) covers part
 of it without a go2rtc: after the gating pass it opens each camera through
 `start_keepalive` with an `rtsp://` push URL - the DTLS publish and the SDES
 direct publisher - into a throwaway RTSP server on 127.0.0.1
