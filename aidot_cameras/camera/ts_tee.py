@@ -68,12 +68,64 @@ def adts_header(
     )
 
 
+_NAL_IDR, _NAL_SPS, _NAL_PPS, _NAL_AUD = 5, 7, 8, 9
+_SC = b"\0\0\0\1"
+
+
+def _nals(au: bytes) -> "list[bytes]":
+    """The NAL units of an Annex B access unit, without their start codes."""
+    return [
+        part.rstrip(b"\0")
+        for part in au.replace(b"\0\0\0\1", b"\0\0\1").split(b"\0\0\1")
+        if part.rstrip(b"\0")
+    ]
+
+
 def _sps_of(au: bytes) -> Optional[bytes]:
     """The SPS NAL unit of an Annex B access unit, if it carries one."""
-    for part in au.replace(b"\0\0\0\1", b"\0\0\1").split(b"\0\0\1"):
-        if part and (part[0] & 0x1F) == 7:
-            return part.rstrip(b"\0")
+    for nal in _nals(au):
+        if (nal[0] & 0x1F) == _NAL_SPS:
+            return nal
     return None
+
+
+def _start_point(au: bytes, params: dict) -> "tuple[bytes, bool]":
+    """``au`` as the tee writes it, and whether a reader can start on it.
+
+    A reader starts on the first access unit the mux marks a keyframe, and is
+    sent nothing before it - no parameter sets are kept for it. The flag the
+    publishers pass is ``_h264_has_keyframe``'s "an IDR or an SPS", so a
+    reader could start on an SPS with no picture, or on an IDR with no
+    SPS/PPS; Home Assistant's stream worker fails the latter with "Error
+    muxing first keyframe (Invalid argument)". So the tee decides for itself:
+    only an access unit carrying an SPS, a PPS and an IDR is a start.
+
+    An IDR that arrives without its parameter sets is given the last ones
+    seen (``params``, by NAL type, updated here from every access unit), put
+    in front of it - after an access unit delimiter, if it opens with one -
+    so it is a start like any other rather than a keyframe no reader can use.
+    An IDR with none seen yet is not a start.
+    """
+    nals = _nals(au)
+    types = set()
+    for nal in nals:
+        t = nal[0] & 0x1F
+        types.add(t)
+        if t in (_NAL_SPS, _NAL_PPS):
+            params[t] = nal
+    if _NAL_IDR not in types:
+        return au, False
+    missing = [t for t in (_NAL_SPS, _NAL_PPS) if t not in types]
+    if not missing:
+        return au, True
+    if any(t not in params for t in missing):
+        return au, False
+    lead = b"".join(_SC + params[t] for t in missing)
+    if nals and (nals[0][0] & 0x1F) == _NAL_AUD:
+        aud = _SC + nals[0]
+        rest = b"".join(_SC + n for n in nals[1:])
+        return aud + lead + rest, True
+    return lead + au, True
 
 
 class _Sink:
@@ -129,6 +181,8 @@ class TsTee:
             "dropped": 0,
             "overflows": 0,
             "sessions": 0,
+            # Access units a reader can start on (SPS, PPS and an IDR).
+            "keyframes": 0,
             "failed": False,
         }
 
@@ -228,6 +282,7 @@ class TsTee:
         started = False
         last_v = last_a = None  # last PTS written per track (90 kHz)
         last_sps: Optional[bytes] = None  # the SPS the readers have
+        params: dict = {}  # the latest SPS and PPS seen, by NAL type
         try:
             while not self._stop.is_set():
                 try:
@@ -260,7 +315,14 @@ class TsTee:
                         base = last + _SESSION_GAP_90K + _AAC_PRIMING_90K
                     sid = isid
                     started = False
+                    # A new session's IDR is never given the last one's
+                    # parameter sets: the camera may have changed them.
+                    params = {}
                 if kind == "v":
+                    # Not the publisher's flag: see _start_point.
+                    data, kf = _start_point(data, params)
+                    if kf:
+                        self._stats["keyframes"] += 1
                     if not started:
                         if not kf:
                             continue  # a consumer must be able to decode from here

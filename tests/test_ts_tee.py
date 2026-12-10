@@ -535,3 +535,153 @@ def test_a_new_sps_keeps_a_reader_that_has_not_started_and_starts_it_there():
     finally:
         tee.close()
         srv.close()
+
+
+# --- a reader starts only where it can decode ------------------------------ #
+
+from aidot_cameras.camera.ts_tee import _nals, _start_point  # noqa: E402
+
+_SPS = b"\x67\x64\x00\x1f\xac"
+_PPS = b"\x68\xee\x3c\x80"
+_IDR = b"\x65\x88\x84\x00"
+_P = b"\x41\x9a\x02"
+_AUD = b"\x09\xf0"
+
+
+def _au(*nals):
+    return b"".join(b"\0\0\0\1" + n for n in nals)
+
+
+def test_a_full_keyframe_is_a_start_and_is_left_alone():
+    au = _au(_SPS, _PPS, _IDR)
+    assert _start_point(au, {}) == (au, True)
+
+
+@pytest.mark.parametrize(
+    "au", [_au(_SPS), _au(_SPS, _PPS), _au(_P), _au(_PPS, _P)], ids=str
+)
+def test_no_picture_or_no_idr_is_not_a_start(au):
+    # _h264_has_keyframe flags an SPS on its own; the tee does not.
+    assert _start_point(au, {}) == (au, False)
+
+
+def test_an_idr_with_no_parameter_sets_seen_is_not_a_start():
+    # A reader started here fails in Home Assistant's stream worker with
+    # "Error muxing first keyframe (Invalid argument)".
+    au = _au(_IDR)
+    assert _start_point(au, {}) == (au, False)
+    assert _start_point(_au(_PPS, _IDR), {}) == (_au(_PPS, _IDR), False)
+
+
+def test_an_idr_is_given_the_parameter_sets_it_lacks():
+    params = {}
+    assert _start_point(_au(_SPS, _PPS), params)[1] is False  # learned
+    out, start = _start_point(_au(_IDR), params)
+    assert start and out == _au(_SPS, _PPS, _IDR)
+    out, start = _start_point(_au(_PPS, _IDR), params)
+    assert start and out == _au(_SPS, _PPS, _IDR)
+
+
+def test_the_latest_parameter_sets_are_the_ones_given():
+    params = {}
+    new_sps = _SPS + b"\x01"
+    _start_point(_au(_SPS, _PPS, _IDR), params)
+    _start_point(_au(new_sps), params)
+    out, start = _start_point(_au(_IDR), params)
+    assert start and out == _au(new_sps, _PPS, _IDR)
+
+
+def test_parameter_sets_go_after_an_access_unit_delimiter():
+    params = {}
+    _start_point(_au(_SPS, _PPS), params)
+    out, start = _start_point(_au(_AUD, _IDR), params)
+    assert start and [n[0] & 0x1F for n in _nals(out)] == [9, 7, 8, 5]
+
+
+def test_three_and_four_byte_start_codes_both_split():
+    au = b"\0\0\1" + _SPS + b"\0\0\0\1" + _PPS + b"\0\0\1" + _IDR
+    assert [n[0] & 0x1F for n in _nals(au)] == [7, 8, 5]
+    assert _start_point(au, {}) == (au, True)
+
+
+class _Marks(_Capture):
+    """Records the byte offset each keyframe mark points at."""
+
+    def __init__(self):
+        super().__init__(1)
+        self.marks = []
+
+    def mark_keyframe(self):
+        self.marks.append(len(self.buf))
+
+
+def _strip_params(au):
+    return b"".join(b"\0\0\0\1" + n for n in _nals(au) if (n[0] & 0x1F) not in (7, 8))
+
+
+def _drain(tee):
+    end = time.monotonic() + 10
+    while not tee._q.empty() and time.monotonic() < end:
+        time.sleep(0.02)
+    time.sleep(0.2)
+
+
+def test_the_mux_marks_only_decodable_starts_and_every_frame_decodes():
+    import io
+
+    video, aac = _media(4)  # keyframes at 0, 30, 60
+    kfs = [i for i, (_au_, kf) in enumerate(video) if kf]
+    assert len(kfs) >= 2
+    first_full = video[kfs[0]][0]
+    params = [n for n in _nals(first_full) if (n[0] & 0x1F) in (7, 8)]
+    feed = []
+    # What the publishers can hand over flagged as a keyframe: parameter sets
+    # with no picture, then an IDR without them.
+    feed.append((_au(*params), True))
+    feed.append((_strip_params(first_full), True))
+    feed += video[kfs[0] + 1 :]
+    ch = _Marks()
+    tee = TsTee(ch)
+    tee.start()
+    try:
+        sess = tee.session()
+        for i, (au, kf) in enumerate(feed):
+            sess.video(au, i * (90000 // FPS), kf)
+        _drain(tee)
+    finally:
+        tee.close()
+    assert tee.stats()["keyframes"] == len(kfs)
+    assert len(ch.marks) == len(kfs)  # not the SPS on its own
+    c = av.open(io.BytesIO(bytes(ch.buf)), format="mpegts")
+    pkts = [p for p in c.demux(video=0) if p.size]
+    first = bytes(pkts[0])
+    assert {n[0] & 0x1F for n in _nals(first)} >= {5, 7, 8}
+    c.close()
+    c = av.open(io.BytesIO(bytes(ch.buf)), format="mpegts")
+    frames = sum(1 for _ in c.decode(video=0))
+    c.close()
+    assert frames == len(feed) - 1  # all but the parameter sets, which are no frame
+
+
+def test_a_session_whose_first_idr_lacks_its_parameter_sets_starts_at_the_next():
+    import io
+
+    video, aac = _media(4)
+    kfs = [i for i, (_au_, kf) in enumerate(video) if kf]
+    feed = [(_strip_params(video[0][0]), True)] + video[1:]
+    ch = _Marks()
+    tee = TsTee(ch)
+    tee.start()
+    try:
+        sess = tee.session()
+        for i, (au, kf) in enumerate(feed):
+            sess.video(au, i * (90000 // FPS), kf)
+        _drain(tee)
+    finally:
+        tee.close()
+    assert len(ch.marks) == len(kfs) - 1
+    c = av.open(io.BytesIO(bytes(ch.buf)), format="mpegts")
+    pkts = [p for p in c.demux(video=0) if p.size]
+    assert len(pkts) == len(video) - kfs[1]  # nothing before the second keyframe
+    assert {n[0] & 0x1F for n in _nals(bytes(pkts[0]))} >= {5, 7, 8}
+    c.close()
