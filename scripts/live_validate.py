@@ -102,6 +102,7 @@ from aidot_cameras.credentials import load_credentials
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from feature_probe import probe_features
+from live_still_probe import RtspSink, probe_live_still, summary_line
 from sd_event_probe import probe_sd_events
 
 # Models validated end-to-end on the reference account: these GATE the release.
@@ -1687,6 +1688,73 @@ async def _validate_camera(client, device, args, cooldown_until: dict) -> dict:
     return entry
 
 
+#: Turns ``--live-still`` on without a command-line change, for a CI workflow
+#: that can set environment variables but not arguments.
+LIVE_STILL_ENV = "LIVE_VALIDATE_LIVE_STILL"
+
+
+def _live_still_default() -> bool:
+    """``--live-still``'s default: on when LIVE_STILL_ENV is set truthy."""
+    return os.environ.get(LIVE_STILL_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
+async def _live_still_pass(
+    client,
+    selected: list,
+    report: dict,
+    args,
+    cooldown_until: dict,
+    *,
+    probe=probe_live_still,
+    sink_factory=RtspSink,
+) -> None:
+    """Advisory second pass (``--live-still``): does a snapshot taken during a
+    live view come from that view? See scripts/live_still_probe.py.
+
+    Each camera is opened the way Home Assistant opens it - its keepalive
+    serve publishing over RTSP, into a local stand-in for go2rtc - and
+    snapshotted once media flows. Runs after the gating pass, one camera at a
+    time, waiting out each camera's cooldown first; the result goes on the
+    camera's report entry as ``live_still`` and never changes the exit code.
+    """
+    sink = sink_factory()
+    results = []
+    try:
+        print("\n==== LIVE STILL (advisory) ====")
+        for n, cam in enumerate(selected):
+            dc = client.get_device_client(cam)
+            entry = next(
+                (
+                    c
+                    for c in report["cameras"]
+                    if c.get("device_id") == cam.get(CONF_ID)
+                ),
+                None,
+            )
+            label = repr(cam.get(CONF_NAME))
+            await _wait_until(cooldown_until.get(dc.device_id, 0.0), label)
+            print(f"  {label}  {_model_of(dc)}: opening the live serve...")
+            res = await probe(
+                dc, sink, stream_name=f"live_still_{n}", out_dir=args.out_dir
+            )
+            cooldown_until[dc.device_id] = time.monotonic() + args.cooldown
+            print(f"    -> {summary_line(res)}")
+            if entry is not None:
+                entry["live_still"] = res
+            results.append(res.get("verdict"))
+            report["partial"] = True
+            _write_report(report, args, quiet=True)
+    finally:
+        sink.close()
+    report["live_still"] = {
+        v: results.count(v) for v in sorted({r for r in results if r})
+    }
+    print(
+        "  live still: "
+        + (", ".join(f"{k}={v}" for k, v in report["live_still"].items()) or "none")
+    )
+
+
 async def _run(args) -> int:
     creds = load_credentials()
     report: dict = {
@@ -1800,6 +1868,9 @@ async def _run(args) -> int:
                 # uploads none at all.  Partial is worth more than nothing.
                 report["partial"] = True
                 _write_report(report, args, quiet=True)
+
+            if getattr(args, "live_still", False):
+                await _live_still_pass(client, selected, report, args, cooldown_until)
 
             # After every camera, so rotating the token cannot disturb a stream.
             report["token_refresh"] = await _check_token_refresh(client)
@@ -2090,7 +2161,7 @@ def _configure_logging(level_name: str, quality_campaign: bool = False) -> None:
         logging.getLogger("aidot_cameras.camera.controls").setLevel(logging.DEBUG)
 
 
-def main() -> int:
+def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -2182,7 +2253,21 @@ def main() -> int:
         help="level for the aidot loggers (default INFO; DEBUG for"
         " protocol detail, WARNING for the old behaviour)",
     )
-    args = p.parse_args()
+    p.add_argument(
+        "--live-still",
+        action="store_true",
+        default=_live_still_default(),
+        help="after the gating pass, open each camera through its live serve"
+        " (keepalive, RTSP publish into a local stand-in for go2rtc), take a"
+        " snapshot, and report whether the still came from that session or"
+        " the snapshot opened one of its own. Advisory: never changes the"
+        f" exit code. Also on when {LIVE_STILL_ENV}=1.",
+    )
+    return p
+
+
+def main() -> int:
+    args = _build_parser().parse_args()
     _configure_logging(args.log_level, bool(args.quality_arms))
     return asyncio.run(_run(args))
 

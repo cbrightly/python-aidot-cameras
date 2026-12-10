@@ -303,6 +303,17 @@ and ran no ffmpeg; the ffmpeg arm is the baseline and never fails the run.
 Wiring it into the private `live-validate.yml` as its own step is the way to
 close this hole.
 
+`live_validate.py --live-still` (or `LIVE_VALIDATE_LIVE_STILL=1`) covers part
+of it without a go2rtc: after the gating pass it opens each camera through
+`start_keepalive` with an `rtsp://` push URL - the DTLS publish and the SDES
+direct publisher - into a throwaway RTSP server on 127.0.0.1
+(`scripts/live_still_probe.py`), waits for RTP to arrive, and takes a
+snapshot. Per camera it reports whether the still came from that live session
+or the snapshot opened a session of its own (`snapshot_opens`), how long the
+snapshot took, the JPEG's markers and dimensions, and the library's reason
+when it fell back. Nothing reads the stream back, so it does not judge the
+published media; it is advisory and never changes the exit code.
+
 ## Which account should CI use?
 
 **This needs deciding before the gate goes live, and it needs an experiment -
