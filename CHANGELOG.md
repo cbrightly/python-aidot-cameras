@@ -52,6 +52,19 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   `getServerUrlConfig` answers, nothing changes: the URL is cached and no
   later call asks again.
 
+### Changed
+- **The direct publish counts duplicate packets apart from late ones.** The
+  reorder buffer counted every packet behind its release point as late, so a
+  session whose network delivered about 94% of its packets twice reported
+  `12969 late`, which reads as loss but was harmless. A copy of a packet
+  already published (or still held) is now `duplicate`; `late` is only a
+  packet that arrived after the buffer had given up on its gap, which the
+  viewer did miss. The `publish ended` line reads `..., N duplicate, N late,
+  N lost, ...`, and `publish_stats()` gains `reorder_duplicate` beside
+  `reorder_late`, which keeps its name with the narrower meaning. A run of
+  packets behind the release point still resyncs the buffer as before, whichever
+  kind they are.
+
 ## [1.5.3]
 
 Two stalled battery cameras no longer hold up every other camera's stream open

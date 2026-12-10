@@ -826,8 +826,15 @@ class RtpReorderBuffer:
     In-order packets pass straight through with no added latency. A gap holds
     later packets until it fills or the oldest held packet has waited
     ``max_delay_s``; then the gap is skipped. Packets older than what has
-    already been released are dropped (``late``). A jump of more than
-    ``reset_span`` resynchronises (a new sender, not a gap).
+    already been released are dropped and counted: ``duplicate`` when that
+    sequence number was already released (or is held), ``late`` when it was
+    not - it arrived after its gap was given up on (``skipped``). A jump of
+    more than ``reset_span`` resynchronises (a new sender, not a gap).
+
+    The two used to be one count, ``late``: a session whose network delivered
+    about 94% of its packets twice reported 12969 late, which reads as loss
+    but was harmless. Only ``late`` and ``skipped`` are media the viewer
+    missed.
     """
 
     def __init__(
@@ -845,7 +852,14 @@ class RtpReorderBuffer:
         self._ssrc: Optional[int] = None
         self._late_run = 0
         self._held: dict = {}  # seq -> (item, arrival)
+        # The last reset_span sequence numbers released, so a packet behind
+        # the release point can be told apart: a copy of one of them is a
+        # duplicate, anything else is late. Older ones are beyond reset_span
+        # and resync anyway.
+        self._released: set = set()
+        self._released_order: Deque[int] = collections.deque()
         self.late = 0
+        self.duplicate = 0
         self.skipped = 0
         self.resyncs = 0
 
@@ -860,8 +874,9 @@ class RtpReorderBuffer:
         A new ``ssrc`` is a new sender with its own numbering: resync. (The
         SDES bridge does exactly this on one port - TUTK SFrames numbered from
         its own counter, then the camera's SRTP with random sequence numbers.)
-        A long run of consecutive "late" packets can only be the same thing
-        without an SSRC change, so it resyncs too.
+        A long run of consecutive packets behind the release point (late or
+        duplicate) can only be the same thing without an SSRC change, so it
+        resyncs too.
         """
         if ssrc is not None and ssrc != self._ssrc:
             first = self._ssrc is None
@@ -874,7 +889,10 @@ class RtpReorderBuffer:
         if d < 0:
             if -d > self.reset_span:
                 return self._resync(seq, item, arrival)
-            self.late += 1
+            if seq in self._released:
+                self.duplicate += 1
+            else:
+                self.late += 1
             self._late_run += 1
             if self._late_run >= self.late_run_resync:
                 return self._resync(seq, item, arrival)
@@ -883,7 +901,7 @@ class RtpReorderBuffer:
         if d > self.reset_span:
             return self._resync(seq, item, arrival)
         if seq in self._held:
-            self.late += 1  # duplicate
+            self.duplicate += 1
             return []
         self._held[seq] = (item, arrival)
         out = self._drain()
@@ -905,8 +923,15 @@ class RtpReorderBuffer:
         out = []
         while self._next in self._held:
             out.append(self._held.pop(self._next)[0])
+            self._note_released(self._next)
             self._next = (self._next + 1) & 0xFFFF
         return out
+
+    def _note_released(self, seq: int) -> None:
+        self._released.add(seq)
+        self._released_order.append(seq)
+        if len(self._released_order) > self.reset_span:
+            self._released.discard(self._released_order.popleft())
 
     def _skip_gap(self) -> list:
         nxt = self._next
@@ -918,15 +943,16 @@ class RtpReorderBuffer:
     def _resync(self, seq, item, arrival) -> list:
         self.resyncs += 1
         self._late_run = 0
-        out = [
-            it
-            for _, (it, _a) in sorted(
-                self._held.items(), key=lambda kv: self._delta(kv[0], self._next)
-            )
-        ]
+        held = sorted(self._held.items(), key=lambda kv: self._delta(kv[0], self._next))
         self._held.clear()
+        # A new numbering: what the old one released says nothing about it.
+        self._released.clear()
+        self._released_order.clear()
+        for sq, _ in held:
+            self._note_released(sq)
+        self._note_released(seq)
         self._next = (seq + 1) & 0xFFFF
-        return [*out, item]
+        return [*(it for _, (it, _a) in held), item]
 
 
 # --------------------------------------------------------------------------- #
@@ -1470,6 +1496,9 @@ class LoopbackRtpPublisher:
             "preroll_dropped": self.preroll_dropped,
             "dropped_resent": self.dropped_resent,
             "resent_filter_resets": self.resent_filter_resets,
+            # Behind the release point: a copy of a packet already released
+            # (harmless), or one whose gap was already given up on (missed).
+            "reorder_duplicate": sum(b.duplicate for b in self._reorder),
             "reorder_late": sum(b.late for b in self._reorder),
             "reorder_skipped": sum(b.skipped for b in self._reorder),
             "tracks": [f"{t.kind}:{t.codec}/{t.pt}" for t in self._publish_tracks],
@@ -1604,12 +1633,13 @@ class LoopbackRtpPublisher:
             self._log(
                 logging.INFO,
                 "publish ended: %d packets, %d timestamp repair(s), %d dropped"
-                " (payload type), %d dropped (pre-roll), %d late, %d lost, %d"
-                " re-sent frames dropped, %d filter resets%s",
+                " (payload type), %d dropped (pre-roll), %d duplicate, %d late,"
+                " %d lost, %d re-sent frames dropped, %d filter resets%s",
                 stats["packets"],
                 stats["timestamp_repairs"],
                 stats["dropped_pt"],
                 stats["preroll_dropped"],
+                stats["reorder_duplicate"],
                 stats["reorder_late"],
                 stats["reorder_skipped"],
                 stats["dropped_resent"],

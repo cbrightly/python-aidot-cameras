@@ -1029,6 +1029,9 @@ def test_loopback_publisher_forwards_and_rewrites(go2rtc, monkeypatch):
     for key in ("aac_silence_samples", "aac_trimmed_samples", "aac_reanchors"):
         assert stats[key] == 0
     assert "AAC" not in proc.stderr.read().decode()
+    # Duplicates and late packets are counted apart (both keys, both words).
+    assert stats["reorder_duplicate"] == 0 and stats["reorder_late"] == 0
+    assert "0 duplicate, 0 late, 0 lost" in proc.stderr.read().decode()
 
 
 def test_loopback_publisher_applies_audio_gain(go2rtc, monkeypatch):
@@ -1677,7 +1680,9 @@ def test_reorder_passes_in_order_packets_straight_through():
     b = rp.RtpReorderBuffer()
     assert b.push(10, "a", 0.0) == ["a"]
     assert b.push(11, "b", 0.0) == ["b"]
+    # Behind the release point and never released: it came too late.
     assert b.push(0xFFFF, "late", 0.0) == [] and b.late == 1
+    assert b.duplicate == 0
 
 
 def test_reorder_fills_a_gap_in_sequence_order():
@@ -1686,7 +1691,8 @@ def test_reorder_fills_a_gap_in_sequence_order():
     assert b.push(3, "3", 0.01) == []
     assert b.push(4, "4", 0.02) == []
     assert b.push(2, "2", 0.05) == ["2", "3", "4"]  # e.g. a NACK retransmit
-    assert b.push(2, "dup", 0.06) == [] and b.late == 1
+    assert b.push(2, "dup", 0.06) == [] and b.duplicate == 1
+    assert b.late == 0
 
 
 def test_reorder_skips_a_gap_that_never_fills():
@@ -1696,6 +1702,68 @@ def test_reorder_skips_a_gap_that_never_fills():
     assert b.expire(1.4) == []
     assert b.expire(1.5) == ["3"] and b.skipped == 1
     assert b.push(4, "4", 1.6) == ["4"]
+
+
+def test_reorder_counts_a_copy_of_a_held_packet_as_a_duplicate():
+    b = rp.RtpReorderBuffer()
+    b.push(1, "1", 0.0)
+    b.push(3, "3", 0.0)
+    assert b.push(3, "3 again", 0.0) == []
+    assert (b.duplicate, b.late) == (1, 0)
+
+
+def test_reorder_tells_a_late_packet_from_a_duplicate_after_a_skipped_gap():
+    b = rp.RtpReorderBuffer(max_delay_s=0.5)
+    b.push(1, "1", 0.0)
+    b.push(3, "3", 0.1)
+    assert b.expire(0.6) == ["3"] and b.skipped == 1
+    assert b.push(2, "2 at last", 0.7) == []  # its gap was given up on
+    assert b.push(1, "1 again", 0.7) == []  # released long ago
+    assert b.push(3, "3 again", 0.7) == []
+    assert (b.late, b.duplicate) == (1, 2)
+
+
+def test_reorder_a_network_that_delivers_everything_twice_is_not_late():
+    # Measured: ~94% of a session's packets arrived twice and the report said
+    # "12969 late", which reads as loss.
+    b = rp.RtpReorderBuffer()
+    out = []
+    for sq in range(100, 400):
+        out += b.push(sq & 0xFFFF, sq, 0.0)
+        out += b.push(sq & 0xFFFF, sq, 0.0)
+    assert out == list(range(100, 400))
+    assert (b.duplicate, b.late, b.skipped, b.resyncs) == (300, 0, 0, 0)
+
+
+def test_reorder_remembers_only_reset_span_released_numbers():
+    b = rp.RtpReorderBuffer(reset_span=10)
+    for sq in range(0, 30):
+        b.push(sq, sq, 0.0)
+    assert len(b._released) == 10 and len(b._released_order) == 10
+    assert b.push(25, "dup", 0.0) == [] and b.duplicate == 1
+
+
+def test_reorder_duplicates_still_resync_on_a_long_run():
+    # The run that detects a new sender with the same SSRC counts every
+    # packet behind the release point, as before the split.
+    b = rp.RtpReorderBuffer(late_run_resync=5)
+    for sq in range(1000, 1010):
+        b.push(sq, sq, 0.0)
+    for sq in range(1005, 1010):
+        b.push(sq, sq, 0.0)
+    assert b.resyncs == 1 and b.duplicate == 5
+
+
+def test_reorder_after_a_resync_judges_by_the_new_numbering():
+    b = rp.RtpReorderBuffer()
+    for sq in range(1, 11):
+        b.push(sq, sq, 0.0, ssrc=0xAAAA)
+    b.push(5000, "new", 0.0, ssrc=0xBBBB)
+    # 5 was released under the old sender; under the new one it is just old.
+    b.push(4999, "old", 0.0, ssrc=0xBBBB)
+    assert (b.late, b.duplicate) == (1, 0)
+    b.push(5000, "new again", 0.0, ssrc=0xBBBB)
+    assert b.duplicate == 1
 
 
 def test_reorder_wraps_and_resyncs_on_a_new_sender():
@@ -2231,7 +2299,7 @@ def test_reorder_resyncs_on_a_new_ssrc_just_behind_the_old_numbering():
         b.push(sq, sq, 0.0, ssrc=0xAAAA)
     assert b.push(400, "srtp", 0.1, ssrc=0xBBBB) == ["srtp"]
     assert b.push(401, "srtp2", 0.1, ssrc=0xBBBB) == ["srtp2"]
-    assert b.resyncs == 1 and b.late == 0
+    assert b.resyncs == 1 and b.late == 0 and b.duplicate == 0
 
 
 def test_reorder_resyncs_after_a_run_of_late_packets():

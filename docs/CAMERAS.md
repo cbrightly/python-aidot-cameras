@@ -384,15 +384,18 @@ What go2rtc needs, and what goes wrong without it:
 Useful log lines (logger `aidot_cameras.camera.rtsp_publish`):
 `direct publish: publishing audio PCMA, video H264, audio MPEG4-GENERIC to ...`
 when it attaches, and
-`publish ended: N packets, N timestamp repair(s), ..., N late, N lost, N
-re-sent frames dropped, N filter resets, AAC N frames / N s / N
+`publish ended: N packets, N timestamp repair(s), ..., N duplicate, N late,
+N lost, N re-sent frames dropped, N filter resets, AAC N frames / N s / N
 silence-filled / N trimmed / N re-anchors, AAC start aligned +N ms` when it
 stops (the AAC suffix is omitted when the track is off or unavailable). The
 aligned figure is `aac_align_ms` in `publish_stats()` (signed ms); the DTLS
 path puts the same key in its result and logs the same AAC summary in its
 own `DTLS direct publish: AAC N frames / ...` line. On a
 healthy LAN
-`late` and `lost` are 0; the repair count is normally 0 or near it; a steered
+`late` and `lost` are 0 (`lost`: packets the reorder buffer stopped
+waiting for; `late`: one of them arriving after all). `duplicate` counts copies of packets
+already published - a network that delivers packets twice - and is
+harmless however large. The repair count is normally 0 or near it; a steered
 snap or a filter reset adds one. `re-sent frames dropped` counts the
 camera's own already-served video frames (SDES mirrors the DTLS path's
 `is_resent_video_frame`); expect a few per second on an SDES camera that
