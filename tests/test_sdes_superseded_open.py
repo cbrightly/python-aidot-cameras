@@ -66,11 +66,46 @@ def test_an_ended_open_no_longer_supersedes():
     assert "cam" not in so._OPEN_SESSIONS
 
 
+def test_once_superseded_a_session_stays_superseded():
+    # Live runs after 1.5.1: the stream session went back to nudging the
+    # moment the snapshot that had taken its media ended.
+    stream, snapshot = [10.0], [12.0]
+    old = so._register_open("cam", stream)
+    new = so._register_open("cam", snapshot)
+    superseded = so._stays_superseded(False, "cam", old, stream)
+    assert superseded
+    so._unregister_open("cam", new)
+    assert not so._superseded_by_newer_open("cam", old, stream)
+    assert so._stays_superseded(superseded, "cam", old, stream)
+    # Even with fresh media of its own: never again for this session.
+    stream[0] = 50.0
+    assert so._stays_superseded(superseded, "cam", old, stream)
+
+
+def test_a_session_never_superseded_is_not_made_so():
+    stream = [10.0]
+    old = so._register_open("cam", stream)
+    so._register_open("cam", [0.0])
+    assert not so._stays_superseded(False, "cam", old, stream)
+
+
+def test_the_bridge_keeps_the_superseded_flag_for_its_whole_life():
+    src = inspect.getsource(so.make_sdes_bridge)
+    assert "_stays_superseded(" in src
+    # The flag is set once, logged once, and never cleared - not even when
+    # media resumes.
+    assert src.count("_superseded = True") == 1
+    assert src.count("_superseded = False") == 1
+    assert "_superseded_logged" not in src
+    at = src.index("not nudging for the rest of")
+    assert "if not _superseded:" in src[max(0, at - 400) : at]
+
+
 def test_the_bridge_registers_and_names_the_camera_in_its_stall_lines():
     src = inspect.getsource(so.make_sdes_bridge)
     assert "_register_open(self.device_id, _media_progress)" in src
     assert "_unregister_open(self.device_id, _open_number)" in src
-    assert "_superseded_by_newer_open(" in src
+    assert "_stays_superseded(" in src
     for line in ("LIVING nudge", "media resumed", "not nudging"):
         at = src.index(line)
         assert 'f"camera {self.device_id}: SDES:' in src[max(0, at - 200) : at], line

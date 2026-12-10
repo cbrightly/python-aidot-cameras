@@ -3174,6 +3174,25 @@ def _superseded_by_newer_open(
     return any(n > number and progress[0] > mine for n, progress in opens)
 
 
+def _stays_superseded(
+    was_superseded: bool, device_id: str, number: int, media_progress: list
+) -> bool:
+    """Whether a session is superseded now: once superseded, always.
+
+    _superseded_by_newer_open only sees opens that are still registered, so
+    the moment the newer open ended, the older session stopped counting as
+    superseded and went back to nudging. Seen in live runs after 1.5.1: the
+    stream session sent about three LIVING nudges after the snapshot that had
+    taken its media closed. The camera had already moved on; those nudges
+    could only pull against whatever came next. So a session that has been
+    superseded once stays so for the rest of its life, and the serve's input
+    timeout and the keepalive reopen handle it as before.
+    """
+    if was_superseded:
+        return True
+    return _superseded_by_newer_open(device_id, number, media_progress)
+
+
 #: After the first 3 s without ffmpeg's ports bound, how much longer the open
 #: keeps looking - polling, so it goes on the moment they are. A live session
 #: (no media hold) caps it at the 1.5 s the blind fallback sleep used to cost.
@@ -3802,7 +3821,8 @@ def make_sdes_bridge(
             return True
 
         _open_number = _register_open(self.device_id, _media_progress)
-        _superseded_logged = False
+        # Sticky: see _stays_superseded.
+        _superseded = False
         try:
             while True:
                 if _media_hold is not None and _media_hold.pending_flush():
@@ -4321,7 +4341,6 @@ def make_sdes_bridge(
                 ):
                     _stall_silence = _time_br.monotonic() - _media_progress[0]
                     if _stall_silence <= _STALL_NUDGE_AFTER_S:
-                        _superseded_logged = False
                         if _stall_active:
                             _stall_active = False
                             _stall_nudges_sent = 0
@@ -4332,19 +4351,22 @@ def make_sdes_bridge(
                                 f"camera {self.device_id}: SDES: media resumed"
                                 " after stall - PLI re-armed"
                             )
-                    elif _superseded_by_newer_open(
-                        self.device_id, _open_number, _media_progress
+                    elif _stays_superseded(
+                        _superseded, self.device_id, _open_number, _media_progress
                     ):
                         # The camera moved its media to a newer open on it (a
                         # snapshot beside a running stream): this is not a
                         # stall, and a LIVING here would pull against that
-                        # session. Said once per silence.
-                        if not _superseded_logged:
-                            _superseded_logged = True
+                        # session - or, once it has ended, against whatever
+                        # comes next. So never again for this session; said
+                        # once.
+                        if not _superseded:
+                            _superseded = True
                             _status(
                                 f"camera {self.device_id}: SDES: no media for"
                                 f" {_stall_silence:.1f}s - a newer open on this"
-                                " camera has it; not nudging"
+                                " camera has it; not nudging for the rest of"
+                                " this session"
                             )
                     elif _session_mode == 1 and _stall_nudge_due(
                         silence_s=_stall_silence,
