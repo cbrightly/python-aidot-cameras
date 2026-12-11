@@ -4,7 +4,17 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.5.6]
+
+A DTLS camera's serve no longer asks for a keyframe every 2 s: the A000088
+keeps its own 3.0 s keyframe interval regardless, and each request only made
+it replay what it had already sent, at 2.1-2.6x the video bitrate
+(`AIDOT_GOP_PLI_S=2` brings it back). The SDES health line reports the direct
+publisher's loss, split into video and audio, and `SdesSession.nack_stats()`
+says what the bridge's retransmission requests achieved. Two experimental
+loss-recovery options for SDES, a keyframe request after a lost video packet
+and a hold on damaged frames, are off unless set. A keyframe probe joins the
+live check as a measurement pass.
 
 ### Added
 - **The SDES health line reports loss.** It carried no loss figure, so a
