@@ -4,7 +4,31 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.5.4]
+
+A snapshot taken during a live view now comes from that view instead of
+opening a second session, which froze battery and PTZ views and used an M3 Pro
+viewer slot. A cancelled or failed open tells the camera to close the session.
+An SDES session that a newer open has taken over stays quiet for the rest of
+its life, the no-viewer release window runs on across reopened sessions, and
+an SDES recording to `.mp4` is captured as MPEG-TS and copied into MP4 when
+it stops. The in-sync TS starts readers only on a keyframe they can decode,
+the direct publish counts duplicate packets apart from late ones, a cancelled
+broker lookup counts as a failed one, and the public IP the mqttConfig2
+fallback leaves out is fetched in the background.
+
+### Changed
+- **The direct publish counts duplicate packets apart from late ones.** The
+  reorder buffer counted every packet behind its release point as late, so a
+  session whose network delivered about 94% of its packets twice reported
+  `12969 late`, which reads as loss but was harmless. A copy of a packet
+  already published (or still held) is now `duplicate`; `late` is only a
+  packet that arrived after the buffer had given up on its gap, which the
+  viewer did miss. The `publish ended` line reads `..., N duplicate, N late,
+  N lost, ...`, and `publish_stats()` gains `reorder_duplicate` beside
+  `reorder_late`, which keeps its name with the narrower meaning. A run of
+  packets behind the release point still resyncs the buffer as before, whichever
+  kind they are.
 
 ### Fixed
 - **A cancelled broker lookup no longer escapes `_async_get_mqtt_url` as a
@@ -51,19 +75,79 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   at DEBUG, and closing the client cancels one in flight. When
   `getServerUrlConfig` answers, nothing changes: the URL is cached and no
   later call asks again.
-
-### Changed
-- **The direct publish counts duplicate packets apart from late ones.** The
-  reorder buffer counted every packet behind its release point as late, so a
-  session whose network delivered about 94% of its packets twice reported
-  `12969 late`, which reads as loss but was harmless. A copy of a packet
-  already published (or still held) is now `duplicate`; `late` is only a
-  packet that arrived after the buffer had given up on its gap, which the
-  viewer did miss. The `publish ended` line reads `..., N duplicate, N late,
-  N lost, ...`, and `publish_stats()` gains `reorder_duplicate` beside
-  `reorder_late`, which keeps its name with the narrower meaning. A run of
-  packets behind the release point still resyncs the buffer as before, whichever
-  kind they are.
+- **A session superseded by a newer open stays superseded.** Since 1.5.1 a
+  session is not nudged while a newer open on the same camera has had media
+  more recently than it. That check only sees opens that are still open, so
+  once the newer one (a snapshot beside a running stream) ended, the older
+  session took the silence for a stall again and sent about three LIVING
+  nudges; seen in live runs. A session that has once been superseded now stays
+  so for the rest of its life: it is not nudged again, and says so once. The
+  serve's input timeout and the keep-alive reopen handle it as before.
+- **A failed or cancelled open tells the camera the session is over.** A
+  normal stop sends the camera an SCTP ABORT, so it frees its viewer slot at
+  once instead of timing the session out (a reopen in that window is refused
+  with -50002). An SDES open that failed or was cancelled after its data
+  channel came up - a snapshot at its budget, a Home Assistant stop, a serve
+  that would not start - only closed its sockets; it now sends the same ABORT
+  first. The DTLS open already closed its peer connection, which sends it, but
+  the wait for that close was unbounded: it is now capped at 3 s, after which
+  the close finishes in the background and the open's exception goes on. Both
+  log `camera <id>: open cancelled - told the camera to close the session`
+  (or `open failed`) at INFO when there was a session on the camera to close.
+- **An in-sync TS reader starts only on a keyframe it can decode.** A reader
+  of the in-sync HLS TS is sent nothing before the first access unit the mux
+  marks a keyframe, and no parameter sets are kept for it. The mark followed
+  the publishers' flag, which is set for an IDR or an SPS, so a reader could
+  start on parameter sets with no picture, or on an IDR with no SPS/PPS, which
+  Home Assistant's stream worker fails with `Error muxing first keyframe
+  (Invalid argument)`. The tee now decides for itself: only an access unit
+  with an SPS, a PPS and an IDR is a start, for a reader and for a session's
+  first written frame. An IDR that comes without them is given the latest
+  ones seen in the same session, put in front of it, so it is still a start;
+  one with none seen yet is not. `TsTee.stats()` counts the starts as
+  `keyframes`.
+- **An SDES recording to `.mp4` is captured as MPEG-TS and copied at stop, as
+  a DTLS one is.** An SDES camera's `output_path` is written by ffmpeg with
+  `-c copy`, and an `.mp4`, `.m4v` or `.mov` was written as that container
+  directly, with its index (`moov`) at the end: the file could not start
+  playing until it had fully downloaded, and one whose ffmpeg was killed at
+  `stop()` (SIGTERM, then SIGKILL 5 s later) had no index at all. Moving the
+  index to the front with `+faststart` was tried and set aside: ffmpeg does
+  that rewrite after SIGTERM, and for a recording longer than about 8 minutes
+  it does not finish inside those 5 s. ffmpeg now records an MP4 or QuickTime
+  target into an MPEG-TS beside it, named as on DTLS (`<path>.ts`, or
+  `<path>.1.ts` and so on if that name is taken - an existing file is never
+  written over), and after the session's teardown the packets are copied into
+  the requested container in process with the same PyAV step the DTLS path
+  uses (`+faststart`, HEVC tagged `hvc1`). The camera is released before the
+  copy starts and `stop()` returns once the file is there - unless ffmpeg has
+  not exited even after its SIGKILL, which is logged, and then the file
+  follows when it does. If the copy fails the `.ts` is kept and a WARNING
+  names it and says why; an open that fails after recording began keeps its
+  `.ts` the same way, and removes it if nothing was written. A recording
+  bounded by `max_seconds` becomes the `.mp4` when `stop()` is called, as on
+  DTLS, not when ffmpeg exits. An SD playback recorded to `.mp4` is now put on
+  the recording's own clock, as one recorded to `.ts` already was, since
+  ffmpeg writes it as MPEG-TS. If the `.ts` cannot be created, ffmpeg writes
+  the target as before. `.ts` recordings and other containers are unchanged.
+- **A snapshot taken during a live view no longer opens a second session.**
+  `async_snapshot` always opened a session of its own, even with the camera
+  already streaming. An SDES camera (A001064, A001513) moves its media to the
+  newer session, so the live view froze, and a DTLS camera (A000088) spent one
+  of its few viewer slots on the still. Each live session's video path now
+  keeps its last complete H.264 keyframe (SPS, PPS and IDR in one access unit):
+  the DTLS serve's video tap, and the SDES direct publisher, which now rebuilds
+  access units for this even when there is no in-sync HLS TS to feed. With a
+  live session running, the snapshot decodes that keyframe with PyAV, or uses
+  `latest_jpeg` when `async_start_streaming` keeps one, and opens nothing. A
+  keyframe more than 10 s old does not count; with none that recent the
+  snapshot waits up to 3.5 s (about one M3 Pro keyframe interval), never past
+  its own timeout, for the next one, and only then opens a session as before.
+  A camera with no live session takes the old path at once, and so does a live
+  session whose video path has kept no keyframe in the last 30 s - one served
+  by ffmpeg (H.265, `AIDOT_DIRECT_PUBLISH=0`), or one whose keyframes never
+  carry their parameter sets - so a snapshot is never delayed for a still that
+  will not come.
 
 ## [1.5.3]
 
