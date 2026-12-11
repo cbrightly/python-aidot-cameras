@@ -102,6 +102,7 @@ from aidot_cameras.credentials import load_credentials
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from feature_probe import probe_features
+from keyframe_probe import phase_line, probe_keyframes
 from live_still_probe import RtspSink, probe_live_still, summary_line
 from sd_event_probe import probe_sd_events
 
@@ -1756,6 +1757,60 @@ async def _live_still_pass(
     )
 
 
+#: Turns on the keyframe measurement pass (scripts/keyframe_probe.py) without a
+#: command-line change; AIDOT_-prefixed for the workflow's experiment_env.
+KEYFRAME_PROBE_ENV = "AIDOT_LIVE_VALIDATE_KEYFRAME_PROBE"
+
+
+def _keyframe_probe_on() -> bool:
+    return os.environ.get(KEYFRAME_PROBE_ENV, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+async def _keyframe_pass(
+    client, selected: list, report: dict, args, cooldown_until: dict
+) -> None:
+    """Advisory measurement pass: each camera through its live serve, with a
+    schedule of keyframe-request phases (scripts/keyframe_probe.py). The
+    result goes on the camera's report entry as ``keyframe_probe``."""
+    sink = RtspSink()
+    try:
+        print("\n==== KEYFRAME PROBE (measurement) ====")
+        for n, cam in enumerate(selected):
+            dc = client.get_device_client(cam)
+            entry = next(
+                (
+                    c
+                    for c in report["cameras"]
+                    if c.get("device_id") == cam.get(CONF_ID)
+                ),
+                None,
+            )
+            label = f"{_model_of(dc)} #{n + 1}"
+            await _wait_until(cooldown_until.get(dc.device_id, 0.0), label)
+            print(f"  {label}: opening the live serve...", flush=True)
+            res = await probe_keyframes(dc, sink, stream_name=f"kfp_{n}")
+            cooldown_until[dc.device_id] = time.monotonic() + args.cooldown
+            print(
+                f"    -> {res.get('verdict')} media={res.get('media_s')}s"
+                f" total={res.get('total_s')}s {res.get('error') or ''}"
+            )
+            for ln in res.get("answer_video") or []:
+                print(f"    answer: {ln}")
+            print(f"    codecs: {res.get('codecs')}  rtcp_in: {res.get('rtcp_in')}")
+            for ph in res.get("phases") or []:
+                print("    " + phase_line(ph), flush=True)
+            if entry is not None:
+                entry["keyframe_probe"] = res
+            report["partial"] = True
+            _write_report(report, args, quiet=True)
+    finally:
+        sink.close()
+
+
 async def _run(args) -> int:
     creds = load_credentials()
     report: dict = {
@@ -1872,6 +1927,9 @@ async def _run(args) -> int:
 
             if getattr(args, "live_still", False):
                 await _live_still_pass(client, selected, report, args, cooldown_until)
+
+            if _keyframe_probe_on():
+                await _keyframe_pass(client, selected, report, args, cooldown_until)
 
             # After every camera, so rotating the token cannot disturb a stream.
             report["token_refresh"] = await _check_token_refresh(client)
