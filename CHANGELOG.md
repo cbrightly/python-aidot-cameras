@@ -4,7 +4,16 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.5.7]
+
+A DTLS camera's session no longer asks for keyframes it cannot get. The
+start-of-session request ran its full 12 tries on every serve, because it
+waited for a decoded frame and a serve never decodes; it now stops at the
+first keyframe. aiortc's own request after packet loss is held
+(`AIDOT_DTLS_LOSS_PLI=1` restores it) and the stall request is off
+(`AIDOT_STALL_PLI_S=1.0` restores it). Measured on three A000088 cameras
+over 60 s each: re-sent frames went from 6.8-11.7% to 0, with no replays,
+keyframes still every 3.0 s, and NACK recovery unchanged.
 
 ### Fixed
 - **The start-of-session keyframe request stops at the first keyframe.** A
