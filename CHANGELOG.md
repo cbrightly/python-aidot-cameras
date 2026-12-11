@@ -23,6 +23,21 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   `SdesSession.media_stats()` carries the same counts. Through ffmpeg there
   is no such count and the line still says nothing rather than a misleading
   zero.
+- **What the SDES retransmission requests achieved.**
+  `SdesSession.nack_stats()` reports what became of every video loss the
+  bridge noticed: recovered after a request (bucketed by how long it took),
+  recovered before any request, abandoned, or fallen too far behind, with
+  the requests sent. The direct publisher's `publish_stats()` also carries
+  `reorder_by_kind`, its skipped / late / duplicate counts per track kind,
+  since audio is never re-requested and the totals mix the two. Diagnostics
+  only: nothing sent or forwarded changes.
+- **Measurement scripts.** `scripts/keyframe_probe.py`, run as a pass of the
+  live check (`AIDOT_LIVE_VALIDATE_KEYFRAME_PROBE=1`, schedule in
+  `AIDOT_KFP_PHASES`, cadence in `AIDOT_KFP_EVERY_S`, `AIDOT_KFP_LIBRARY=1`
+  to keep the library's own requests), records what a DTLS camera does with
+  each kind of keyframe request; it is what showed the periodic PLI below to
+  be useless. `scripts/live_publish_ab.py` records the publisher's loss, the
+  NACK outcomes and each view's media path beside its decode errors.
 
 ### Changed
 - **No periodic keyframe requests on a DTLS camera's serve
