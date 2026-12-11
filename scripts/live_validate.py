@@ -1796,7 +1796,9 @@ async def _keyframe_pass(
             cooldown_until[dc.device_id] = time.monotonic() + args.cooldown
             print(
                 f"    -> {res.get('verdict')} media={res.get('media_s')}s"
-                f" total={res.get('total_s')}s {res.get('error') or ''}"
+                f" total={res.get('total_s')}s"
+                f" library_requests={res.get('library_requests')}"
+                f" {res.get('error') or ''}"
             )
             for ln in res.get("answer_video") or []:
                 print(f"    answer: {ln}")

@@ -26,7 +26,14 @@ What is recorded, from the raw RTP router tap and the serve's frame tap:
 - every request sent, NACK sent and aiortc PLI suppressed.
 
 Per phase it reports the counts and, per request, how long until the next new
-keyframe and the next replay. Nothing here identifies a camera: the result
+keyframe and the next replay.
+
+With ``AIDOT_KFP_LIBRARY=1`` the library's own keyframe requests are left as
+configured (``AIDOT_GOP_PLI_S``, ``AIDOT_STALL_PLI_S``) and aiortc's
+jitter-buffer PLI goes out as usual; both are still counted (``lib_pli``,
+``auto_pli``). With ``AIDOT_KFP_PHASES=none:60`` that measures what the
+camera does under the library's defaults rather than under the probe's
+schedule. Nothing here identifies a camera: the result
 carries no id, name or address.
 """
 
@@ -41,6 +48,7 @@ from typing import Optional
 DEFAULT_PHASES = "none:30,pli:30,fir:30,fir192:30,none:30"
 PHASES_ENV = "AIDOT_KFP_PHASES"
 EVERY_ENV = "AIDOT_KFP_EVERY_S"
+LIBRARY_ENV = "AIDOT_KFP_LIBRARY"
 VIDEO_CLOCK = 90000
 
 
@@ -160,8 +168,16 @@ class Recorder:
         )
 
 
-def _install(rec: Recorder, dc, pc, client_mod):
-    """Hook the session. Returns (undo callables, video receiver)."""
+def library_requests_on() -> bool:
+    """AIDOT_KFP_LIBRARY: leave the library's and aiortc's keyframe requests
+    in place (counted, not suppressed)."""
+    return os.environ.get(LIBRARY_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
+def _install(rec: Recorder, dc, pc, client_mod, *, passthrough: bool = False):
+    """Hook the session. Returns (undo callables, video receiver). With
+    ``passthrough`` the library's and aiortc's PLIs are counted and still
+    sent; otherwise they are counted and suppressed."""
     undo = []
     vrecv = None
     for r in pc.getReceivers():
@@ -193,8 +209,10 @@ def _install(rec: Recorder, dc, pc, client_mod):
     router.raw_tap = _tap
     undo.append(lambda: setattr(router, "raw_tap", prev_tap))
 
-    async def _auto_pli(media_ssrc):
-        rec.auto_pli.append(rec.now())  # suppressed: counted only
+    async def _auto_pli(media_ssrc, _orig=vrecv._send_rtcp_pli):
+        rec.auto_pli.append(rec.now())  # suppressed unless passthrough
+        if passthrough:
+            await _orig(media_ssrc)
 
     async def _nack(media_ssrc, lost, _orig=vrecv._send_rtcp_nack):
         rec.nacks.append((rec.now(), len(lost)))
@@ -215,8 +233,10 @@ def _install(rec: Recorder, dc, pc, client_mod):
     vrecv._handle_rtcp_packet = _rtcp_in
     undo.append(lambda: vars(vrecv).pop("_handle_rtcp_packet", None))
 
-    async def _lib_pli(_pc):
-        rec.lib_pli.append(rec.now())  # the serve loop's own; suppressed
+    async def _lib_pli(_pc, _orig=type(dc)._send_video_pli):
+        rec.lib_pli.append(rec.now())  # the serve loop's own
+        if passthrough:
+            await _orig(_pc)
 
     dc._send_video_pli = _lib_pli
     undo.append(lambda: vars(dc).pop("_send_video_pli", None))
@@ -452,10 +472,16 @@ async def probe_keyframes(
         phases = parse_phases(os.environ.get(PHASES_ENV) or DEFAULT_PHASES)
     if every_s is None:
         every_s = float(os.environ.get(EVERY_ENV) or 2.0)
-    out: dict = {"phases_asked": [f"{k}:{s:g}" for k, s in phases], "every_s": every_s}
+    library = library_requests_on()
+    out: dict = {
+        "phases_asked": [f"{k}:{s:g}" for k, s in phases],
+        "every_s": every_s,
+        "library_requests": library,
+    }
     saved_env = {k: os.environ.get(k) for k in ("AIDOT_GOP_PLI_S", "AIDOT_STALL_PLI_S")}
-    os.environ["AIDOT_GOP_PLI_S"] = "0"
-    os.environ["AIDOT_STALL_PLI_S"] = "0"
+    if not library:
+        os.environ["AIDOT_GOP_PLI_S"] = "0"
+        os.environ["AIDOT_STALL_PLI_S"] = "0"
     undo: list = []
     t0 = time.monotonic()
     try:
@@ -480,7 +506,7 @@ async def probe_keyframes(
         pc = getattr(session, "_pc", None)
         out["answer_video"] = _answer_feedback(pc)
         rec = Recorder()
-        undo, vrecv = _install(rec, dc, pc, client_mod)
+        undo, vrecv = _install(rec, dc, pc, client_mod, passthrough=library)
         out["codecs"] = rec.codecs
         sender_ssrc = getattr(vrecv, "_RTCRtpReceiver__rtcp_ssrc", None) or 0
         fir_seq = 0
