@@ -302,11 +302,16 @@ def analyse(rec: Recorder, phases: list) -> dict:
         if old_ts:
             events.append((t, "old_ts"))
             if in_run is None or t - in_run[1] > 0.5:
-                in_run = [t, t, set(), (max_ts - ts) / VIDEO_CLOCK, idr]
+                # A replay re-sends frames under their ORIGINAL timestamps, so
+                # a replayed keyframe is recognised per run, not by a
+                # timestamp never seen before. [start, end, frames, back_s,
+                # first replayed ts, replayed keyframe ts]
+                in_run = [t, t, set(), (max_ts - ts) / VIDEO_CLOCK, ts, set()]
                 replay_runs.append(in_run)
             in_run[1] = t
             in_run[2].add(ts)
-            if idr and ts not in ts_idr:
+            if idr and ts not in in_run[5]:
+                in_run[5].add(ts)
                 replay_idr.append((t, ts))
         else:
             events.append((t, "new"))
@@ -371,7 +376,7 @@ def analyse(rec: Recorder, phases: list) -> dict:
         ph["replay_back_s_median"] = (
             round(_median([r[3] for r in runs]), 2) if runs else None
         )
-        ph["replays_starting_on_idr"] = sum(1 for r in runs if r[4])
+        ph["replays_starting_on_idr"] = sum(1 for r in runs if r[4] in ts_idr)
         fr = [f for f in rec.frames if _in(f[0], a, b)]
         ph["tap_frames"] = len(fr)
         ph["tap_resent"] = sum(1 for f in fr if f[3])
