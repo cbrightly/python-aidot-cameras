@@ -239,15 +239,19 @@ def _interface_ipv4_networks():
     Loopback is skipped. One address per interface (the primary), which is
     what decides the on-link subnet.
     """
-    import fcntl as _fcntl
     import ipaddress as _ipa
     import socket as _sk
     import struct as _st
+    import sys as _sys
 
     nets = []
+    if not _sys.platform.startswith("linux"):
+        return nets  # the ioctl numbers below are Linux's
     try:
+        import fcntl as _fcntl
+
         names = [name for _i, name in _sk.if_nameindex()]
-    except (AttributeError, OSError):
+    except (ImportError, AttributeError, OSError):
         return nets
     with _sk.socket(_sk.AF_INET, _sk.SOCK_DGRAM) as _s:
         for name in names:

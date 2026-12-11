@@ -24,7 +24,7 @@ class TestItSpotsTheUnreachableCase:
     def test_the_measured_case(self):
         """10.0.100.4 offered to a host on 10.0.0.0/24."""
         with _on("10.0.0.0/24"):
-            assert sdes_open._candidate_is_off_subnet("10.0.100.4") is True
+            assert sdes_open._candidate_is_off_subnet("203.0.113.4") is True
 
     def test_a_camera_on_our_own_subnet_is_fine(self):
         with _on("10.0.0.0/24"):
@@ -43,7 +43,7 @@ class TestItNeverCondemnsWhatItCannotJudge:
         """If we cannot tell what we are on, we must not call anything
         unreachable - a wrong guess would blame a working camera."""
         with mock.patch.object(sdes_open, "_local_ipv4_networks", lambda: []):
-            assert sdes_open._candidate_is_off_subnet("10.0.100.4") is False
+            assert sdes_open._candidate_is_off_subnet("203.0.113.4") is False
 
     def test_garbage_is_not_a_verdict(self):
         with _on("10.0.0.0/24"):
@@ -134,24 +134,32 @@ class TestItKnowsEveryInterface:
         a, b = self._host(["192.0.2.0/24", "198.51.100.0/24"], "192.0.2.111")
         with a, b:
             assert sdes_open._candidate_is_off_subnet("198.51.100.37") is False
-            assert sdes_open._candidate_is_off_subnet("10.0.100.4") is True
+            assert sdes_open._candidate_is_off_subnet("203.0.113.4") is True
 
     def test_a_real_prefix_narrower_than_24_is_honoured(self):
-        a, b = self._host(["10.0.0.0/25"], "10.0.0.20")
+        a, b = self._host(["203.0.113.0/25"], "203.0.113.20")
         with a, b:
-            assert sdes_open._candidate_is_off_subnet("10.0.0.200") is True
+            assert sdes_open._candidate_is_off_subnet("203.0.113.200") is True
 
     def test_the_default_route_guess_stays_when_no_interface_covers_it(self):
-        a, b = self._host(["192.0.2.0/24"], "10.0.0.20")
+        a, b = self._host(["192.0.2.0/24"], "203.0.113.20")
         with a, b:
             nets = [str(n) for n in sdes_open._local_ipv4_networks()]
-        assert nets == ["192.0.2.0/24", "10.0.0.0/24"]
+        assert nets == ["192.0.2.0/24", "203.0.113.0/24"]
 
     def test_with_no_interface_listing_it_falls_back_to_the_guess(self):
-        a, b = self._host([], "10.0.0.20")
+        a, b = self._host([], "203.0.113.20")
         with a, b:
-            assert [str(n) for n in sdes_open._local_ipv4_networks()] == ["10.0.0.0/24"]
+            assert [str(n) for n in sdes_open._local_ipv4_networks()] == [
+                "203.0.113.0/24"
+            ]
 
     def test_the_kernel_listing_runs_and_skips_loopback(self):
         nets = sdes_open._interface_ipv4_networks()
         assert all(not n.network_address.is_loopback for n in nets)
+
+    def test_off_linux_the_listing_is_empty_rather_than_an_error(self):
+        # fcntl does not exist on Windows and the ioctl numbers are Linux's;
+        # either way the off-subnet check falls back to the guess.
+        with mock.patch("sys.platform", "win32"):
+            assert sdes_open._interface_ipv4_networks() == []
