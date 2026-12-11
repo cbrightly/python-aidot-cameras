@@ -54,6 +54,7 @@ from .protocol import (
     _compress_sdp_for_camera,
     _dedup_bundle_candidates,
     _filter_sdp_candidates,
+    _h264_has_keyframe,
     _install_highport_nomination_patch,
     _ip_looks_ascii_garbled,
     _make_status_pair,
@@ -770,10 +771,11 @@ def hold_loss_pli(receiver) -> bool:
     receiver sends it at once. The A000088 never makes a keyframe on request:
     it keeps a fixed 3.0 s keyframe interval and answers each PLI by
     replaying everything since its last keyframe within 10-40 ms (15-140 KB),
-    which is_resent_video_frame then drops. Measured 2026-12-11 on three
-    cameras under the 1.5.6 defaults, these requests came 9-22 times a minute
-    and left 6.8-11.7% of frames re-sent; with none, 0%, and keyframes still
-    every 3.0 s.
+    which is_resent_video_frame then drops; with no requests at all,
+    nothing is re-sent and keyframes still come every 3.0 s (measured
+    2026-12-11 on three cameras). On a clean LAN the buffer rarely needs to
+    drop packets (none in a 60 s measurement per camera), so this mostly
+    guards a lossy link, where a burst of requests would add to the load.
 
     Only the flag is cleared: the frame the buffer assembled is returned as
     before, NACK (sent ahead of the buffer) is untouched, and the library's
@@ -798,6 +800,35 @@ def hold_loss_pli(receiver) -> bool:
                 receiver, LOSS_PLI_HELD_ATTR, getattr(receiver, LOSS_PLI_HELD_ATTR) + 1
             )
         return False, frame
+
+    jb.add = _add
+    return True
+
+
+#: Attribute on a video receiver counting the start-of-session keyframe
+#: requests (_keyframe_prompter tries that found an SSRC to ask).
+START_PLI_SENT_ATTR = "_aidot_start_pli_sent"
+
+
+def watch_first_keyframe(receiver, event: asyncio.Event) -> bool:
+    """Set ``event`` when this video receiver assembles its first H.264
+    keyframe (an IDR or SPS), whether or not anything decodes it. Returns
+    True when the watch is in. Reads aiortc's private jitter buffer, as
+    hold_loss_pli does: if that is ever renamed the watch is skipped and the
+    caller's decoded-frame signal is all that is left."""
+    jb = getattr(receiver, "_RTCRtpReceiver__jitter_buffer", None)
+    add = getattr(jb, "add", None)
+    if add is None:
+        return False
+
+    def _add(packet, _orig=add):
+        out = _orig(packet)
+        if not event.is_set():
+            frame = out[1]
+            data = getattr(frame, "data", None)
+            if data and _h264_has_keyframe(bytes(data)):
+                event.set()
+        return out
 
     jb.add = _add
     return True
@@ -858,13 +889,17 @@ def dtls_on_track(
         t = asyncio.ensure_future(_drain_audio())
         track_tasks.append(t)
     elif track.kind == "video":
+        # Every DTLS session (serve, recording, snapshot, SD playback) gets
+        # its tracks here, before RTP flows.
+        _vrecv = next((r for r in pc.getReceivers() if r.track is track), None)
         # No keyframe request from aiortc after packet loss (hold_loss_pli),
-        # unless AIDOT_DTLS_LOSS_PLI=1. Every DTLS session (serve, recording,
-        # snapshot, SD playback) gets its tracks here, before RTP flows.
-        if not settings.read("AIDOT_DTLS_LOSS_PLI"):
-            _vrecv = next((r for r in pc.getReceivers() if r.track is track), None)
-            if _vrecv is not None and hold_loss_pli(_vrecv):
-                trace("video track: aiortc's loss-triggered PLI held")
+        # unless AIDOT_DTLS_LOSS_PLI=1.
+        if (
+            _vrecv is not None
+            and not settings.read("AIDOT_DTLS_LOSS_PLI")
+            and hold_loss_pli(_vrecv)
+        ):
+            trace("video track: aiortc's loss-triggered PLI held")
         # Request an IDR keyframe via RTCP PLI so we start decoding from
         # a complete frame.  Without this, if the camera's first IDR
         # arrived before our SRTP path was ready (seq gap at the start),
@@ -874,8 +909,19 @@ def dtls_on_track(
         # that PLI was lost, decoding stalled until the next natural IDR
         # (seconds of black on cold start).  Drive it with
         # _keyframe_prompter instead: fire immediately and repeat every
-        # 0.5s until the first frame is decoded, so a lost PLI is retried.
+        # 0.5s until the first keyframe arrives, so a lost PLI is retried.
         _first_video_frame = asyncio.Event()
+        if _vrecv is not None:
+            # The first keyframe the receiver assembles stops the prompter
+            # (watch_first_keyframe). It used to stop only on the first
+            # DECODED frame, and a serve or a copy recording never decodes
+            # (_install_encoded_tap skips the decoder), so on those paths
+            # all 12 tries went out, two PLIs each (video and RTX SSRC),
+            # every session. The A000088 answers each with a replay of its
+            # current GOP that is dropped as re-sent video: measured
+            # 2026-12-11, 7-22 such requests and 2-3 replays in the first
+            # seconds of every serve.
+            watch_first_keyframe(_vrecv, _first_video_frame)
 
         async def _send_pli_once() -> None:
             # aiortc 1.14 requires the remote SSRC for _send_rtcp_pli;
@@ -894,6 +940,11 @@ def dtls_on_track(
                     return
                 for _ssrc in _ssrcs:
                     await _recv._send_rtcp_pli(_ssrc)
+                setattr(
+                    _recv,
+                    START_PLI_SENT_ATTR,
+                    getattr(_recv, START_PLI_SENT_ATTR, 0) + 1,
+                )
                 trace(f"video track: sent RTCP PLI (keyframe request) ssrc={_ssrcs}")
             except Exception as _pli_exc:
                 _LOGGER.debug("RTCP PLI attempt failed: %s", _pli_exc)
@@ -909,7 +960,8 @@ def dtls_on_track(
         if on_frame is not None:
 
             def _on_frame_signal(_f, _on_frame=on_frame):
-                # First decoded frame stops the PLI prompter.
+                # The first decoded frame stops the PLI prompter too (when
+                # the keyframe watch could not be installed).
                 _first_video_frame.set()
                 return _on_frame(_f)
 

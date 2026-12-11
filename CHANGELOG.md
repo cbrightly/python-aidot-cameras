@@ -6,32 +6,46 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **The start-of-session keyframe request stops at the first keyframe.** A
+  DTLS session asks the camera for a keyframe (RTCP PLI) as video starts,
+  every 0.5 s until the first frame - but "first frame" meant the first
+  DECODED frame, and a serve or a copy recording never decodes, so all 12
+  tries went out every session, about 6 s of them, two PLIs each (one per
+  video and RTX SSRC). The A000088 answers each with a replay of everything
+  since its last keyframe, which the library drops as re-sent video.
+  Measured on three A000088 cameras under the 1.5.6 defaults (2026-12-11,
+  60 s each from the first media): 9-22 of these requests after media was
+  already flowing, 3 replays in the first 3.5 s on each camera, and
+  6.8-11.7% of the frames received re-sent and dropped (with the stall
+  requests below). The prompter now stops on the first keyframe the
+  receiver assembles, decoded or not, so a session whose first keyframe
+  arrives intact sends none, and one that missed it sends one or two.
+
 ### Changed
 - **No keyframe request from aiortc after packet loss on a DTLS camera
-  (`AIDOT_DTLS_LOSS_PLI`, new, off).** 1.5.6 stopped the serve's periodic
-  keyframe request, but aiortc still sent its own RTCP PLI whenever its
-  jitter buffer had to drop packets. Measured on three A000088 cameras under
-  the 1.5.6 defaults (2026-12-11, 60 s each): 9-22 of those a minute per
-  camera, plus 0-2 after a stall, made the camera replay everything since its
-  last keyframe 3-8 times, and 6.8-11.7% of the frames received were re-sent
-  and dropped. The camera never sends a keyframe sooner for a request (its
-  interval stays a fixed 3.0 s), and the replayed keyframe is dropped with
-  the rest, so each one cost only bandwidth and CPU. The library now holds
-  that request on every DTLS session's video receiver - serve, recording and
-  snapshot alike - and keeps sending retransmission requests (NACK), which the
-  camera does answer. The vendored aiortc is not changed: the hook wraps the
-  receiver's jitter buffer on the library's own sessions.
-  `AIDOT_DTLS_LOSS_PLI=1` restores aiortc's request.
+  (`AIDOT_DTLS_LOSS_PLI`, new, off).** aiortc sends its own PLI whenever its
+  jitter buffer has to drop packets (a gap wider than its 128-packet window).
+  The A000088 never sends a keyframe sooner for one - its interval stays a
+  fixed 3.0 s - and the replay it sends instead is dropped, so the library
+  now holds that request on every DTLS session's video receiver (serve,
+  recording and snapshot) and keeps sending retransmission requests (NACK),
+  which the camera does answer. Rare on a clean LAN (none fired in the
+  measurement above); it matters on a lossy link. The vendored aiortc is not
+  changed: the hook wraps the receiver's jitter buffer on the library's own
+  sessions. `AIDOT_DTLS_LOSS_PLI=1` restores aiortc's request.
 - **No keyframe request after a stall on a DTLS camera's serve
-  (`AIDOT_STALL_PLI_S` now defaults to 0, was 1.0).** For the same reason: the
-  A000088 answers it with a replay that is dropped, and its next keyframe
-  comes on its own schedule either way. `AIDOT_STALL_PLI_S=1.0` restores it.
-  The request as each session and serve cycle starts is unchanged, and the
-  SDES path is not affected (its `AIDOT_SDES_LOSS_PLI` stays experimental and
-  off).
-- `scripts/keyframe_probe.py` counts the requests the library held
-  (`held_pli`) and no longer counts the library's own requests as aiortc's
-  (`auto_pli`).
+  (`AIDOT_STALL_PLI_S` now defaults to 0, was 1.0).** For the same reason: in
+  the measurement above the one camera that stalled sent two, and five
+  replays followed within 5 s while its keyframes kept their 3.0 s schedule.
+  `AIDOT_STALL_PLI_S=1.0` restores it. The request at the start of each serve
+  cycle is unchanged, and the SDES path is not affected (its
+  `AIDOT_SDES_LOSS_PLI` stays experimental and off).
+- `scripts/keyframe_probe.py` reports whether aiortc's loss PLI is held on
+  the session (`loss_pli_hook`, and `held_pli` per phase), how many
+  start-of-session requests went out (`start_pli_before`,
+  `start_pli_total`), and no longer counts the library's own requests as
+  aiortc's (`auto_pli`).
 
 ## [1.5.6]
 

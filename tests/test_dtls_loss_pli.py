@@ -1,4 +1,6 @@
-"""aiortc's own loss-triggered keyframe request (RTCP PLI) on DTLS sessions.
+"""Keyframe requests (RTCP PLI) on DTLS sessions that the A000088 only
+answers with a replay: aiortc's own after packet loss, and the start-of-
+session prompter that never stopped on a serve.
 
 aiortc's jitter buffer asks for a keyframe whenever it has to throw packets
 away. The A000088 never makes a keyframe on request: it answers each PLI by
@@ -8,6 +10,11 @@ session's video receiver (webrtc_open.hold_loss_pli, installed by
 dtls_on_track); NACK still goes out. AIDOT_DTLS_LOSS_PLI=1 lets it through.
 The SDES path has nothing to do with it: it has no aiortc receiver and its
 own AIDOT_SDES_LOSS_PLI.
+
+The start-of-session prompter (_keyframe_prompter) stopped only on the first
+decoded frame, and a serve never decodes, so it sent all its tries every
+session. It now stops on the first keyframe the receiver assembles
+(watch_first_keyframe).
 """
 
 from __future__ import annotations
@@ -24,8 +31,10 @@ from aidot_cameras._vendor.aiortc.rtp import RtpPacket
 from aidot_cameras.camera import webrtc_open
 from aidot_cameras.camera.webrtc_open import (
     LOSS_PLI_HELD_ATTR,
+    START_PLI_SENT_ATTR,
     dtls_on_track,
     hold_loss_pli,
+    watch_first_keyframe,
 )
 
 _PT_RTPFB = 205  # NACK
@@ -59,13 +68,17 @@ def _receiver():
     return r, tr
 
 
-def _packet(seq: int) -> RtpPacket:
+_P_NAL = 0x41  # non-IDR slice
+_IDR_NAL = 0x65  # IDR slice
+
+
+def _packet(seq: int, nal: int = _P_NAL) -> RtpPacket:
     return RtpPacket(
         payload_type=96,
         sequence_number=seq & 0xFFFF,
         timestamp=seq * 3000,
         ssrc=_MEDIA_SSRC,
-        payload=bytes([0x41, 0x9A, 0x00, 0x01]),  # one non-IDR NAL
+        payload=bytes([nal, 0x9A, 0x00, 0x01]),  # one NAL, one frame
         marker=1,
     )
 
@@ -170,11 +183,14 @@ class _Pc:
         return [self._r]
 
 
-def _on_track(r, track):
+def _on_track(r, track, spawned=None):
     traces: list = []
 
     def _spawn(coro):
-        coro.close()
+        if spawned is None:
+            coro.close()
+        else:
+            spawned.append(coro)
 
     dtls_on_track(
         None,
@@ -227,3 +243,54 @@ def test_the_two_loss_settings_are_independent(monkeypatch):
     monkeypatch.delenv("AIDOT_DTLS_LOSS_PLI", raising=False)
     monkeypatch.setenv("AIDOT_SDES_LOSS_PLI", "1")
     assert settings.read("AIDOT_DTLS_LOSS_PLI") is False
+
+
+def test_the_first_keyframe_is_watched_without_a_decoder():
+    r, _tr = _receiver()
+    ev = asyncio.Event()
+    assert watch_first_keyframe(r, ev) is True
+
+    async def _run():
+        # A frame leaves the buffer when the next one starts.
+        for seq in range(1, 4):
+            await r._handle_rtp_packet(_packet(seq), arrival_time_ms=seq)
+        assert not ev.is_set()
+        await r._handle_rtp_packet(_packet(4, _IDR_NAL), arrival_time_ms=4)
+        await r._handle_rtp_packet(_packet(5), arrival_time_ms=5)
+        assert ev.is_set()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("env", [None, "1"], ids=["default", "AIDOT_DTLS_LOSS_PLI=1"])
+def test_the_start_prompter_stops_on_the_first_keyframe_with_no_decode(
+    monkeypatch, env
+):
+    """A serve has no decoded frames (on_frame is not wired to the track
+    here, as when _install_encoded_tap skips the decoder): the prompter must
+    stop once a keyframe is in, not run all 12 tries."""
+    if env is None:
+        monkeypatch.delenv("AIDOT_DTLS_LOSS_PLI", raising=False)
+    else:
+        monkeypatch.setenv("AIDOT_DTLS_LOSS_PLI", env)
+
+    async def _run():
+        r, tr = _receiver()
+        track = _Track()
+        r._track = track
+        spawned: list = []
+        _on_track(r, track, spawned)
+        assert len(spawned) == 1  # the prompter
+        prompter = asyncio.ensure_future(spawned[0])
+        await asyncio.sleep(0)  # first try: no SSRC yet, nothing sent
+        await r._handle_rtp_packet(_packet(1), arrival_time_ms=1)
+        await asyncio.sleep(0.6)  # one retry, now with an SSRC
+        assert tr.count(_PT_PSFB) >= 1, tr.sent
+        await r._handle_rtp_packet(_packet(2, _IDR_NAL), arrival_time_ms=2)
+        await r._handle_rtp_packet(_packet(3), arrival_time_ms=3)
+        sent = await asyncio.wait_for(prompter, 2.0)
+        assert sent <= 3, sent
+        assert tr.count(_PT_PSFB) <= 2, tr.sent
+        assert getattr(r, START_PLI_SENT_ATTR) == tr.count(_PT_PSFB)
+
+    asyncio.run(_run())

@@ -537,6 +537,16 @@ async def probe_keyframes(
         out["answer_video"] = _answer_feedback(pc)
         rec = Recorder()
         undo, vrecv = _install(rec, dc, pc, client_mod, passthrough=library)
+        from aidot_cameras.camera.webrtc_open import (
+            LOSS_PLI_HELD_ATTR,
+            START_PLI_SENT_ATTR,
+        )
+
+        # Whether the library holds aiortc's loss PLI on this session, and
+        # how many start-of-session keyframe requests went out before the
+        # phases began (and, at the end, in total).
+        out["loss_pli_hook"] = hasattr(vrecv, LOSS_PLI_HELD_ATTR)
+        out["start_pli_before"] = getattr(vrecv, START_PLI_SENT_ATTR, 0)
         out["codecs"] = rec.codecs
         sender_ssrc = getattr(vrecv, "_RTCRtpReceiver__rtcp_ssrc", None) or 0
         fir_seq = 0
@@ -564,6 +574,7 @@ async def probe_keyframes(
             if "ended_early_s" in out:
                 break
         out.update(analyse(rec, phases))
+        out["start_pli_total"] = getattr(vrecv, START_PLI_SENT_ATTR, 0)
         out["rtcp_in"] = rec.rtcp_in
         out["verdict"] = "OK"
         return out
