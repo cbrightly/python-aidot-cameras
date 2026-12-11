@@ -16,6 +16,14 @@ over 60 s each: re-sent frames went from 6.8-11.7% to 0, with no replays,
 keyframes still every 3.0 s, and NACK recovery unchanged.
 
 ### Fixed
+- **Re-exported names are public to type checkers.** `aidot_cameras.const`,
+  `aidot_cameras.exceptions`, `aidot_cameras.device_client` and
+  `aidot_cameras.camera.lan_control` re-export names from python-aidot and from
+  each other with a plain import. Because the package ships `py.typed`, pyright
+  in strict mode treated those as private, so a consumer importing, say,
+  `CONF_ID` from `aidot_cameras.const` got `reportPrivateImportUsage` (16 errors
+  in the Home Assistant integration). They now use the explicit `X as X` form.
+  Nothing changes at runtime.
 - **The start-of-session keyframe request stops at the first keyframe.** A
   DTLS session asks the camera for a keyframe (RTCP PLI) as video starts,
   every 0.5 s until the first frame - but "first frame" meant the first

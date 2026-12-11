@@ -33,7 +33,8 @@ from datetime import datetime
 from typing import Any, Optional
 
 from ..crypto import aes_encrypt, aes_decrypt
-from ..exceptions import CameraLanError, CameraLanLoginRejected
+from ..exceptions import CameraLanError as CameraLanError
+from ..exceptions import CameraLanLoginRejected as CameraLanLoginRejected
 
 _LOGGER = logging.getLogger(__name__)
 

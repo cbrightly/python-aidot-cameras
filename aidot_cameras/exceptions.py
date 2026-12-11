@@ -4,16 +4,16 @@ Upstream's exception hierarchy is re-exported so callers have one import site;
 only the camera-specific errors are defined here.
 """
 
-from aidot.exceptions import (  # noqa: F401 - deliberate re-export surface
-    AidotAuthFailed,
-    AidotAuthTokenExpired,
-    AidotError,
-    AidotNotLogin,
-    AidotOSError,
-    AidotUserOrPassIncorrect,
-    HTTPError,
-    InvalidHost,
-    InvalidURL,
+from aidot.exceptions import (  # re-exported: "X as X" marks each one public for type checkers
+    AidotAuthFailed as AidotAuthFailed,
+    AidotAuthTokenExpired as AidotAuthTokenExpired,
+    AidotError as AidotError,
+    AidotNotLogin as AidotNotLogin,
+    AidotOSError as AidotOSError,
+    AidotUserOrPassIncorrect as AidotUserOrPassIncorrect,
+    HTTPError as HTTPError,
+    InvalidHost as InvalidHost,
+    InvalidURL as InvalidURL,
 )
 
 

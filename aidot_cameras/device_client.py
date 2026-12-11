@@ -33,9 +33,9 @@ from aidot.device_client import DeviceStatusData as _UpstreamDeviceStatusData
 # Names upstream has moved, renamed or dropped between releases.  _upstream is
 # the ONLY module allowed to know which release is installed.
 from ._upstream import (
-    DeviceModel,
-    device_client_args,
-    device_session_authenticated,
+    DeviceModel as DeviceModel,
+    device_client_args as device_client_args,
+    device_session_authenticated as device_session_authenticated,
 )
 from ._upstream import DeviceState as _UpstreamDeviceState
 
