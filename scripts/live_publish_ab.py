@@ -244,7 +244,14 @@ def _publish_counters(session) -> dict:
         s = stats()
     except Exception as exc:  # a diagnostic must never fail the open
         return {"error": repr(exc)}
-    keys = ("packets", "reorder_skipped", "reorder_late", "dropped_resent")
+    keys = (
+        "packets",
+        "reorder_skipped",
+        "reorder_late",
+        "reorder_duplicate",
+        "reorder_by_kind",
+        "dropped_resent",
+    )
     return {k: s.get(k) for k in keys if k in s}
 
 
@@ -365,6 +372,8 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                     + (
                         f" lost={res['publish'].get('reorder_skipped')}"
                         f" late={res['publish'].get('reorder_late')}"
+                        f" duplicate={res['publish'].get('reorder_duplicate')}"
+                        f" by kind {res['publish'].get('reorder_by_kind')}"
                         if res.get("publish")
                         else ""
                     )

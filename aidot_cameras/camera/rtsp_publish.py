@@ -1514,6 +1514,18 @@ class LoopbackRtpPublisher:
 
     # -- diagnostics --------------------------------------------------------- #
 
+    def _reorder_by_kind(self) -> dict:
+        out: dict = {}
+        for track, buf in zip(self._tracks, self._reorder, strict=True):
+            k = out.setdefault(
+                getattr(track, "kind", "?"),
+                {"skipped": 0, "late": 0, "duplicate": 0},
+            )
+            k["skipped"] += buf.skipped
+            k["late"] += buf.late
+            k["duplicate"] += buf.duplicate
+        return out
+
     def publish_stats(self) -> dict:
         pub = self._publisher
         return {
@@ -1530,6 +1542,10 @@ class LoopbackRtpPublisher:
             "reorder_duplicate": sum(b.duplicate for b in self._reorder),
             "reorder_late": sum(b.late for b in self._reorder),
             "reorder_skipped": sum(b.skipped for b in self._reorder),
+            # The same, per input track kind: audio is not NACKed, so a loss
+            # total that mixes the two cannot be compared with the bridge's
+            # video retransmission counts.
+            "reorder_by_kind": self._reorder_by_kind(),
             "tracks": [f"{t.kind}:{t.codec}/{t.pt}" for t in self._publish_tracks],
             **self._sink.aac_stats(),
         }

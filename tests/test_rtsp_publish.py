@@ -3053,3 +3053,38 @@ def test_publish_sink_tee_never_costs_the_publish():
 
     s = rp.PublishSink("cam", ts_session=type("S", (), {"video": _boom})())
     s.tee_video(b"au", 0, True)  # swallowed
+
+
+def test_publish_stats_split_reorder_loss_by_track_kind(go2rtc):
+    """Audio is not NACKed, so its loss is reported apart from video's."""
+    a_port, v_port = _free_udp_ports(2)
+    proc = rp.LoopbackRtpPublisher(
+        _serve_sdp(a_port, v_port), go2rtc.url(), device_id="cam"
+    )
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        assert _wait(lambda: "RECORD" in go2rtc.requests)
+        for seq in (1, 2, 5, 6):  # audio: 3 and 4 never come
+            tx.sendto(
+                rp.build_rtp(8, False, seq, 160 * seq, 0xA0A0, b"\xd5" * 160),
+                ("127.0.0.1", a_port),
+            )
+            time.sleep(0.02)
+        idr = b"\x65" + b"\x00" * 50
+        for seq in (10, 11, 12):  # video: complete
+            tx.sendto(
+                rp.build_rtp(96, True, seq, 3000 * seq, 0xB0B0, idr),
+                ("127.0.0.1", v_port),
+            )
+            time.sleep(0.02)
+        assert _wait(
+            lambda: proc.publish_stats()["reorder_by_kind"]["audio"]["skipped"] == 2,
+            timeout=5.0,
+        )
+        by_kind = proc.publish_stats()["reorder_by_kind"]
+        assert by_kind["video"]["skipped"] == 0
+        assert proc.publish_stats()["reorder_skipped"] == 2
+    finally:
+        tx.close()
+        proc.terminate()
+        proc.wait(3)
