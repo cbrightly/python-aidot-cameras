@@ -2275,7 +2275,12 @@ async def _dtls_serve_loop_serve_cycle(
             # for the camera's next one, so playback recovers sooner.  Fires
             # at most ONCE per stall episode (re-armed only when frames
             # resume) so a no-consumer stall - which also freezes progress
-            # - can't spam the camera with PLIs.  0 disables.
+            # - can't spam the camera with PLIs.  0 disables, the default
+            # since 1.5.7: the A000088 answers it, like any PLI, with a
+            # replay of its current GOP and its next keyframe still comes on
+            # its own 3.0 s schedule, so recovery is no sooner (measured
+            # 2026-12-11: 0-2 a minute per camera, each one a replay).
+            # A value above 0 (it was 1.0) restores it.
             _stall_pli_s = settings.read("AIDOT_STALL_PLI_S")
             _last_gop_pli = ps.loop.time()
             _stall_pli_armed = True

@@ -4,6 +4,35 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Changed
+- **No keyframe request from aiortc after packet loss on a DTLS camera
+  (`AIDOT_DTLS_LOSS_PLI`, new, off).** 1.5.6 stopped the serve's periodic
+  keyframe request, but aiortc still sent its own RTCP PLI whenever its
+  jitter buffer had to drop packets. Measured on three A000088 cameras under
+  the 1.5.6 defaults (2026-12-11, 60 s each): 9-22 of those a minute per
+  camera, plus 0-2 after a stall, made the camera replay everything since its
+  last keyframe 3-8 times, and 6.8-11.7% of the frames received were re-sent
+  and dropped. The camera never sends a keyframe sooner for a request (its
+  interval stays a fixed 3.0 s), and the replayed keyframe is dropped with
+  the rest, so each one cost only bandwidth and CPU. The library now holds
+  that request on every DTLS session's video receiver - serve, recording and
+  snapshot alike - and keeps sending retransmission requests (NACK), which the
+  camera does answer. The vendored aiortc is not changed: the hook wraps the
+  receiver's jitter buffer on the library's own sessions.
+  `AIDOT_DTLS_LOSS_PLI=1` restores aiortc's request.
+- **No keyframe request after a stall on a DTLS camera's serve
+  (`AIDOT_STALL_PLI_S` now defaults to 0, was 1.0).** For the same reason: the
+  A000088 answers it with a replay that is dropped, and its next keyframe
+  comes on its own schedule either way. `AIDOT_STALL_PLI_S=1.0` restores it.
+  The request as each session and serve cycle starts is unchanged, and the
+  SDES path is not affected (its `AIDOT_SDES_LOSS_PLI` stays experimental and
+  off).
+- `scripts/keyframe_probe.py` counts the requests the library held
+  (`held_pli`) and no longer counts the library's own requests as aiortc's
+  (`auto_pli`).
+
 ## [1.5.6]
 
 A DTLS camera's serve no longer asks for a keyframe every 2 s: the A000088

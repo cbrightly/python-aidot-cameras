@@ -756,6 +756,53 @@ def build_aiortc_answer(
     return sdp2
 
 
+#: Attribute on a hooked video receiver counting the loss-triggered keyframe
+#: requests aiortc wanted to send and did not (see hold_loss_pli).
+LOSS_PLI_HELD_ATTR = "_aidot_loss_pli_held"
+
+
+def hold_loss_pli(receiver) -> bool:
+    """Stop aiortc sending a keyframe request (RTCP PLI) on its own after
+    packet loss on this video receiver. Returns True when the hook is in.
+
+    aiortc's jitter buffer flags a PLI whenever it has to throw packets away
+    (a gap wider than its 128-packet window, or a big misorder), and the
+    receiver sends it at once. The A000088 never makes a keyframe on request:
+    it keeps a fixed 3.0 s keyframe interval and answers each PLI by
+    replaying everything since its last keyframe within 10-40 ms (15-140 KB),
+    which is_resent_video_frame then drops. Measured 2026-12-11 on three
+    cameras under the 1.5.6 defaults, these requests came 9-22 times a minute
+    and left 6.8-11.7% of frames re-sent; with none, 0%, and keyframes still
+    every 3.0 s.
+
+    Only the flag is cleared: the frame the buffer assembled is returned as
+    before, NACK (sent ahead of the buffer) is untouched, and the library's
+    own requests (cold start, serve cycle, AIDOT_GOP_PLI_S, AIDOT_STALL_PLI_S)
+    call the receiver's _send_rtcp_pli directly and still go out. The count
+    of held requests is kept on the receiver (LOSS_PLI_HELD_ATTR).
+    AIDOT_DTLS_LOSS_PLI=1 leaves aiortc as it is (dtls_on_track decides).
+    Reads aiortc's private jitter buffer: if that is ever renamed the hook is
+    skipped (False) and aiortc behaves as upstream."""
+    if hasattr(receiver, LOSS_PLI_HELD_ATTR):
+        return True  # already hooked
+    jb = getattr(receiver, "_RTCRtpReceiver__jitter_buffer", None)
+    add = getattr(jb, "add", None)
+    if add is None:
+        return False
+    setattr(receiver, LOSS_PLI_HELD_ATTR, 0)
+
+    def _add(packet, _orig=add):
+        pli_flag, frame = _orig(packet)
+        if pli_flag:
+            setattr(
+                receiver, LOSS_PLI_HELD_ATTR, getattr(receiver, LOSS_PLI_HELD_ATTR) + 1
+            )
+        return False, frame
+
+    jb.add = _add
+    return True
+
+
 def dtls_on_track(
     self, pc, on_frame, talk_pcm_provider, track_tasks, spawn_bg, status, trace, track
 ) -> None:
@@ -811,6 +858,13 @@ def dtls_on_track(
         t = asyncio.ensure_future(_drain_audio())
         track_tasks.append(t)
     elif track.kind == "video":
+        # No keyframe request from aiortc after packet loss (hold_loss_pli),
+        # unless AIDOT_DTLS_LOSS_PLI=1. Every DTLS session (serve, recording,
+        # snapshot, SD playback) gets its tracks here, before RTP flows.
+        if not settings.read("AIDOT_DTLS_LOSS_PLI"):
+            _vrecv = next((r for r in pc.getReceivers() if r.track is track), None)
+            if _vrecv is not None and hold_loss_pli(_vrecv):
+                trace("video track: aiortc's loss-triggered PLI held")
         # Request an IDR keyframe via RTCP PLI so we start decoding from
         # a complete frame.  Without this, if the camera's first IDR
         # arrived before our SRTP path was ready (seq gap at the start),

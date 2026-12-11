@@ -12,7 +12,7 @@ This is the one table for both projects; the two READMEs link here.
 
 | Model (`LK.IPC.*`) | Type | Transport | Power | Tested | Notes |
 | --- | --- | --- | --- | --- | --- |
-| A000088 | M3 Pro (incl. A000088-1) | DTLS-SRTP | Wired/mains | **Live, daily** (three units on the reference account; every release is validated against them) | Advertises two consecutive ICE ports; the high-port nomination fix applies. |
+| A000088 | M3 Pro (incl. A000088-1) | DTLS-SRTP | Wired/mains | **Live, daily** (three units on the reference account; every release is validated against them) | Advertises two consecutive ICE ports; the high-port nomination fix applies. Keeps a fixed 3.0 s keyframe interval and never sends a keyframe on request: each keyframe request (PLI) makes it replay everything since its last keyframe, which the library drops as re-sent video. So by default the library sends none after the session starts (`AIDOT_GOP_PLI_S`, `AIDOT_STALL_PLI_S`, `AIDOT_DTLS_LOSS_PLI`) and relies on NACK, which it does answer. |
 | A001513 | "L2" battery cam | SDES-SRTP | Battery | **Live, daily** (one unit; validated end-to-end, including wake and release) | AVIO keepalive + cloud keep-alive renew; woken on demand. Must **not** get the `liveStreamParam` pre-connect (see below). |
 | A001064 | PTZ | SDES-SRTP | Wired/mains | **Live, daily** (one unit) | Role-reversal handshake; excluded from SDES fast-liveplay for correctness. Answers H.265 in about one pinned open in seven; see "A pinned camera that sends H.265" below. |
 | A001108, A001360 | battery cams | SDES-SRTP | Battery | Recognised only (cloud profile; no unit on the reference account) | Same battery handling as A001513. |

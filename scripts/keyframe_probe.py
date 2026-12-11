@@ -6,8 +6,10 @@ A measurement, not a test. Opens a camera the way Home Assistant does
 schedule of phases on the one live session. Each phase either sends nothing or
 sends one kind of keyframe request at a fixed cadence:
 
-- ``none``: nothing. aiortc's own jitter-buffer PLI is suppressed too (its
-  triggers are still counted as ``auto_pli``).
+- ``none``: nothing. aiortc's own jitter-buffer PLI is not sent either: the
+  library holds it by default (``AIDOT_DTLS_LOSS_PLI``, counted as
+  ``held_pli``), and the probe suppresses it when it is let through (counted
+  as ``auto_pli``).
 - ``pli``: RTCP PLI (RFC 4585, PSFB FMT 1), what the library sends today.
 - ``fir``: RTCP FIR (RFC 5104, PSFB FMT 4, one FCI entry with a sequence
   number that advances per request).
@@ -23,15 +25,17 @@ What is recorded, from the raw RTP router tap and the serve's frame tap:
   timestamp older than one already received (replays);
 - every frame the serve's tap counted, and whether the serve dropped it as
   re-sent (the health line's ``resent``);
-- every request sent, NACK sent and aiortc PLI suppressed.
+- every request sent, NACK sent, aiortc PLI suppressed (``auto_pli``) and
+  aiortc PLI the library held (``held_pli``).
 
 Per phase it reports the counts and, per request, how long until the next new
 keyframe and the next replay.
 
 With ``AIDOT_KFP_LIBRARY=1`` the library's own keyframe requests are left as
 configured (``AIDOT_GOP_PLI_S``, ``AIDOT_STALL_PLI_S``) and aiortc's
-jitter-buffer PLI goes out as usual; both are still counted (``lib_pli``,
-``auto_pli``). With ``AIDOT_KFP_PHASES=none:60`` that measures what the
+jitter-buffer PLI is left to the library (held by default, sent with
+``AIDOT_DTLS_LOSS_PLI=1``); all are counted (``lib_pli``, ``held_pli``,
+``auto_pli``; ``auto_pli`` excludes the library's own). With ``AIDOT_KFP_PHASES=none:60`` that measures what the
 camera does under the library's defaults rather than under the probe's
 schedule. Nothing here identifies a camera: the result
 carries no id, name or address.
@@ -145,6 +149,8 @@ class Recorder:
         self.auto_pli: list = []  # t
         self.nacks: list = []  # (t, n)
         self.lib_pli: list = []  # t
+        self.held_pli: list = []  # t, aiortc loss PLI the library held
+        self.in_lib_pli = False
         self.rtcp_in: dict = {}
 
     def now(self) -> float:
@@ -210,6 +216,9 @@ def _install(rec: Recorder, dc, pc, client_mod, *, passthrough: bool = False):
     undo.append(lambda: setattr(router, "raw_tap", prev_tap))
 
     async def _auto_pli(media_ssrc, _orig=vrecv._send_rtcp_pli):
+        if rec.in_lib_pli:  # the library's own request, counted as lib_pli
+            await _orig(media_ssrc)
+            return
         rec.auto_pli.append(rec.now())  # suppressed unless passthrough
         if passthrough:
             await _orig(media_ssrc)
@@ -236,10 +245,30 @@ def _install(rec: Recorder, dc, pc, client_mod, *, passthrough: bool = False):
     async def _lib_pli(_pc, _orig=type(dc)._send_video_pli):
         rec.lib_pli.append(rec.now())  # the serve loop's own
         if passthrough:
-            await _orig(_pc)
+            rec.in_lib_pli = True
+            try:
+                await _orig(_pc)
+            finally:
+                rec.in_lib_pli = False
 
     dc._send_video_pli = _lib_pli
     undo.append(lambda: vars(dc).pop("_send_video_pli", None))
+
+    from aidot_cameras.camera.webrtc_open import LOSS_PLI_HELD_ATTR
+
+    jb = getattr(vrecv, "_RTCRtpReceiver__jitter_buffer", None)
+    if jb is not None and hasattr(vrecv, LOSS_PLI_HELD_ATTR):
+        held_add = jb.add  # the library's hook (hold_loss_pli)
+
+        def _held(packet, _orig=held_add):
+            before = getattr(vrecv, LOSS_PLI_HELD_ATTR, 0)
+            out = _orig(packet)
+            if getattr(vrecv, LOSS_PLI_HELD_ATTR, 0) > before:
+                rec.held_pli.append(rec.now())
+            return out
+
+        jb.add = _held
+        undo.append(lambda: setattr(jb, "add", held_add))
 
     orig_obs = client_mod._observe_video_frame
 
@@ -423,6 +452,7 @@ def analyse(rec: Recorder, phases: list) -> dict:
         ]
         ph["auto_pli"] = sum(1 for x in rec.auto_pli if _in(x, a, b))
         ph["lib_pli"] = sum(1 for x in rec.lib_pli if _in(x, a, b))
+        ph["held_pli"] = sum(1 for x in rec.held_pli if _in(x, a, b))
         nk = [n for n in rec.nacks if _in(n[0], a, b)]
         ph["nacks"] = len(nk)
         ph["nacked_seqs"] = sum(n[1] for n in nk)
@@ -448,7 +478,7 @@ def phase_line(ph: dict) -> str:
         f" tap={ph['tap_frames']} resent={ph['tap_resent']}"
         f" tap_kf={ph['tap_keyframes']}/{ph['tap_keyframes_served']}"
         f" nacks={ph['nacks']}({ph['nacked_seqs']}) auto_pli={ph['auto_pli']}"
-        f" lib_pli={ph['lib_pli']}"
+        f" lib_pli={ph['lib_pli']} held_pli={ph['held_pli']}"
         f" req->kf={ph['req_to_next_keyframe_s']}"
         f" req->replay={ph['req_to_next_replay_s']}"
     )
