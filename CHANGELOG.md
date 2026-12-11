@@ -4,7 +4,15 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.5.5]
+
+Battery cameras report whether they are charging (`CameraStatusData.charging`),
+and `aidot-go2rtc --diag` checks what the host can reach before a camera is
+involved. LAN discovery follows an interface whose address changes, the
+off-subnet check judges a camera's candidates against every interface the host
+has, and a short frame gap the camera caused is logged at INFO. CI now runs the
+same unit tier as the release gate, adds Python 3.13 and 3.14, and tests
+against go2rtc 1.9.15.
 
 ### Added
 - **`CameraStatusData.charging`.** Battery cameras report `charging` in
