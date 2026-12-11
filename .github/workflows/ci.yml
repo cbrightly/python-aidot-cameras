@@ -217,7 +217,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1      # v7.0.1 (node24)
         with:
           repository: cbrightly/hass-aidot-cameras
-          ref: v2.47.0
+          ref: v2.47.2
           path: integration
       # 3.14: the test plugin pins one exact HA per release and pip picks the
       # newest plugin the interpreter can run, so on 3.13 this job tested HA
@@ -270,8 +270,8 @@ jobs:
         # The three deselected tests build a coordinator and never close its
         # client, which the newer test plugin (HA 2026.10.4) fails as a
         # lingering task; on 3.13 / HA 2026.2.3 it passed unnoticed. Their
-        # assertions pass. The integration fixed the tests themselves after
-        # v2.47.0 - drop these lines when `ref` above moves past v2.47.0.
+        # assertions pass. v2.47.2 still has them as they were; drop these
+        # lines when `ref` above moves to a tag whose tests close the client.
         run: >-
           pytest tests/ -q --timeout=60
           --deselect tests/test_dtls_pin_store.py::test_the_client_is_handed_the_integrations_store
