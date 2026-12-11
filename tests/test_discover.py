@@ -340,3 +340,32 @@ async def test_close_during_a_rebind_leaks_no_socket(monkeypatch):
     )
     await d._ensure_sockets()
     assert d._protocols == [] and endpoint.closed == [LAN]
+
+
+async def test_a_kept_global_socket_is_not_rebound_every_round(monkeypatch, caplog):
+    """Every listed address failing to bind again must not churn the fallback.
+
+    The global socket used when no listed address binds is not in the listing,
+    so it would otherwise be closed and bound anew - and an address change
+    logged at INFO - on every round while nothing had changed.
+    """
+    d, endpoint = _sweep(monkeypatch, [[LAN]] * 3, fail={LAN[0]})
+    await d._ensure_sockets()
+    fallback = d._protocols[0]
+    caplog.set_level("INFO", logger="aidot_cameras.discover")
+    await d._ensure_sockets()
+    await d._ensure_sockets()
+    assert d._protocols == [fallback]
+    assert endpoint.closed == []
+    assert not [r for r in caplog.records if "changed" in r.message]
+
+
+async def test_the_global_socket_is_closed_once_a_listed_address_binds(monkeypatch):
+    d, endpoint = _sweep(monkeypatch, [[LAN], [LAN]])
+    endpoint.fail = {LAN[0]}
+    await d._ensure_sockets()
+    assert [p.key for p in d._protocols] == [discover._FALLBACK]
+    endpoint.fail = set()
+    await d._ensure_sockets()
+    assert [p.key for p in d._protocols] == [LAN]
+    assert endpoint.closed == [discover._FALLBACK]

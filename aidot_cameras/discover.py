@@ -53,6 +53,8 @@ _DISCOVER_FAST = 6  # fast discovery cadence right after startup
 _DISCOVER_SLOW = 120  # slow maintenance cadence once stable
 _DISCOVER_FAST_ROUNDS = 5
 _DISCOVER_PORT = 6666
+#: Upstream's single socket: bound to any address, sent to the global broadcast.
+_FALLBACK = ("0.0.0.0", "255.255.255.255")
 
 #: Send errors that mean "this socket's source address or interface is gone",
 #: not "the network is busy": the socket is replaced on the next round.
@@ -130,7 +132,7 @@ def _get_broadcast_candidates() -> List[Tuple[str, str]]:
 
     if not results:
         # Fallback: let the OS pick the outgoing interface
-        results = [("0.0.0.0", "255.255.255.255")]
+        results = [_FALLBACK]
 
     _LOGGER.debug("_get_broadcast_candidates: %s", results)
     return results
@@ -327,14 +329,20 @@ class CameraDiscover(_UpstreamDiscover):
 
             keep: List[InterfaceBroadcastProtocol] = []
             dropped: List[InterfaceBroadcastProtocol] = []
+            # A healthy last-resort socket is set aside, not closed: if every
+            # listed address fails to bind again it is kept, rather than being
+            # closed and bound anew (and an address change logged) every round.
+            fallback: Optional[InterfaceBroadcastProtocol] = None
             for proto in self._protocols:
+                healthy = not proto.stale and not proto._is_closed
                 if (
-                    proto.key in wanted
-                    and not proto.stale
-                    and not proto._is_closed
+                    healthy
+                    and proto.key in wanted
                     and proto.key not in {k.key for k in keep}
                 ):
                     keep.append(proto)
+                elif healthy and proto.key == _FALLBACK and fallback is None:
+                    fallback = proto
                 else:
                     dropped.append(proto)
             for proto in dropped:
@@ -349,14 +357,21 @@ class CameraDiscover(_UpstreamDiscover):
                     continue
                 if await self._bind(user_id, bind_ip, broadcast_ip):
                     added.append((bind_ip, broadcast_ip))
+
+            if fallback is not None:
+                if self._protocols or self._is_close:
+                    fallback.close()
+                    dropped.append(fallback)
+                else:
+                    self._protocols.append(fallback)
             if self._is_close:
                 return
 
             if not self._protocols:
                 # Last-resort fallback: upstream's single 0.0.0.0 socket.
-                if not await self._bind(user_id, "0.0.0.0", "255.255.255.255"):
+                if not await self._bind(user_id, *_FALLBACK):
                     raise AidotOSError
-                added.append(("0.0.0.0", "255.255.255.255"))
+                added.append(_FALLBACK)
 
             if not first and (added or dropped):
                 _LOGGER.info(
