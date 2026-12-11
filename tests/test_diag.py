@@ -4,6 +4,8 @@ import socket
 import struct
 from types import SimpleNamespace
 
+import pytest
+
 from aidot_cameras import diag
 
 TXID = b"\x01" * 12
@@ -173,3 +175,84 @@ async def test_with_an_account_it_lists_cameras_and_probes_the_broker(monkeypatc
 
 async def _coro(value):
     return value
+
+
+def _account(devices, get_url):
+    client = SimpleNamespace(
+        async_get_all_device=lambda: _coro({"device_list": devices}),
+        get_device_client=lambda d: SimpleNamespace(_async_get_mqtt_url=get_url),
+    )
+
+    async def make(_session):
+        return client
+
+    return make
+
+
+async def test_a_failed_device_list_is_reported_not_raised(monkeypatch):
+    _quiet_host(monkeypatch)
+
+    async def boom():
+        raise RuntimeError("HTTP 502")
+
+    client = SimpleNamespace(async_get_all_device=boom)
+
+    async def make(_session):
+        return client
+
+    lines = []
+    assert await diag.run(make, out=lines.append) == 1
+    assert "device list        : FAILED (RuntimeError: HTTP 502)" in lines
+
+
+async def test_a_failed_broker_lookup_is_reported_not_raised(monkeypatch):
+    _quiet_host(monkeypatch)
+
+    async def boom():
+        raise RuntimeError("no broker")
+
+    make = _account([{"modelId": "LK.IPC.A001064", "online": True}], boom)
+    lines = []
+    assert await diag.run(make, out=lines.append) == 1
+    assert "signalling broker  : lookup FAILED (RuntimeError: no broker)" in lines
+
+
+async def test_no_broker_url_fails_the_run_even_after_a_stun_failure(monkeypatch):
+    _quiet_host(monkeypatch, stun=None)
+
+    async def none():
+        return None
+
+    make = _account([{"modelId": "LK.IPC.A001064", "online": True}], none)
+    lines = []
+    assert await diag.run(make, out=lines.append) == 1
+    assert "signalling broker  : the cloud gave no broker URL" in lines
+
+
+@pytest.mark.parametrize(
+    ("env", "with_client"),
+    [
+        ({}, False),
+        ({"AIDOT_USERNAME": "user@example.com"}, False),  # no password
+        ({"AIDOT_USERNAME": "user@example.com", "AIDOT_PASSWORD": "x"}, True),
+        ({"AIDOT_TOKEN_FILE": "/nonexistent/token.json"}, True),
+    ],
+)
+def test_the_cli_runs_the_cloud_checks_only_with_credentials(
+    monkeypatch, env, with_client
+):
+    from aidot_cameras import __main__ as cli
+
+    for name in ("AIDOT_USERNAME", "AIDOT_PASSWORD", "AIDOT_TOKEN_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    seen = []
+
+    async def fake_run(make_client):
+        seen.append(make_client)
+        return 0
+
+    monkeypatch.setattr(diag, "run", fake_run)
+    assert cli.main(["--diag"]) == 0
+    assert seen == [cli._make_client if with_client else None]

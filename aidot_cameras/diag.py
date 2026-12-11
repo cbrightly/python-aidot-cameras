@@ -170,11 +170,15 @@ async def run(
             out(f"cloud login        : FAILED ({type(exc).__name__}: {exc})")
             return 1
         out(f"cloud login        : ok ({(time.monotonic() - t0) * 1000:.0f} ms)")
-        devices = [
-            d
-            for d in (await client.async_get_all_device())[CONF_DEVICE_LIST]
-            if is_camera_model(d.get(CONF_MODEL_ID))
-        ]
+        try:
+            devices = [
+                d
+                for d in (await client.async_get_all_device())[CONF_DEVICE_LIST]
+                if is_camera_model(d.get(CONF_MODEL_ID))
+            ]
+        except Exception as exc:
+            out(f"device list        : FAILED ({type(exc).__name__}: {exc})")
+            return 1
         rows = camera_rows(devices, lambda d: str(d.get(CONF_MODEL_ID) or ""))
         out(f"cameras            : {len(rows)}")
         for r in rows:
@@ -185,7 +189,11 @@ async def run(
         if devices:
             dc = client.get_device_client(devices[0])
             getter = getattr(dc, "_async_get_mqtt_url", None)
-            url = await getter() if callable(getter) else None
+            url, why = None, "the cloud gave no broker URL"
+            try:
+                url = await getter() if callable(getter) else None
+            except Exception as exc:
+                why = f"lookup FAILED ({type(exc).__name__}: {exc})"
             if url:
                 host, port = _host_port(url, 443)
                 ok, secs, err = await tcp_probe(host, port)
@@ -199,5 +207,7 @@ async def run(
                     )
                 )
             else:
-                out("signalling broker  : the cloud gave no broker URL")
+                # No broker means no camera can be signalled: a failure.
+                failed = True
+                out(f"signalling broker  : {why}")
     return 1 if failed else 0
