@@ -51,7 +51,9 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   10-40 ms of the request; the library drops those frames as re-sent video,
   so every request only cost bandwidth, 2.1-2.6x the video bitrate. With no
   requests there were no re-sent frames at all and keyframes still came every
-  3.0 s. The camera's answer offers only `nack` and `goog-remb` feedback, and
+  3.0 s. Under the new defaults the same cameras re-sent 7-12% of frames
+  instead of 38-50%, the rest coming after the keyframe requests that are
+  left: aiortc's own after packet loss, and the one after a stall. The camera's answer offers only `nack` and `goog-remb` feedback, and
   the official app sends no keyframe requests either: it relies on the
   camera's own GOP and NACK. The request at the start of each serve cycle and
   the one after a stall (`AIDOT_STALL_PLI_S`) are unchanged.
