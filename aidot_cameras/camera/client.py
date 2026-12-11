@@ -873,9 +873,9 @@ except ImportError as _exc:  # pragma: no cover - ordering contract violation
 # from that session (see CameraMixin._async_live_still) rather than opening a
 # second one. A still is taken from a keyframe at most _LIVE_STILL_FRESH_S old;
 # with none that recent the snapshot waits up to _LIVE_STILL_WAIT_S (and never
-# past its own timeout) for the next. A DTLS serve asks for a keyframe every
-# 2 s (AIDOT_GOP_PLI_S), so it is normally seconds away, and a short wait costs
-# far less than the second session it saves.
+# past its own timeout) for the next. A DTLS camera (A000088) sends one every
+# 3.0 s of its own accord, so it is normally seconds away, and a short wait
+# costs far less than the second session it saves.
 _LIVE_STILL_FRESH_S = 10.0
 _LIVE_STILL_WAIT_S = 3.5
 # A video path that has kept no keyframe this long is not producing stills
@@ -2256,17 +2256,23 @@ async def _dtls_serve_loop_serve_cycle(
                     await asyncio.sleep(0.3)
                     self._serve_ready.set()
                     self._cold_phase("serving (dtls)")
-            # Periodic keyframe request shortens the camera's GOP so HA's
-            # HLS segmenter (which cuts on keyframes) produces short
-            # segments -> far less player buffering (the ~20s HLS lag is
-            # dominated by long native GOPs).  0 disables; raising it
-            # lowers bitrate at the cost of latency.  Mains DTLS cameras
-            # only; the SDES path has its own PLI cadence.
+            # Optional periodic keyframe request (PLI), off by default.
+            # It was sent every 2 s to shorten the camera's GOP for HLS,
+            # but the A000088 does not shorten it: measured 2026-12-11 on
+            # three cameras it keeps a fixed 3.0 s keyframe interval
+            # whatever is sent (nothing, PLI, RFC 5104 FIR, type-192 FIR).
+            # What a PLI does instead is make the camera replay everything
+            # since its last keyframe within 10-40 ms (15-140 KB), which
+            # is_resent_video_frame drops, so video bitrate went up
+            # 2.1-2.6x for nothing. Its answer SDP offers only rtcp-fb
+            # nack and goog-remb, and the official app sends no keyframe
+            # requests. A value above 0 restores the cadence.  Mains DTLS
+            # cameras only; the SDES path has its own PLI cadence.
             _gop_pli_s = settings.read("AIDOT_GOP_PLI_S")
             # Stall-triggered keyframe: if muxed frames stop for
             # _stall_pli_s (a dropped GOP on a jittery link, e.g. a weak-
             # RSSI camera), ask for an IDR immediately instead of waiting
-            # out the full cadence, so playback recovers sooner.  Fires
+            # for the camera's next one, so playback recovers sooner.  Fires
             # at most ONCE per stall episode (re-armed only when frames
             # resume) so a no-consumer stall - which also freezes progress
             # - can't spam the camera with PLIs.  0 disables.

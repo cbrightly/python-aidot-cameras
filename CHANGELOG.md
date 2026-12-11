@@ -24,6 +24,24 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   is no such count and the line still says nothing rather than a misleading
   zero.
 
+### Changed
+- **No periodic keyframe requests on a DTLS camera's serve
+  (`AIDOT_GOP_PLI_S` now defaults to 0, was 2).** The serve asked the camera
+  for a keyframe (RTCP PLI) every 2 s, meant to shorten its GOP so Home
+  Assistant's HLS segments came out short. It never did. Measured on three
+  A000088 cameras through the real serve path (2026-12-11): the camera keeps a
+  fixed 3.0 s keyframe interval whatever it is sent - nothing, PLI, an RFC 5104
+  FIR, or a FIR as packet type 192. What a PLI (or a type-192 FIR) does is make
+  the camera replay everything since its last keyframe, 15-140 KB within
+  10-40 ms of the request; the library drops those frames as re-sent video,
+  so every request only cost bandwidth, 2.1-2.6x the video bitrate. With no
+  requests there were no re-sent frames at all and keyframes still came every
+  3.0 s. The camera's answer offers only `nack` and `goog-remb` feedback, and
+  the official app sends no keyframe requests either: it relies on the
+  camera's own GOP and NACK. The request at the start of each serve cycle and
+  the one after a stall (`AIDOT_STALL_PLI_S`) are unchanged.
+  `AIDOT_GOP_PLI_S=2` restores the old behaviour.
+
 ### Experimental (off by default)
 - **`AIDOT_SDES_LOSS_PLI`**: when the SDES bridge gives up on a lost video
   packet (its retransmission requests went unanswered, or it fell too far

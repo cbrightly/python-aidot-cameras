@@ -426,7 +426,7 @@ KNOBS: "dict[str, Knob]" = _registry(
     ),
     # Floored: at 0 or below the slow-probe wait slept 0 s per step and spun.
     Knob("AIDOT_DTLS_SLOW_PROBE_CHUNK_S", 5.0, "float", minimum=0.1),
-    Knob("AIDOT_GOP_PLI_S", 2.0, "float"),
+    Knob("AIDOT_GOP_PLI_S", 0.0, "float"),
     Knob("AIDOT_STALL_PLI_S", 1.0, "float"),
     Knob(
         "AIDOT_SDES_PLI_GAPS", ["0", "1.5", "2", "3"], "list", note="each entry a float"

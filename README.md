@@ -357,7 +357,7 @@ Every live session logs one INFO line a minute (`AIDOT_HEALTH_LINE_S`, `0`
 turns it off). A DTLS camera's looks like this:
 
 ```
-health 20s: packets=1686 (84.1/s) lost=0 (0.0%) stall=0.0s path=direct viewers=present frames=300 (15.0/s) resent=207 keyframes=7 max_keyframe_gap=44
+health 20s: packets=1686 (84.1/s) lost=0 (0.0%) stall=0.0s path=direct viewers=present frames=300 (15.0/s) resent=0 keyframes=7 max_keyframe_gap=44
 ```
 
 Each figure covers that period alone:
@@ -368,7 +368,7 @@ Each figure covers that period alone:
 | `stall` | Seconds since the last media packet. Rising with `lost=0` means the camera stopped sending, not that the link dropped packets. A DTLS session with no video for `AIDOT_DTLS_VIDEO_GRACE_S` (30 s) is re-opened on its own. |
 | `path` | `direct` (over the LAN) or `relay` (the vendor's TURN relay: a camera with no route back, or on another subnet). |
 | `viewers` | `present`, `absent`, or `unknown` when the consumer cannot be counted. A battery camera nobody watches is released after its idle window. |
-| `frames`, `keyframes`, `max_keyframe_gap`, `resent` | DTLS only: pictures served, keyframes among them, the longest run between keyframes since the session started, and frames the camera sent again (about 40%; every consumer drops the repeats). |
+| `frames`, `keyframes`, `max_keyframe_gap`, `resent` | DTLS only: pictures served, keyframes among them, the longest run between keyframes since the session started, and frames the camera sent again (every consumer drops the repeats). Normally 0: an A000088 replays everything since its last keyframe after each keyframe request, so a steady `resent` means requests are being sent (`AIDOT_GOP_PLI_S` set, or stalls). |
 
 So a pasted log says whether the link was lossy, the picture froze, or nobody
 was watching. A report that fails is dropped and never ends the session.

@@ -1205,3 +1205,41 @@ def test_a_keyframe_landing_during_the_stats_await_counts(
     assert state["stats_calls"] >= 1
     assert cam._serve_video_canary == {"frames": 5, "keyframes": 1}
     assert not any("delivered no video" in m for m in msgs), msgs
+
+
+@pytest.mark.parametrize("gop_pli", [None, "0.05"], ids=["default", "cadence set"])
+def test_the_serve_sends_no_periodic_keyframe_request_by_default(
+    monkeypatch, make_camera_device_client, gop_pli
+):
+    """By default a serve cycle asks for a keyframe once, as it starts: the
+    A000088 keeps its own 3.0 s keyframe interval and answers each request by
+    replaying everything since its last keyframe, which is dropped as re-sent
+    video. AIDOT_GOP_PLI_S restores the periodic request."""
+    monkeypatch.setenv("AIDOT_DIRECT_PUBLISH", "1")
+    if gop_pli is None:
+        monkeypatch.delenv("AIDOT_GOP_PLI_S", raising=False)
+        from aidot_cameras import settings
+
+        assert settings.read("AIDOT_GOP_PLI_S") == 0
+    else:
+        monkeypatch.setenv("AIDOT_GOP_PLI_S", gop_pli)
+    run, cam = _canary_run(
+        monkeypatch,
+        make_camera_device_client,
+        {"frames": 30, "keyframes": 1},
+        url="rtsp://127.0.0.1:8554/cam",
+        publish_for=0.5,
+    )
+    plis = {"n": 0}
+
+    async def _pli(pc):
+        plis["n"] += 1
+
+    cam._send_video_pli = _pli
+    run.run()
+    cycles = len(run.mux_targets)
+    assert cycles >= 1
+    if gop_pli is None:
+        assert plis["n"] == cycles, (plis, cycles)
+    else:
+        assert plis["n"] > cycles + 2, (plis, cycles)
