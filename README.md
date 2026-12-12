@@ -365,6 +365,7 @@ Each figure covers that period alone:
 | Field | Meaning |
 | --- | --- |
 | `packets` | RTP packets that arrived, with the rate. SDES cameras also report `bytes`; DTLS cameras report `lost`. |
+| `dup` | SDES only, and only for a period that had some: packets that arrived twice and were dropped by the bridge (`video=`/`audio=` split). The camera's media reaches this host by two routes (the relay and a NAT path); harmless however large, since the copies never reach the viewer. `AIDOT_SDES_DEDUP=0` turns the drop off. |
 | `stall` | Seconds since the last media packet. Rising with `lost=0` means the camera stopped sending, not that the link dropped packets. A DTLS session with no video for `AIDOT_DTLS_VIDEO_GRACE_S` (30 s) is re-opened on its own. |
 | `path` | `direct` (over the LAN) or `relay` (the vendor's TURN relay: a camera with no route back, or on another subnet). |
 | `viewers` | `present`, `absent`, or `unknown` when the consumer cannot be counted. A battery camera nobody watches is released after its idle window. |

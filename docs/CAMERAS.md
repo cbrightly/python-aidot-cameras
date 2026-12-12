@@ -395,7 +395,8 @@ healthy LAN
 `late` and `lost` are 0 (`lost`: packets the reorder buffer stopped
 waiting for; `late`: one of them arriving after all). `duplicate` counts copies of packets
 already published - a network that delivers packets twice - and is
-harmless however large. The repair count is normally 0 or near it; a steered
+harmless however large; on SDES the bridge drops those copies first (since
+1.5.8, `AIDOT_SDES_DEDUP`), so expect 0 there. The repair count is normally 0 or near it; a steered
 snap or a filter reset adds one. `re-sent frames dropped` counts the
 camera's own already-served video frames (SDES mirrors the DTLS path's
 `is_resent_video_frame`); expect a few per second on an SDES camera that
@@ -585,6 +586,27 @@ v32 API host, the MQTT `lowPowerActiveStateReq` (whose
 `lowPowerActiveStateResp` comes from the cloud, not the camera), all of them at
 once, and `setKeepAliveTime` with 0. The battery cost of a view is therefore set
 by the wake, not by how the view ends: wake a battery camera only when needed.
+
+**Media that arrives twice.** A camera the library reaches by two routes - the
+TURN relay and a NAT path, as for one behind a second NAT on another subnet -
+delivers every packet on both. The SDES bridge decrypts the first copy, and
+libsrtp's replay check rejects the second, which the bridge used to forward as
+it came: ciphertext under a sequence number already sent. ffmpeg logged
+`RTP: missed 65534 packets` (a repeated sequence number reads as a wrap),
+decode errors went from <=60 to 310-1154 a pass, and the audio played about
+twice its real length, clipped at full scale (an A001513 behind a second NAT,
+1.5.7). Since 1.5.8 the bridge forwards each RTP packet once: a packet whose
+SSRC, sequence number and RTP timestamp match one it decrypted among the last
+2048 of that stream is dropped before decryption, so ffmpeg, the direct
+publisher and a playback serve never see it. Late packets seen for the first
+time, the camera's retransmissions of packets the bridge asked for (they come
+back once, on the original sequence number), a stream that jumps or restarts
+its sequence numbers, and RTCP, STUN and data-channel traffic are not touched.
+The drops are counted per kind (`duplicate`, `duplicate_video`,
+`duplicate_audio` in `SdesSession.media_stats()`), shown as `dup=N (video=N
+audio=N)` on the health line for a period that had any, and in the
+ffmpeg-exit reason line; the bridge also notes the first one in its status
+log. `AIDOT_SDES_DEDUP=0` turns the drop off.
 
 ## Two-way audio (push-to-talk)
 
@@ -828,7 +850,9 @@ gap. The bridge also forwards each RTP packet of a playback once (by SSRC and
 sequence number): a host that reaches the camera by two routes received every
 audio packet twice and video packets up to six times (reference box,
 2026-10-28), and the copied G.711 then ran twice as long as the picture
-(rc64). The recordings themselves have short holes in both tracks near
+(rc64). Since 1.5.8 the bridge drops such copies earlier, before decryption,
+for live sessions too (see "Media that arrives twice" under Connection
+reliability (SDES / battery)). The recordings themselves have short holes in both tracks near
 their start (0.4-0.5 s, at the same offsets on every play). A night recording
 on the A001064 starts with a single keyframe about 4 s before the rest of its
 video (the camera's per-frame recording times say the same: 4002 ms to the

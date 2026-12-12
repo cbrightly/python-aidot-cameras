@@ -1482,6 +1482,97 @@ def _new_media_hold(sd_playback) -> "Optional[_MediaHold]":
     return _MediaHold()
 
 
+def _sdes_dedup_enabled() -> bool:
+    """Whether the bridge drops RTP packets that arrive twice (AIDOT_SDES_DEDUP).
+
+    On by default. Read once per open by the bridge, not per packet.
+    """
+    return settings.read("AIDOT_SDES_DEDUP")
+
+
+#: How many SSRC windows one bridge's duplicate filter keeps; past this the
+#: oldest is forgotten (a camera has one video and one audio SSRC, and a
+#: handful more only across a re-key).
+_DEDUP_MAX_STREAMS = 8
+
+
+class _RtpDuplicateFilter:
+    """Drops an RTP packet the bridge has already forwarded.
+
+    A camera reached by two routes - the TURN relay and a NAT path, say, when
+    it sits behind a second NAT on another subnet - delivers every packet on
+    both. The bridge decrypts the first copy; libsrtp's replay check rejects
+    the second, which the bridge then forwarded as it came: ciphertext with a
+    sequence number already sent. ffmpeg read that as a wrap (``RTP: missed
+    65534 packets``), decoded the garbage payload (310-1154 decode errors a
+    pass instead of <=60), and copied the A-law as data, so the sound ran
+    about twice its length and clipped at full scale.
+
+    Per media kind and SSRC, a ring of the last ``window`` packets indexed by
+    sequence number (``seq & (window - 1)``) holds each packet's sequence
+    number and RTP timestamp. A packet is a repeat only when its slot holds
+    that same pair: a 16-bit wrap needs no special case (the window divides
+    65536), a late packet seen for the first time finds a different pair in
+    its slot and passes, and so does a camera that resynchronises - a jump
+    of any size, backwards included - since its fresh packets carry a
+    different timestamp. A retransmission the bridge asked for (NACK; this
+    path negotiates no RTX, so a repair comes back on the original SSRC and
+    sequence number) fills a slot that was never written and passes; only a
+    second copy of it is dropped.
+
+    ``repeat`` is asked before decryption and ``remember`` called only once
+    a packet decrypted, so a copy that failed to decrypt (damaged, or ahead
+    of a key change) does not shut out a good copy from the other route.
+    Both are O(1). Not RTCP, STUN or data-channel traffic: the bridge has
+    routed those away before it asks, and anything not RTP passes here too.
+    """
+
+    __slots__ = ("_mask", "_size", "_windows", "dropped")
+
+    def __init__(self, window: int = _DUPLICATE_WINDOW) -> None:
+        if window <= 0 or window & (window - 1) or 65536 % window:
+            raise ValueError("window must be a power of two dividing 65536")
+        self._size = window
+        self._mask = window - 1
+        self._windows: dict = {}
+        #: Repeats dropped, per media kind.
+        self.dropped = {"video": 0, "audio": 0}
+
+    @staticmethod
+    def _rtp_ident(pkt: bytes) -> "Optional[tuple]":
+        """(ssrc, seq, seq-and-timestamp) of an RTP packet, None if not RTP."""
+        if len(pkt) < 12 or pkt[0] >> 6 != 2 or 192 <= pkt[1] <= 223:
+            return None  # not RTP v2, or RTCP (payload types 192-223)
+        seq, ts, ssrc = _struct_mod.unpack_from("!HII", pkt, 2)
+        return ssrc, seq, (ts << 16) | seq
+
+    def repeat(self, kind: str, pkt: bytes) -> bool:
+        """Is ``pkt`` a copy of a packet already remembered? Counted if so."""
+        ident = self._rtp_ident(pkt)
+        if ident is None:
+            return False
+        ssrc, seq, tag = ident
+        win = self._windows.get((kind, ssrc))
+        if win is None or win[seq & self._mask] != tag:
+            return False
+        self.dropped[kind] = self.dropped.get(kind, 0) + 1
+        return True
+
+    def remember(self, kind: str, pkt: bytes) -> None:
+        """Record ``pkt`` as forwarded, so a later copy of it is a repeat."""
+        ident = self._rtp_ident(pkt)
+        if ident is None:
+            return
+        ssrc, seq, tag = ident
+        key = (kind, ssrc)
+        win = self._windows.get(key)
+        if win is None:
+            if len(self._windows) >= _DEDUP_MAX_STREAMS:
+                del self._windows[next(iter(self._windows))]
+            win = self._windows[key] = [-1] * self._size
+        win[seq & self._mask] = tag
+
+
 def _pinned_video_pt(sd_playback, stream_settings=None) -> "Optional[int]":
     """The video payload type this open pins, or None for SD playback.
 
@@ -4051,13 +4142,20 @@ def make_sdes_bridge(
                                         "camera %s: SDES serve ffmpeg exit"
                                         " reason (last %d non-repetitive"
                                         " lines; %d NACK(s) sent for %d"
-                                        " packet(s), %d late repeat(s) dropped this session):\n%s",
+                                        " packet(s), %d late repeat(s) and"
+                                        " %d duplicate(s) dropped this"
+                                        " session):\n%s",
                                         _br_dev,
                                         len(_serr_why),
                                         getattr(_br_proc, "_aidot_nack_sent", 0)
                                         or getattr(_bridge_fn, "_nack_sent", 0),
                                         getattr(_bridge_fn, "_nack_seqs", 0),
                                         getattr(_bridge_fn, "_nack_late_drops", 0),
+                                        sum(
+                                            getattr(
+                                                _bridge_fn._rtp_dedup, "dropped", {}
+                                            ).values()
+                                        ),
                                         "\n".join(_serr_why),
                                     )
                                 if _serr_tail:
@@ -6002,6 +6100,22 @@ def make_sdes_bridge(
                             # os.environ.get costs ~250ns of it.  A flip
                             # now takes effect on the next stream open.
                             _bridge_fn._nack_on = _sdes_nack_enabled()
+                        # A copy of a packet already forwarded: the camera is
+                        # reached by two routes and every packet comes twice.
+                        # Dropped here, before decryption - libsrtp's replay
+                        # check rejects the copy, and the forward below would
+                        # then send it on as ciphertext under a sequence
+                        # number ffmpeg already has. SRTCP left above; STUN,
+                        # TURN and the data channel never reach this branch.
+                        _dd = _bridge_fn._rtp_dedup
+                        if _dd is not None and _dd.repeat(_kind, _bpkt):
+                            if sum(_dd.dropped.values()) == 1:
+                                _status(
+                                    "bridge: dropping RTP packets that arrive"
+                                    " twice (the camera is reached by two"
+                                    " routes)"
+                                )
+                            continue
                         # The ffmpeg SDP uses RTP/AVP (no crypto). After LIVING the camera switches
                         # from TUTK SFrames to standard SRTP, so we decrypt here
                         # before forwarding plain RTP to ffmpeg.
@@ -6030,6 +6144,8 @@ def make_sdes_bridge(
                             try:
                                 _fwd_pkt = _rx_sess.unprotect(_bpkt)
                                 _decrypted = True
+                                if _dd is not None:
+                                    _dd.remember(_kind, _bpkt)
                             except Exception as _srx_dec_e:
                                 # Uncapped, unlike the log counter below
                                 # which stops at 8 to keep the log
@@ -6318,6 +6434,10 @@ def make_sdes_bridge(
                     exc_info=True,
                 )
 
+    # The duplicate filter, resolved once per open (AIDOT_SDES_DEDUP) and
+    # published on the thread target so SdesSession.media_stats() can read
+    # its counts through _bridge_diag. None when the knob is off.
+    _bridge_fn._rtp_dedup = _RtpDuplicateFilter() if _sdes_dedup_enabled() else None
     return _bridge_fn
 
 

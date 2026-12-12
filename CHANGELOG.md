@@ -32,6 +32,24 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   lookup the fallback uses: never on an open's time, one at a time, at most
   every 60 s, and cancelled when the client closes. Not with `AIDOT_MQTT_URL`,
   whose broker never came from that lookup.
+- **An SDES camera whose media arrives by two routes no longer garbles the
+  stream.** When the library reaches a camera both through the TURN relay and
+  over a NAT path - measured on an A001513 moved behind a second NAT on
+  another subnet - every packet arrives twice. The bridge decrypted the first
+  copy; libsrtp's replay check rejected the second, which the bridge then
+  forwarded as it came, ciphertext under a sequence number already sent.
+  ffmpeg logged repeated `RTP: missed 65534 packets`, decode errors rose from
+  <=60 to 310-1154 a pass, and the sound played about twice its real length,
+  clipped at full scale (peak -0.1 dBFS). The bridge now drops a packet whose
+  SSRC, sequence number and RTP timestamp match one it already decrypted among
+  the last 2048 of that stream, before decryption and per media kind, so
+  ffmpeg, the direct publisher and playback serves get each packet once. A
+  late packet seen for the first time, a retransmission the bridge asked for,
+  and a stream that jumps or restarts its sequence numbers still pass. The
+  drops are counted: `duplicate`, `duplicate_video` and `duplicate_audio` in
+  `SdesSession.media_stats()`, `dup=N (video=N audio=N)` on the health line
+  for a period that had any, and the ffmpeg-exit reason line.
+  `AIDOT_SDES_DEDUP=0` turns it off.
 
 ## [1.5.7]
 

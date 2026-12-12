@@ -394,6 +394,7 @@ KNOBS: "dict[str, Knob]" = _registry(
     Knob(
         "AIDOT_SDES_NACK", True, "bool_on_blank_off", note="an empty value turns it off"
     ),
+    Knob("AIDOT_SDES_DEDUP", True, "bool_on"),
     Knob("AIDOT_HLS_TS_PORT", 0, "int", minimum=0),
     Knob("AIDOT_PUBLISH_GAP_WARN_S", 1.0, "float", minimum=0.0),
     Knob("AIDOT_SERVE_RELAY", True, "bool_zero"),

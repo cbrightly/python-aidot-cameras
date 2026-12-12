@@ -305,6 +305,14 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         their gap was given up on (duplicates are counted apart). The ffmpeg
         path has no such count and carries neither key, rather than a
         misleading zero.
+
+        While the bridge's duplicate filter is on (``AIDOT_SDES_DEDUP``, the
+        default) the snapshot also carries ``duplicate``, with
+        ``duplicate_video`` and ``duplicate_audio``: RTP packets the bridge
+        dropped because it had already forwarded them, which happens when the
+        camera's media reaches this host by two routes. Whatever reads the
+        loopback ports (ffmpeg, the direct publisher, a playback serve) never
+        sees them.
         """
         out = {
             "packets": self._media_counts[0],
@@ -328,6 +336,14 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
                         out[f"lost_{kind}"] = int(by_kind[kind].get("skipped") or 0)
             except Exception:  # a diagnostic must never break a caller
                 pass
+        dedup = getattr(getattr(self, "_bridge_diag", None), "_rtp_dedup", None)
+        dropped = getattr(dedup, "dropped", None)
+        if isinstance(dropped, dict):
+            video = int(dropped.get("video") or 0)
+            audio = int(dropped.get("audio") or 0)
+            out["duplicate"] = video + audio
+            out["duplicate_video"] = video
+            out["duplicate_audio"] = audio
         return out
 
     def nack_stats(self) -> dict:

@@ -8,7 +8,9 @@ then logs one line with the **deltas** for that period:
     camera <id>: health 60s: packets=1200 (20.0/s) bytes=60.0KB lost=2 (0.2%)
         stall=0.5s path=direct viewers=present
 
-(an SDES session by direct publish adds ``late=N`` after ``lost``)
+(an SDES session by direct publish adds ``late=N`` after ``lost``, and an
+SDES session whose bridge dropped packets that arrived twice adds
+``dup=N (video=N audio=N)`` for that period)
 
 Zero loss and a sub-second stall is the normal reading between reconnects. A
 steady non-zero loss is packet loss on the path from the camera. A growing
@@ -121,6 +123,19 @@ def format_health_line(
         # lost means the reorder window is short for this path; both high
         # means real loss.
         parts.append(f"late={_delta(prev, cur, 'late', reset)}")
+    if "duplicate" in cur:
+        # SDES: copies of packets the bridge had already forwarded, dropped
+        # there (AIDOT_SDES_DEDUP) - the camera's media reaches this host by
+        # two routes. Said only for a period that had some: on a single
+        # route it is always zero.
+        dup = _delta(prev, cur, "duplicate", reset)
+        if dup:
+            split = " ".join(
+                f"{kind}={_delta(prev, cur, f'duplicate_{kind}', reset)}"
+                for kind in ("video", "audio")
+                if f"duplicate_{kind}" in cur
+            )
+            parts.append(f"dup={dup}" + (f" ({split})" if split else ""))
     last_media = float(cur.get("last_media_monotonic") or 0.0)
     if last_media > 0.0 and math.isfinite(last_media):
         parts.append(f"stall={max(0.0, now - last_media):.1f}s")
