@@ -6,9 +6,14 @@ reply's ``code``, so a renewal it turned down looked like success and the
 camera could go back to sleep mid-view with nothing in the log. The reply's ``code`` now decides: a refusal is
 a WARNING naming the camera and returns False, and a stale-token code refreshes
 the token and retries once.
+
+Only a reply that says so is an acceptance: an HTTP error status, a body that
+is not a JSON object, and one with no ``code`` are failures too, under the same
+once-per-run WARNING.
 """
 
 import asyncio
+import json
 import logging
 from unittest.mock import patch
 
@@ -32,15 +37,27 @@ def _camera(refresh_calls: list) -> CameraDeviceClient:
     return c
 
 
+class _Reply:
+    """A scripted reply with a status other than 200, or a body that is not JSON."""
+
+    def __init__(self, body=None, status=200, raw=False):
+        self.body, self.status, self.raw = body, status, raw
+
+
 def _run(camera, replies):
-    """Call the renewal against scripted replies; return (result, posts)."""
+    """Call the renewal against scripted replies; return (result, posts).
+
+    A reply is a decoded body served with HTTP 200, or a ``_Reply``.
+    """
     posts = []
     replies = list(replies)
 
     class _Resp:
-        def __init__(self, body):
-            self._body = body
-            self.status = 200
+        def __init__(self, reply):
+            if not isinstance(reply, _Reply):
+                reply = _Reply(reply)
+            self._reply = reply
+            self.status = reply.status
 
         async def __aenter__(self):
             return self
@@ -49,7 +66,9 @@ def _run(camera, replies):
             return False
 
         async def json(self, content_type=None):
-            return self._body
+            if self._reply.raw:
+                raise json.JSONDecodeError("Expecting value", "<html>", 0)
+            return self._reply.body
 
     class _Sess:
         async def __aenter__(self):
@@ -163,3 +182,102 @@ def test_a_run_of_refusals_warns_once_and_the_recovery_is_logged(caplog):
         if r.levelno == logging.INFO and "accepted again" in r.getMessage()
     ]
     assert len(infos) == 1
+
+
+def _one_refusal_warning(caplog):
+    warnings = _warnings(caplog)
+    assert len(warnings) == 1
+    assert DEVICE_ID in warnings[0].getMessage()
+    return warnings[0].getMessage()
+
+
+def test_a_reply_without_a_code_is_a_failure(caplog):
+    with caplog.at_level(logging.DEBUG, logger="aidot_cameras.camera.client"):
+        ok, posts = _run(_camera([]), [{"desc": "success"}])
+    assert ok is False
+    assert len(posts) == 1
+    assert "code=None" in _one_refusal_warning(caplog)
+
+
+def test_a_body_that_is_not_an_object_is_a_failure(caplog):
+    for body in ([], "ok", None, 200):
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="aidot_cameras.camera.client"):
+            ok, _ = _run(_camera([]), [body])
+        assert ok is False, body
+        _one_refusal_warning(caplog)
+
+
+def test_a_server_error_is_a_failure_whatever_its_body_says(caplog):
+    for reply in (
+        _Reply({"code": 200}, status=503),
+        _Reply({}, status=500),
+        _Reply(raw=True, status=502),  # an HTML error page from a proxy
+        _Reply({"code": 0}, status=404),
+    ):
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="aidot_cameras.camera.client"):
+            ok, posts = _run(_camera([]), [reply])
+        assert ok is False, reply.status
+        assert len(posts) == 1
+        assert f"status={reply.status}" in _one_refusal_warning(caplog)
+
+
+def test_a_success_body_that_is_not_json_is_a_failure(caplog):
+    with caplog.at_level(logging.DEBUG, logger="aidot_cameras.camera.client"):
+        ok, _ = _run(_camera([]), [_Reply(raw=True)])
+    assert ok is False
+    _one_refusal_warning(caplog)
+
+
+def test_every_success_code_is_an_acceptance(caplog):
+    for code in (0, 200, "0", "200"):
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="aidot_cameras.camera.client"):
+            ok, _ = _run(_camera([]), [_Reply({"code": code}, status=200)])
+        assert ok is True, code
+        assert _warnings(caplog) == []
+    with caplog.at_level(logging.DEBUG, logger="aidot_cameras.camera.client"):
+        ok, _ = _run(_camera([]), [_Reply({"code": 0}, status=204)])
+    assert ok is True  # any 2xx
+
+
+def test_a_boolean_code_is_not_a_success_code(caplog):
+    with caplog.at_level(logging.DEBUG, logger="aidot_cameras.camera.client"):
+        ok, _ = _run(_camera([]), [{"code": False}])
+    assert ok is False
+
+
+def test_failed_replies_of_every_kind_share_the_once_per_run_warning(caplog):
+    camera = _camera([])
+    with caplog.at_level(logging.DEBUG, logger="aidot_cameras.camera.client"):
+        results = [
+            _run(camera, [reply])[0]
+            for reply in (
+                {"desc": "no code"},
+                _Reply({"code": 200}, status=500),
+                [],
+                {"code": 30001},
+            )
+        ]
+        recovered, _ = _run(camera, [{"code": 0}])
+    assert results == [False] * 4
+    assert recovered is True
+    assert len(_warnings(caplog)) == 1
+    assert any(
+        r.levelno == logging.INFO and "accepted again" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_the_status_is_that_of_the_retry_after_a_token_refresh(caplog):
+    refreshes = []
+    with caplog.at_level(logging.DEBUG, logger="aidot_cameras.camera.client"):
+        ok, posts = _run(
+            _camera(refreshes),
+            [_Reply({"code": 21026}, status=401), {"code": 200}],
+        )
+    assert ok is True
+    assert refreshes == [False]
+    assert len(posts) == 2
+    assert _warnings(caplog) == []

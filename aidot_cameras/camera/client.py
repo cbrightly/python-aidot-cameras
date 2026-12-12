@@ -328,6 +328,7 @@ async def _cloud_request(
     timeout: float,
     json_body: Any = None,
     params: Optional[dict] = None,
+    with_status: bool = False,
 ) -> Any:
     """One cloud REST call, as its decoded JSON, with the single auth retry.
 
@@ -336,6 +337,12 @@ async def _cloud_request(
     Only a dict body is auth-checked: an endpoint that answers with a bare list
     has already succeeded. A function rather than a method so it serves
     whatever ``self`` a caller was bound to.
+
+    The HTTP status is not checked: a 4xx or 5xx reply is decoded like any
+    other, and one whose body is not JSON raises. ``with_status`` returns
+    ``(status, body)`` instead, the status of the last attempt, and a body
+    that does not decode is None rather than an exception, so a caller that
+    must tell an error reply from a success can.
     """
     import aiohttp
 
@@ -352,16 +359,21 @@ async def _cloud_request(
                 timeout=aiohttp.ClientTimeout(total=timeout),
                 **kwargs,
             ) as resp:
-                return await resp.json(content_type=None)
+                if not with_status:
+                    return None, await resp.json(content_type=None)
+                try:
+                    return resp.status, await resp.json(content_type=None)
+                except ValueError:  # aiohttp's ContentTypeError included
+                    return resp.status, None
 
-    body = await _fetch()
+    status, body = await _fetch()
     if (
         isinstance(body, dict)
         and self._is_auth_error(body)
         and await self._async_refresh_auth_token(body)
     ):
-        body = await _fetch()  # retry once with the refreshed token
-    return body
+        status, body = await _fetch()  # retry once with the refreshed token
+    return (status, body) if with_status else body
 
 
 def _event_recording_list_body(
@@ -1606,6 +1618,9 @@ def _get_stream_slots() -> "asyncio.Semaphore":
 # window). See CameraMixin._keepalive_renew_loop.
 _KEEPALIVE_WINDOW_S = 25
 _KEEPALIVE_RENEW_S = 10
+# The setKeepAliveTime reply codes that mean the cloud accepted the renewal.
+# Anything else, a reply with no code included, is no acceptance.
+_KEEPALIVE_OK_CODES = (0, 200, "0", "200")
 
 # An event notice pokes the motion poll at most this often (the cloud's live
 # session heartbeat arrives every 5 s; a detection is rarer than that).
@@ -6581,31 +6596,43 @@ class CameraMixin(
         seconds. Best-effort (errors swallowed). Wire format matches the app
         (n.java: keepAliveTime=25).
 
-        True only when the reply's ``code`` says the cloud accepted it; the
-        cloud reports a refusal there, not in the HTTP status. A stale token is
-        refreshed and the call retried once (``_cloud_request``); a refusal is
-        a WARNING, since the camera may then sleep mid-view. The renewal runs
-        every few seconds while a battery camera is viewed, so only the first
-        refusal of a run is a WARNING (repeats are DEBUG), and the renewal that
-        is accepted again after it says so at INFO.
+        True only when the cloud said it accepted it: a 2xx reply whose
+        ``code`` is a success code. The cloud reports a refusal in the
+        ``code``, not the HTTP status, but an error status, a body that is not
+        a JSON object, and one with no ``code`` are no acceptance either. A
+        stale token is refreshed and the call retried once
+        (``_cloud_request``); any other failed reply is a WARNING, since the
+        camera may then sleep mid-view. The renewal runs every few seconds
+        while a battery camera is viewed, so only the first failed reply of a
+        run is a WARNING (repeats are DEBUG), and the renewal that is accepted
+        again after it says so at INFO. A request that got no reply at all (a
+        network error, a timeout) is a DEBUG line.
         """
         try:
-            body = await _cloud_request(
+            status, body = await _cloud_request(
                 self,
                 "post",
                 f"{self._aidot_v32_base}/devices/{self.device_id}/setKeepAliveTime",
                 json_body={"keepAliveTime": keep_alive_s},
                 headers=self._aidot_headers,
                 timeout=8,
+                with_status=True,
             )
         except Exception as _exc:
             _LOGGER.debug(
                 "setKeepAliveTime HTTP failed for %s: %s", self.device_id, _exc
             )
             return False
-        code = body.get("code") if isinstance(body, dict) else None
+        if not isinstance(body, dict):
+            body = {}
+        code = body.get("code")
         refusing = getattr(self, "_keepalive_refusing", False)
-        if code in (None, 0, 200, "0", "200"):
+        if (
+            isinstance(status, int)
+            and 200 <= status < 300
+            and not isinstance(code, bool)  # False == 0
+            and code in _KEEPALIVE_OK_CODES
+        ):
             if refusing:
                 self._keepalive_refusing = False
                 _LOGGER.info("setKeepAliveTime accepted again for %s", self.device_id)
@@ -6615,8 +6642,9 @@ class CameraMixin(
         self._keepalive_refusing = True
         _LOGGER.log(
             logging.DEBUG if refusing else logging.WARNING,
-            "setKeepAliveTime refused for %s: code=%s msg=%s",
+            "setKeepAliveTime refused for %s: status=%s code=%s msg=%s",
             self.device_id,
+            status,
             code,
             body.get("desc") or body.get("msg"),
         )

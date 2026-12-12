@@ -4,6 +4,22 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Fixed
+- **A battery keep-alive renewal counts as accepted only when the cloud says
+  so.** Since 1.5.2 a setKeepAliveTime renewal has been judged by the reply's
+  `code`, but a reply with no `code`, or a body that was not a JSON object,
+  still counted as accepted, whatever its HTTP status: `_cloud_request` never
+  looked at the status, so a 5xx carrying `{}` (or any body without a code)
+  passed for a renewal and the camera could sleep mid-view with nothing in the
+  log. A renewal is now accepted only on a 2xx reply whose `code` is a success
+  code (0 or 200); an error status, an error page that is not JSON, a body that
+  is not an object and a missing `code` are failures, under the same
+  once-per-run WARNING as a refusal, which now names the status too.
+  `_cloud_request` takes an optional `with_status` to return the status beside
+  the body; its other callers are unchanged.
+
 ## [1.5.7]
 
 A DTLS camera's session no longer asks for keyframes it cannot get. The
