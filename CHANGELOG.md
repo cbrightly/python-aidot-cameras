@@ -4,6 +4,33 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Changed
+- **No keyframe requests on an SDES camera's live session
+  (`AIDOT_SDES_PLI_GAPS` now defaults to empty, was `0,1.5,2,3`;
+  `AIDOT_SDES_PLI_S`, new, `0`; `AIDOT_SDES_STALL_PLI`, new, off).** The
+  bridge asked the camera for a keyframe (RTCP PLI) in a burst at 0, 1.5, 2
+  and 3 s after the first video packet, then every 30 s, and again as media
+  resumed after a stall. Measured on both SDES models (2026-12-12, an
+  A001064 and two A001513s): the A001064 keeps a fixed 1.0 s keyframe
+  interval and the A001513 a fixed 3.0-3.3 s one, whatever is sent. An
+  SRTCP-protected PLI never brought a keyframe sooner; the camera replayed
+  everything since its last keyframe instead (6 of 6 requests on the A001064,
+  3-4 of 6 on each A001513), which the bridge drops as re-sent frames - 83-179
+  of them per session. An RFC 5104 FIR or a PLI in the clear is ignored. With
+  the start-up burst held, every camera still opened on a keyframe 0.0-0.15 s
+  after its first video packet, the same as with it, and the periodic request
+  only ever produced replays. So a live session now sends none of the three;
+  each is restorable: `AIDOT_SDES_PLI_GAPS=0,1.5,2,3` (the burst),
+  `AIDOT_SDES_PLI_S=30` (the periodic one), `AIDOT_SDES_STALL_PLI=1` (the one
+  after a stall). Retransmission requests (NACK) are unaffected: the SRTCP
+  session they go out under, until now built by the first PLI, is built as
+  video arrives, so they stay protected. SD playback keeps its requests (the
+  burst, then every 30 s): the measurement covered live sessions only, and
+  nothing yet shows a recording starts or seeks on a keyframe without one.
+  `AIDOT_SDES_LOSS_PLI` stays experimental and off.
+
 ## [1.5.8]
 
 A camera whose media reaches the library by two routes (the relay and a NAT

@@ -430,9 +430,16 @@ KNOBS: "dict[str, Knob]" = _registry(
     Knob("AIDOT_GOP_PLI_S", 0.0, "float"),
     Knob("AIDOT_STALL_PLI_S", 0.0, "float"),
     Knob("AIDOT_DTLS_LOSS_PLI", False, "bool_off"),
+    # Off on live SDES sessions since 1.5.9; SD playback keeps the old
+    # schedule (0,1.5,2,3 then 30 s) unless these are set (sdes_open).
     Knob(
-        "AIDOT_SDES_PLI_GAPS", ["0", "1.5", "2", "3"], "list", note="each entry a float"
+        "AIDOT_SDES_PLI_GAPS",
+        [],
+        "list",
+        note="each entry a float; was 0,1.5,2,3 before 1.5.9",
     ),
+    Knob("AIDOT_SDES_PLI_S", 0.0, "float", minimum=0.0, note="was 30 before 1.5.9"),
+    Knob("AIDOT_SDES_STALL_PLI", False, "bool_off", note="was on before 1.5.9"),
     Knob("AIDOT_SDES_LOSS_PLI", False, "bool_off"),
     Knob("AIDOT_PUBLISH_DROP_DAMAGED", False, "bool_off"),
     Knob("AIDOT_SDES_STALL_NUDGE", True, "bool_zero"),
