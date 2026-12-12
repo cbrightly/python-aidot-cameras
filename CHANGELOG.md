@@ -4,7 +4,15 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.5.8]
+
+A camera whose media reaches the library by two routes (the relay and a NAT
+path, as when it sits behind a second router) no longer streams garbage: the
+SDES bridge drops the second copy of each packet instead of passing it on
+still encrypted, which ffmpeg turned into decode errors and doubled,
+full-scale audio. A battery camera's keep-alive renewal counts as accepted
+only on a 2xx reply with a success code, and the public address the broker
+reports is fetched again when the cloud credentials are rebuilt.
 
 ### Fixed
 - **A battery keep-alive renewal counts as accepted only when the cloud says
