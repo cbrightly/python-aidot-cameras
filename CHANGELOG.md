@@ -4,7 +4,18 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.5.9]
+
+An SDES camera's live session no longer asks for keyframes it cannot get.
+Measured on an A001064 and two A001513s, the cameras keep their own keyframe
+interval (1.0 s and 3.0-3.3 s) whatever is sent, open on a keyframe within
+0.15 s of the first video packet with or without a request, and answer an
+SRTCP-protected PLI by replaying everything since their last keyframe, which
+the library drops as re-sent video. The start-up burst, the 30 s periodic
+request and the request after a stall are off on live sessions
+(`AIDOT_SDES_PLI_GAPS=0,1.5,2,3`, `AIDOT_SDES_PLI_S=30` and
+`AIDOT_SDES_STALL_PLI=1` restore them). Retransmission requests (NACK) are
+unchanged, and SD playback keeps its requests.
 
 ### Changed
 - **No keyframe requests on an SDES camera's live session
