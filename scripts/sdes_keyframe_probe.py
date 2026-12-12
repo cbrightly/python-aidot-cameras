@@ -29,13 +29,14 @@ them, so nothing touches the SRTCP session from two threads at once.
 One open per start-up arm (``AIDOT_SKFP_STARTUP``, default ``lib,none``):
 
 - ``lib``: the library's start-up PLI burst goes out as configured
-  (``AIDOT_SDES_PLI_GAPS``, default 0/1.5/2/3 s after the first video packet);
+  (``AIDOT_SDES_PLI_GAPS``; none by default since 1.5.9, set
+  ``0,1.5,2,3`` for the burst live sessions sent before);
 - ``none``: every library PLI is held from the start, so the first keyframe
   is the one the camera sends unasked.
 
 Each open then runs a schedule of phases (``AIDOT_SKFP_PHASES``), during which
-the library's own PLIs (the 30 s safety PLI) are held unless
-``AIDOT_SKFP_LIBRARY=1``. Phase kinds: ``none``; ``pli`` (RTCP PLI over
+the library's own PLIs (``AIDOT_SDES_PLI_S``, off by default since 1.5.9)
+are held unless ``AIDOT_SKFP_LIBRARY=1``. Phase kinds: ``none``; ``pli`` (RTCP PLI over
 SRTCP, what the library sends); ``fir`` (RTCP FIR over SRTCP); ``pliplain``
 (a PLI with no SRTCP protection, to tell a camera that ignores PLI from one
 that refuses our SRTCP). Requests go out every ``AIDOT_SKFP_EVERY_S`` seconds.

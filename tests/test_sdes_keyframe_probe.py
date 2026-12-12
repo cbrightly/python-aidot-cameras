@@ -372,7 +372,13 @@ def test_the_bridge_still_calls_what_the_probe_hooks():
         "_video_nack_seqs(",
         "_send_video_nack(",
         "_bridge_fn._cam_srtp_sock.sendto(",
-        "_bridge_fn._pli_tx_sess",
+        '"_pli_tx_sess"',
+        "_rtcp_tx_session(_bridge_fn,",
     ):
         assert call in src, call
+    # Since 1.5.9 the SRTCP session is built by this helper, under the same
+    # attribute the probe reads, whether or not a PLI ever goes out.
+    assert "bridge_fn._pli_tx_sess = sess" in inspect.getsource(
+        sdes_open._rtcp_tx_session
+    )
     assert sdes_open._CAM_RTCP_SENDER_SSRC == skp.SENDER_SSRC
