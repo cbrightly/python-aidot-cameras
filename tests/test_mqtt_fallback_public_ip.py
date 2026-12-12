@@ -344,3 +344,155 @@ def test_closing_the_client_cancels_the_lookup(
         assert cam._mqtt_ip_retry_task is None and session.calls == 1
 
     asyncio.run(_run())
+
+
+# -- A rebuilt credential record owes the ip too --------------------------- #
+#
+# The ip reaches _smarthome_auth["raw"] only on a lookup of the broker URL,
+# and the URL is cached. A record rebuilt while it stays cached (the shared
+# MQTT password changed, or a broker refusal dropped the record) had no ip
+# and nothing asked for it again until a token refresh - on the normal
+# success path as much as after the fallback.
+
+
+def _normal_open(cam, session):
+    """getServerUrlConfig answers with the ip, as on the normal path."""
+    asyncio.run(cam._async_get_smarthome_auth())
+    assert asyncio.run(cam._async_get_mqtt_url()) == _SRV_URL
+    assert cam._smarthome_auth["raw"]["ip"] == _IP
+    assert getattr(cam, "_mqtt_ip_retry_last", None) is None
+    session.calls = 0
+
+
+def _rotate(cam):
+    """Another login (or a broker refusal's refetch) changed the shared
+    password: the cached record disagrees with it and is rebuilt."""
+    cam._user_info["mqttPassword"] = "P2"
+
+
+def _drop(cam):
+    """A broker refusal dropped this client's record; the password in
+    login_info is already the new one."""
+    cam._smarthome_auth = None
+
+
+@pytest.mark.parametrize("rebuild", [_rotate, _drop])
+def test_a_rebuilt_record_learns_its_ip_in_the_background(session, clock, rebuild):
+    cam = _camera(config2=False)
+    _normal_open(cam, session)
+    old = cam._smarthome_auth
+    rebuild(cam)
+    asyncio.run(cam._async_get_smarthome_auth())
+    raw = cam._smarthome_auth["raw"]
+    assert cam._smarthome_auth is not old and "ip" not in raw
+    assert session.calls == 0  # the credential fetch itself asks nothing
+    # The next cached-URL call returns at once and starts one lookup.
+    assert _call(cam) == _SRV_URL
+    assert session.calls == 1
+    assert raw["ip"] == _IP
+    assert cam._mqtt_url == _SRV_URL
+    # Learned: no more lookups.
+    for _ in range(3):
+        clock[0] += 10 * cc._MQTT_IP_RETRY_S
+        _call(cam)
+    assert session.calls == 1
+
+
+def test_no_lookup_when_the_record_keeps_its_ip(session, clock):
+    cam = _camera(config2=False)
+    _normal_open(cam, session)
+    for _ in range(3):
+        clock[0] += 10 * cc._MQTT_IP_RETRY_S
+        asyncio.run(cam._async_get_smarthome_auth())  # the cached record
+        _call(cam)
+    assert session.calls == 0
+    assert getattr(cam, "_mqtt_ip_retry_task", None) is None
+
+
+def test_no_lookup_when_the_rebuilt_record_has_an_ip(session, clock):
+    cam = _camera(config2=False)
+    _normal_open(cam, session)
+    rebuilt = {"mqttUser": "u1", "mqttPassword": "P2", "raw": {"ip": _IP}}
+
+    async def _fetch():
+        cam._smarthome_auth = rebuilt
+        return rebuilt
+
+    cam._async_fetch_smarthome_auth = _fetch
+    asyncio.run(cam._async_get_smarthome_auth())
+    clock[0] += cc._MQTT_IP_RETRY_S
+    _call(cam)
+    assert session.calls == 0
+    assert getattr(cam, "_mqtt_ip_retry_last", None) is None
+
+
+def test_no_background_lookup_when_the_url_was_dropped_too(session, clock):
+    # A token refresh drops both: the next call is a full lookup, which
+    # fills the ip itself, and nothing is left owed.
+    cam = _camera(config2=False)
+    _normal_open(cam, session)
+    cam._smarthome_auth = None
+    cam._mqtt_url = None
+    asyncio.run(cam._async_get_smarthome_auth())
+    assert getattr(cam, "_mqtt_ip_retry_last", None) is None
+    assert _call(cam) == _SRV_URL
+    assert session.calls == 1
+    assert cam._smarthome_auth["raw"]["ip"] == _IP
+    assert getattr(cam, "_mqtt_ip_retry_task", None) is None
+
+
+def test_a_rebuilt_record_keeps_the_retry_spacing(session, clock):
+    cam = _camera(config2=False)
+    _normal_open(cam, session)
+    _rotate(cam)
+    asyncio.run(cam._async_get_smarthome_auth())
+    raw = cam._smarthome_auth["raw"]
+    session.exc = aiohttp.ClientError("down")
+    _call(cam)  # due at once: one lookup, which fails
+    assert session.calls == 1
+    # Within the spacing: neither a call nor another rebuild asks again.
+    clock[0] += cc._MQTT_IP_RETRY_S - 1
+    _call(cam)
+    cam._user_info["mqttPassword"] = "P3"
+    asyncio.run(cam._async_get_smarthome_auth())
+    raw = cam._smarthome_auth["raw"]
+    _call(cam)
+    assert session.calls == 1 and "ip" not in raw
+    # Past it: the next call learns the ip for the newest record.
+    session.exc = None
+    clock[0] += 1
+    _call(cam)
+    assert session.calls == 2 and raw["ip"] == _IP
+
+
+def test_a_rebuilt_record_asks_once_however_many_calls(session, clock):
+    cam = _camera(config2=False)
+    _normal_open(cam, session)
+    _rotate(cam)
+    asyncio.run(cam._async_get_smarthome_auth())
+
+    async def _run():
+        session.gate = asyncio.Event()
+        urls = await asyncio.gather(*(cam._async_get_mqtt_url() for _ in range(3)))
+        task = cam._mqtt_ip_retry_task
+        await _spin()
+        assert urls == [_SRV_URL] * 3 and not task.done()
+        session.gate.set()
+        await task
+
+    asyncio.run(_run())
+    assert session.calls == 1
+    assert cam._smarthome_auth["raw"]["ip"] == _IP
+
+
+def test_no_lookup_under_the_mqtt_url_override(session, clock, monkeypatch):
+    monkeypatch.setenv("AIDOT_MQTT_URL", "ws://127.0.0.1:1883/mqtt")
+    cam = _camera(config2=False)
+    asyncio.run(cam._async_get_smarthome_auth())
+    asyncio.run(cam._async_get_mqtt_url())
+    _rotate(cam)
+    asyncio.run(cam._async_get_smarthome_auth())
+    clock[0] += cc._MQTT_IP_RETRY_S
+    _call(cam)
+    assert session.calls == 0
+    assert getattr(cam, "_mqtt_ip_retry_last", None) is None

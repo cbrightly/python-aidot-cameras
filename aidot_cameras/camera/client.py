@@ -3363,7 +3363,8 @@ class CameraMixin(
         # The scheme of a broker URL refused for having no TLS, else None.
         self._mqtt_url_refused_scheme: Optional[str] = None
         # Monotonic time of the last getServerUrlConfig attempt while its "ip"
-        # is still owed (see _schedule_public_ip_retry), else None.
+        # is still owed (see _schedule_public_ip_retry), else None. A rebuilt
+        # auth record owes it at once: a time _MQTT_IP_RETRY_S in the past.
         self._mqtt_ip_retry_last: Optional[float] = None
         # The background lookup for that "ip", while one is in flight.
         self._mqtt_ip_retry_task: Optional[asyncio.Task] = None
@@ -4386,6 +4387,8 @@ class CameraMixin(
         refresh, and SDES offers carried no srflx candidate for a camera on
         another subnet or across the WAN. A cached-URL call now starts one
         lookup, at most every _MQTT_IP_RETRY_S, until a reply names the ip.
+        The ip is owed the same way when the credentials are rebuilt while
+        the URL stays cached (see _async_get_smarthome_auth).
 
         Never awaited by the caller: an open does not wait on a lookup that is
         only for a later offer. One at a time, and cancelled by
@@ -4565,6 +4568,39 @@ class CameraMixin(
         )
 
     async def _async_get_smarthome_auth(self) -> Optional[dict]:
+        """The account's MQTT credentials (``_async_fetch_smarthome_auth``),
+        with the broker-observed public "ip" owed again when they were rebuilt.
+
+        getServerUrlConfig's "ip" reaches ``_smarthome_auth["raw"]`` only on a
+        lookup of the broker URL, and the URL is cached. A record rebuilt
+        while it stays cached - the shared MQTT password changed, a broker
+        refusal dropped the record - has no "ip", and nothing asked for it
+        again until a token refresh, so SDES offers carried no srflx
+        candidate. Such a record now leaves the ip owed, and the next
+        cached-URL call starts the background lookup that
+        ``_schedule_public_ip_retry`` runs for the mqttConfig2 fallback: its
+        spacing, one at a time, cancelled by close().
+        """
+        prev, url = self._smarthome_auth, self._mqtt_url
+        auth = await self._async_fetch_smarthome_auth()
+        if auth is not None and auth is not prev and url and self._mqtt_url == url:
+            self._owe_public_ip(auth)
+        return auth
+
+    def _owe_public_ip(self, auth: dict) -> None:
+        """Mark getServerUrlConfig's "ip" owed for ``auth``, a record built
+        while the broker URL was cached, if it has none. Due at once unless a
+        lookup is already owed, whose spacing then stands. Not with
+        ``AIDOT_MQTT_URL``, whose URL never came from that lookup."""
+        raw = auth.get("raw")
+        if not isinstance(raw, dict) or raw.get("ip"):
+            return
+        if settings.read("AIDOT_MQTT_URL"):
+            return
+        if getattr(self, "_mqtt_ip_retry_last", None) is None:
+            self._mqtt_ip_retry_last = time.monotonic() - _MQTT_IP_RETRY_S
+
+    async def _async_fetch_smarthome_auth(self) -> Optional[dict]:
         """Fetch MQTT credentials (mqttUser + mqttPassword) for the Arnoo broker.
 
         Strategy order - stops at first success:

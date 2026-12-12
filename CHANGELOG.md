@@ -19,6 +19,19 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   once-per-run WARNING as a refusal, which now names the status too.
   `_cloud_request` takes an optional `with_status` to return the status beside
   the body; its other callers are unchanged.
+- **Rebuilt MQTT credentials no longer lose the srflx IP until a token
+  refresh.** The broker-observed public `ip` that SDES offers carry as a srflx
+  candidate reaches the credential record only on a getServerUrlConfig lookup
+  of the broker URL, and the URL is cached. When the record was rebuilt while
+  the URL stayed cached - the account's shared MQTT password changed, or a
+  broker refusal dropped it - the new record had no `ip` and nothing asked for
+  it again until a token refresh, so a camera on another subnet or across the
+  WAN got offers without the srflx candidate. That held on the normal path,
+  not only after the 1.5.4 mqttConfig2 fallback. A rebuilt record without an
+  `ip` now leaves it owed, and the next call starts the same background
+  lookup the fallback uses: never on an open's time, one at a time, at most
+  every 60 s, and cancelled when the client closes. Not with `AIDOT_MQTT_URL`,
+  whose broker never came from that lookup.
 
 ## [1.5.7]
 
