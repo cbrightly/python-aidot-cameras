@@ -56,7 +56,7 @@ Hex is the TUTK IOTYPE; the struct is TUTK's unless noted.
 | `SETSTREAMCTRL` | `0x320` | quality: 1 = HD, 5 = SD, 16 = Auto | yes (`hd`, `sd`, `auto`); the camera records it as `StreamType`, the encode does not change (APP-PARITY-STATUS.md) |
 | `GETSTREAMCTRL` | `0x322` | read the quality back | yes (instrument only) |
 | `SPEAKERSTART` / `SPEAKERSTOP` | `0x350`, `0x351` | two-way audio | yes |
-| `PTZ_COMMAND` | `0x1001` | pan / tilt / zoom / presets | yes (pan, tilt, zoom; presets not exposed) |
+| `PTZ_COMMAND` | `0x1001` | pan / tilt / zoom / presets | yes (pan, tilt, zoom); presets not exposed: measured 2026-12-12 on an A001064 (scripts/ptz_preset_probe.py), a stored point was accepted but going to it did not move the camera |
 | `LISTEVENT` / `HASLISTEVENT` | `0x318`, `0x4b5` | SD card recording list and day map | yes |
 | `RECORD_PLAYCONTROL` | `0x31a` | play / pause / seek a card recording | yes |
 | `DELLISTEVENT` | `0x4b7` | delete card recordings: u32 channel, u32 count, u8 0, u8 1, u8 count, u8 delete type (0), i16 the list page's event type, then per recording its STimeDay (Java weekday, Sunday 1) and index; `0x4b8` answers one byte, 0 for done | yes since library 1.3.0 (`async_delete_sd_recordings`) and integration 2.41.0 (`aidot.delete_sd_recording`) |
