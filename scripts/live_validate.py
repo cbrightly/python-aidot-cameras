@@ -84,6 +84,7 @@ import random as _random
 import re
 import sys
 import time
+from typing import Optional
 
 import aiohttp
 
@@ -103,6 +104,9 @@ from aidot_cameras.credentials import load_credentials
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from feature_probe import probe_features
 from keyframe_probe import phase_line, probe_keyframes
+import ptz_preset_probe
+import sdes_keyframe_probe
+import slot_release_probe
 from live_still_probe import RtspSink, probe_live_still, summary_line
 from sd_event_probe import probe_sd_events
 
@@ -1813,6 +1817,182 @@ async def _keyframe_pass(
         sink.close()
 
 
+#: Turns on the SDES keyframe measurement pass (scripts/sdes_keyframe_probe.py).
+SDES_KEYFRAME_PROBE_ENV = "AIDOT_LIVE_VALIDATE_SDES_KEYFRAME_PROBE"
+#: Turns on the viewer-slot release measurement (scripts/slot_release_probe.py).
+SLOT_PROBE_ENV = "AIDOT_LIVE_VALIDATE_SLOT_PROBE"
+#: Turns on the PTZ preset measurement (scripts/ptz_preset_probe.py). MOVES
+#: THE CAMERA.
+PTZ_PRESET_PROBE_ENV = "AIDOT_LIVE_VALIDATE_PTZ_PRESET_PROBE"
+
+
+def _env_on(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
+def _model_labels(client, cameras: list) -> dict:
+    """device id -> ``MODEL#n``, numbered per model in account order. What
+    the measurement passes print instead of a camera's name or id."""
+    seen: dict = {}
+    out = {}
+    for cam in cameras:
+        key = _model_key(_model_of(client.get_device_client(cam)))
+        seen[key] = seen.get(key, 0) + 1
+        out[cam.get(CONF_ID)] = f"{key}#{seen[key]}"
+    return out
+
+
+def _entry_for(report: dict, cam) -> Optional[dict]:
+    return next(
+        (c for c in report["cameras"] if c.get("device_id") == cam.get(CONF_ID)),
+        None,
+    )
+
+
+def _pick(cameras: list, labels: dict, wanted: list) -> list:
+    """Cameras whose label is in ``wanted`` (``[(model, n)]``), in that order."""
+    by_label = {labels.get(c.get(CONF_ID)): c for c in cameras}
+    return [by_label[f"{m}#{n}"] for m, n in wanted if f"{m}#{n}" in by_label]
+
+
+async def _sdes_keyframe_pass(
+    client, cameras: list, labels: dict, report: dict, args, cooldown_until: dict
+) -> None:
+    """Advisory measurement pass: each SDES camera through its live serve,
+    once per start-up arm, with a schedule of keyframe-request phases
+    (scripts/sdes_keyframe_probe.py). Arms run camera after camera, so each
+    camera rests while the others are measured; an open that gets no media is
+    retried (after the camera's cooldown) up to AIDOT_SKFP_ATTEMPTS times.
+    Results go on the camera's report entry as ``sdes_keyframe_probe``."""
+    models = [
+        m.strip().upper()
+        for m in (
+            os.environ.get(sdes_keyframe_probe.MODELS_ENV) or "A001064,A001513"
+        ).split(",")
+        if m.strip()
+    ]
+    targets = [
+        c for c in cameras if labels.get(c.get(CONF_ID), "").split("#")[0] in models
+    ]
+    arms = sdes_keyframe_probe.parse_arms(
+        os.environ.get(sdes_keyframe_probe.STARTUP_ENV)
+        or sdes_keyframe_probe.DEFAULT_ARMS
+    )
+    attempts = max(1, int(os.environ.get(sdes_keyframe_probe.ATTEMPTS_ENV) or 2))
+    sink = RtspSink()
+    n = 0
+    try:
+        print("\n==== SDES KEYFRAME PROBE (measurement) ====", flush=True)
+        print(
+            f"  cameras: {[labels.get(c.get(CONF_ID)) for c in targets]}  arms: {arms}"
+        )
+        for arm in arms:
+            for cam in targets:
+                dc = client.get_device_client(cam)
+                label = labels.get(cam.get(CONF_ID))
+                entry = _entry_for(report, cam)
+                for attempt in range(1, attempts + 1):
+                    await _wait_until(cooldown_until.get(dc.device_id, 0.0), label)
+                    n += 1
+                    print(
+                        f"  {label} arm={arm} attempt {attempt}: opening the live serve"
+                        f" ({time.strftime('%H:%M:%SZ', time.gmtime())})...",
+                        flush=True,
+                    )
+                    res = await sdes_keyframe_probe.probe_sdes_keyframes(
+                        dc, sink, stream_name=f"skfp_{n}", arm=arm
+                    )
+                    res["camera"] = label
+                    res["attempt"] = attempt
+                    res["utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    cooldown_until[dc.device_id] = time.monotonic() + args.cooldown
+                    for ln in sdes_keyframe_probe.summary_lines(res):
+                        print("    " + ln, flush=True)
+                    if entry is not None:
+                        entry.setdefault("sdes_keyframe_probe", []).append(res)
+                    report["partial"] = True
+                    _write_report(report, args, quiet=True)
+                    if res.get("verdict") == "OK":
+                        break
+    finally:
+        sink.close()
+
+
+async def _slot_pass(
+    client, cameras: list, labels: dict, report: dict, args, cooldown_until: dict
+) -> None:
+    """Advisory measurement pass: does a cancelled open free the camera's
+    viewer slot (scripts/slot_release_probe.py)? Results go on
+    ``report["slot_release_probe"]``."""
+    wanted = slot_release_probe.parse_cameras(
+        os.environ.get(slot_release_probe.CAMERAS_ENV) or "A000088#1,A001064#1"
+    )
+    targets = _pick(cameras, labels, wanted)
+    arms = slot_release_probe.parse_arms(
+        os.environ.get(slot_release_probe.ARMS_ENV) or ""
+    )
+    reps = max(1, int(os.environ.get(slot_release_probe.REPS_ENV) or 2))
+    rest = float(os.environ.get(slot_release_probe.REST_ENV) or 20.0)
+    plan = slot_release_probe.schedule(arms, reps, targets)
+    results = report.setdefault("slot_release_probe", [])
+    print("\n==== SLOT RELEASE PROBE (measurement) ====", flush=True)
+    print(
+        f"  cameras: {[labels.get(c.get(CONF_ID)) for c in targets]}  arms: {arms}"
+        f"  reps: {reps}  trials: {len(plan)}"
+    )
+    for rep, arm, cam in plan:
+        dc = client.get_device_client(cam)
+        label = labels.get(cam.get(CONF_ID))
+        await _wait_until(cooldown_until.get(dc.device_id, 0.0), label)
+        sdes = label.split("#")[0] != "A000088"
+        utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        res = await slot_release_probe.run_trial(dc, arm, sdes=sdes)
+        res.update({"camera": label, "rep": rep, "utc": utc})
+        cooldown_until[dc.device_id] = time.monotonic() + rest
+        print("  " + slot_release_probe.trial_line(f"{utc} {label}", res), flush=True)
+        results.append(res)
+        report["partial"] = True
+        _write_report(report, args, quiet=True)
+
+
+async def _ptz_preset_pass(
+    client, cameras: list, labels: dict, report: dict, args, cooldown_until: dict
+) -> None:
+    """Advisory measurement pass: PTZ presets (scripts/ptz_preset_probe.py).
+    MOVES THE CAMERA. One attempt; an H.265 session (no stills) is retried
+    once. Result on ``report["ptz_preset_probe"]``."""
+    wanted = slot_release_probe.parse_cameras(
+        os.environ.get(ptz_preset_probe.CAMERA_ENV) or "A001064#1"
+    )
+    targets = _pick(cameras, labels, wanted)[:1]
+    sink = RtspSink()
+    try:
+        print(
+            "\n==== PTZ PRESET PROBE (measurement, moves the camera) ====", flush=True
+        )
+        for cam in targets:
+            dc = client.get_device_client(cam)
+            label = labels.get(cam.get(CONF_ID))
+            for attempt in (1, 2):
+                await _wait_until(cooldown_until.get(dc.device_id, 0.0), label)
+                utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                print(f"  {label} attempt {attempt} ({utc})...", flush=True)
+                res = await ptz_preset_probe.probe_ptz_presets(
+                    dc, sink, stream_name=f"ptzp_{attempt}"
+                )
+                res.update({"camera": label, "attempt": attempt, "utc": utc})
+                cooldown_until[dc.device_id] = time.monotonic() + 30.0
+                for ln in ptz_preset_probe.summary_lines(res):
+                    print("    " + ln, flush=True)
+                report.setdefault("ptz_preset_probe", []).append(res)
+                report["partial"] = True
+                _write_report(report, args, quiet=True)
+                if res.get("verdict") != "NO_STILLS":
+                    break
+    finally:
+        sink.close()
+
+
 async def _run(args) -> int:
     creds = load_credentials()
     report: dict = {
@@ -1932,6 +2112,18 @@ async def _run(args) -> int:
 
             if _keyframe_probe_on():
                 await _keyframe_pass(client, selected, report, args, cooldown_until)
+
+            labels = _model_labels(client, cameras)
+            if _env_on(SDES_KEYFRAME_PROBE_ENV):
+                await _sdes_keyframe_pass(
+                    client, selected, labels, report, args, cooldown_until
+                )
+            if _env_on(SLOT_PROBE_ENV):
+                await _slot_pass(client, selected, labels, report, args, cooldown_until)
+            if _env_on(PTZ_PRESET_PROBE_ENV):
+                await _ptz_preset_pass(
+                    client, selected, labels, report, args, cooldown_until
+                )
 
             # After every camera, so rotating the token cannot disturb a stream.
             report["token_refresh"] = await _check_token_refresh(client)
