@@ -2258,7 +2258,7 @@ def _turn_relay_record(allocation, host, port, username, password):
     ``username:realm:password``.
     """
     relay_ip, relay_port, realm, nonce = allocation
-    key = _hashlib_mod.md5(username + b":" + realm + b":" + password).digest()
+    key = _hashlib_mod.md5(username + b":" + realm + b":" + password).digest()  # nosec B324  # TURN long-term credential key is MD5 by RFC 8489 section 9.2.2
     return (relay_ip, relay_port, realm, nonce, host, port, key, username)
 
 
@@ -2363,7 +2363,7 @@ def turn_allocate_udp(_ta_sock, _ta_host, _ta_port, _ta_user, _ta_pass, stray=No
 
     # Step 2: authenticated Allocate
     _tid2 = os.urandom(12)
-    _key_ta = _ha.md5(_ta_user + b":" + _realm_ta + b":" + _ta_pass).digest()
+    _key_ta = _ha.md5(_ta_user + b":" + _realm_ta + b":" + _ta_pass).digest()  # nosec B324  # TURN long-term credential key is MD5 by RFC 8489 section 9.2.2
     _b2 = (
         _stun_attr(0x0006, _ta_user)  # USERNAME
         + _stun_attr(0x0014, _realm_ta)  # REALM
@@ -3671,7 +3671,7 @@ def _is_self_transport_address(ip, port, *, local_ip, public_ip, own_ports):
     """
     if not ip:
         return False
-    if ip in {"127.0.0.1", "0.0.0.0", local_ip}:
+    if ip in {"127.0.0.1", "0.0.0.0", local_ip}:  # nosec B104  # a membership test against local addresses, not a bind
         return True
     if public_ip and ip == public_ip:
         return port is None or port in set(own_ports or ())
@@ -6810,13 +6810,13 @@ async def _sdes_open_allocate_ports(self, ps: _SdesOpenState) -> None:
 
     ps._audio_sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
     _widen_media_rcvbuf(ps._audio_sock, "audio", self.device_id)
-    ps._audio_sock.bind(("0.0.0.0", 0))
+    ps._audio_sock.bind(("0.0.0.0", 0))  # nosec B104  # camera media arrives on whichever interface routes it; UDP, SRTP-protected
     ps.audio_port = ps._audio_sock.getsockname()[1]
     ps._cl(ps._audio_sock.close)  # also unblocks the bridge thread's recv on cleanup
 
     ps._video_sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
     _widen_media_rcvbuf(ps._video_sock, "video", self.device_id)
-    ps._video_sock.bind(("0.0.0.0", 0))
+    ps._video_sock.bind(("0.0.0.0", 0))  # nosec B104  # camera media arrives on whichever interface routes it; UDP, SRTP-protected
     ps.video_port = ps._video_sock.getsockname()[1]
     ps._cl(ps._video_sock.close)
 
@@ -7318,7 +7318,7 @@ async def _sdes_open_write_ffmpeg_sdp_and_send_webrtcreq(
         ts=ps.ts,
         audio_port=ps.audio_port,
         video_port=ps.video_port,
-        conn_ip="0.0.0.0",
+        conn_ip="0.0.0.0",  # nosec B104  # the SDP connection address handed to ffmpeg, not a bind
         session_name="aidot-sdes-rx",
     )
 

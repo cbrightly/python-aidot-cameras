@@ -4935,7 +4935,6 @@ async def _dtls_open_ice_candidates_and_connect(
             next_seq=self._next_dseq,
         )
     )
-    return None
 
 
 async def _release_unused_capture(fh, output_path) -> None:

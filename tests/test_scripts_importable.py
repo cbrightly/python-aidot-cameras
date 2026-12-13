@@ -22,6 +22,7 @@ ARGPARSE_SCRIPTS = [
     "sdes_validate.py",
     "go2rtc_serve.py",
     "sdes_soak_monitor.py",
+    "code_health.py",
 ]
 
 

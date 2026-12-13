@@ -206,3 +206,33 @@ not the index, and reports the worktree's files as if they were tracked.
 
 A test that flakes twice gets quarantined immediately rather than being left
 to erode trust in the tier.
+
+## Code health: security and simplification checks
+
+Added 2026-12-13, when the hand-run security review and simplification pass
+were found to have lapsed (the last simplification landed in 1.1.0).
+`.github/workflows/code-health.yml` runs on every pull request, every push to
+main and weekly; `codeql.yml` adds GitHub's CodeQL.
+
+- **Security, blocking.** `bandit` at medium severity and confidence over
+  `aidot_cameras/`, and `pip-audit` over the dependencies a fresh install
+  resolves to. A finding is fixed, or, when it is a false positive, accepted
+  with `# nosec <id>  # <reason>` on its line (keep the mode or call on its
+  own line, so `ruff format` cannot move the comment away from it). Skips that
+  apply everywhere live in `[tool.bandit]` in `pyproject.toml`, each with its
+  reason. Baseline on 2026-12-13: 18 findings, all triaged as protocol
+  requirements (AES-ECB, the MD5 TURN key, wildcard UDP binds for media and
+  discovery) or bandit false positives (pycryptodome read as pyCrypto).
+- **Simplify, report only.** `scripts/code_health.py` reports the functions a
+  change pushes over cyclomatic complexity 20 or makes more complex, and new
+  dead code from `vulture` at 80% confidence, against the pull request's base;
+  the weekly run lists everything. Names vulture cannot see used go in
+  `scripts/vulture_allowlist.py` with their reason; real dead code is removed.
+
+```bash
+pip install bandit pip-audit radon vulture
+bandit -c pyproject.toml -r aidot_cameras --severity-level medium --confidence-level medium
+python scripts/code_health.py --base origin/main --paths aidot_cameras \
+  --exclude aidot_cameras/_vendor --allowlist scripts/vulture_allowlist.py
+```
+

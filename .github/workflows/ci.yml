@@ -36,8 +36,10 @@ jobs:
       - run: pip install ruff
       # Run the project's real linter (configured in pyproject.toml). Baseline
       # is clean, so this must pass.
+      # github format: each finding is annotated on its line in the pull
+      # request's diff, so the review is read where the code is.
       - name: Ruff lint
-        run: ruff check .
+        run: ruff check --output-format=github .
 
   # Type-check is informational only: the codebase is not yet fully typed, so
   # mypy is run for visibility (errors appear in the job log) but never fails

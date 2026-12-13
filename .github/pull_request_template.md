@@ -21,6 +21,7 @@ Camera models tested on:
 - [ ] `pytest tests/ --ignore=tests/e2e` passes
 - [ ] `pytest tests/e2e -m e2e` passes (needed for media, publish or session changes)
 - [ ] `ruff check .` passes, and `ruff format --check` on the files you changed
+- [ ] Code health: the security job is green, and anything the simplify report lists for this change is fixed or explained below
 - [ ] Tested on real cameras (describe below)
 
 <!-- A single clean session proves little on these cameras. Say how many

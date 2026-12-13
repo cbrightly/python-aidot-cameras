@@ -13,6 +13,7 @@ cameras**. This document is the setup and the operating procedure for that.
 | Trigger | Workflow | Where it runs | Blocks a release? |
 | --- | --- | --- | --- |
 | every push / PR | `ci.yml` (`test`, `e2e`, ...) | GitHub-hosted | via `publish.yml`'s `test` job |
+| every PR, push to main, weekly | `code-health.yml` (security, simplify report), `codeql.yml` | GitHub-hosted | security must be green to merge; the simplify report never blocks |
 | release published, manual dispatch | `live-validate.yml` **in the private repo** `python-aidot-cameras-ci` | **self-hosted, on the camera LAN** | yes, via a commit status |
 | release published | `publish.yml` -> `live-gate` -> `publish` | GitHub-hosted | **this is the gate** |
 

@@ -54,7 +54,7 @@ _DISCOVER_SLOW = 120  # slow maintenance cadence once stable
 _DISCOVER_FAST_ROUNDS = 5
 _DISCOVER_PORT = 6666
 #: Upstream's single socket: bound to any address, sent to the global broadcast.
-_FALLBACK = ("0.0.0.0", "255.255.255.255")
+_FALLBACK = ("0.0.0.0", "255.255.255.255")  # nosec B104  # LAN discovery listens for broadcast replies on any interface
 
 #: Send errors that mean "this socket's source address or interface is gone",
 #: not "the network is busy": the socket is replaced on the next round.
@@ -161,7 +161,7 @@ class InterfaceBroadcastProtocol(_UpstreamBroadcastProtocol):
         self._broadcast_addr = broadcast_addr
         #: The local address this socket is bound to ("0.0.0.0" for the
         #: single-socket fallback); set by the sweep that binds it.
-        self.bind_ip = "0.0.0.0"
+        self.bind_ip = "0.0.0.0"  # nosec B104  # records the fallback socket's bind address; LAN discovery
         #: Set when a send fails in a way that means the bound address or
         #: interface is gone; the sweep replaces the socket on its next round.
         self.stale = False

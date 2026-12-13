@@ -191,7 +191,18 @@ ignore = [
 "__init__.py" = ["F401"]
 # device_client.py re-exports from camera.client mid-file (avoids a circular import).
 "**/device_client.py" = ["F401", "E402"]
+# A vulture allowlist: bare names that count as uses, never imported or run.
+"scripts/vulture_allowlist.py" = ["F821", "B018"]
 # Inherited ffmpeg streaming engine is process-based (Popen / subprocess poll /
 # SDP file write); a full non-blocking refactor needs on-device testing. The
 # engine is split across several camera/* modules, so this applies package-wide.
 "aidot_cameras/camera/*.py" = ["ASYNC110", "ASYNC220", "ASYNC221", "ASYNC230"]
+
+[tool.bandit]
+# Security gate (.github/workflows/code-health.yml): medium severity and
+# confidence and above fail the build. Each accepted finding carries an inline
+# "# nosec <id>  # <reason>" on its line; vendored code is not ours to change.
+exclude_dirs = ["aidot_cameras/_vendor", "tests", "scripts"]
+# B413: bandit cannot tell pycryptodome (maintained, pinned in dependencies)
+# from the abandoned pyCrypto; both import as "Crypto".
+skips = ["B413"]

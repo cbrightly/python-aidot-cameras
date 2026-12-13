@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Report the complexity and dead code a change adds, against a baseline.
+
+The simplification pass that used to be done by hand (the last one landed in
+1.1.0) had lapsed for five weeks and about 130 commits. This makes the same
+two measurements on every pull request and on a weekly schedule, so drift is
+seen when it happens rather than at the next clean-up.
+
+- Complexity: radon's cyclomatic complexity per function. Many functions on
+  the media paths are far past any sane limit already (the SDES open is about
+  144), so an absolute limit would fail on day one and teach everyone to
+  ignore it. Instead a change is reported when it adds a function above the
+  threshold, or makes one that is already above it worse.
+- Dead code: vulture at a confidence floor. Findings are compared by file and
+  message, without line numbers, as scripts/mypy_new_findings.py does, so code
+  that only moves does not show up as new. False positives that vulture cannot
+  see past (names used only in quoted annotations, callback signatures, public
+  re-exports) are listed with their reason in the allowlist file.
+
+Report only: the exit status is 0 whatever is found, unless --strict.
+
+Usage:
+  code_health.py --base REF [options]   findings HEAD adds against REF
+  code_health.py --full [options]       every finding above the floors
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+_VULTURE = re.compile(
+    r"^(?P<file>[^:]+\.py):(?P<line>\d+): (?P<msg>.*) \((?P<conf>\d+)% confidence"
+)
+
+
+@dataclass(frozen=True)
+class Func:
+    file: str
+    name: str
+    line: int
+    complexity: int
+
+
+@dataclass(frozen=True)
+class Dead:
+    file: str
+    line: int
+    msg: str
+
+
+def _git(*args: str, cwd: str | None = None) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def _excluded(path: str, excludes: list[str]) -> bool:
+    return any(path == e or path.startswith(e.rstrip("/") + "/") for e in excludes)
+
+
+def _py_files(root: str, paths: list[str], excludes: list[str]) -> list[str]:
+    out = []
+    for p in paths:
+        base = Path(root, p)
+        files = [base] if base.is_file() else sorted(base.rglob("*.py"))
+        for f in files:
+            rel = f.relative_to(root).as_posix()
+            if not _excluded(rel, excludes):
+                out.append(rel)
+    return out
+
+
+def functions(root: str, files: list[str]) -> dict[str, Func]:
+    """Every function and method in ``files``, keyed by file and dotted name."""
+    from radon.complexity import cc_visit  # tools-only dependency, imported late
+
+    out: dict[str, Func] = {}
+    for rel in files:
+        path = Path(root, rel)
+        if not path.is_file():
+            continue
+        try:
+            blocks = cc_visit(path.read_text(encoding="utf-8"))
+        except SyntaxError:
+            continue
+        for b in blocks:
+            if b.__class__.__name__ == "Class":
+                continue
+            name = (
+                f"{b.classname}.{b.name}" if getattr(b, "classname", None) else b.name
+            )
+            out[f"{rel}::{name}"] = Func(rel, name, b.lineno, b.complexity)
+    return out
+
+
+def dead_code(
+    root: str, paths: list[str], excludes: list[str], allowlist: str | None, floor: int
+) -> list[Dead]:
+    """vulture's findings at or above ``floor`` percent confidence.
+
+    A path missing from ``root`` (a package the change adds) is skipped. Any
+    other failure to run is raised: read as "no findings", a broken baseline
+    run would report every finding in the head as new.
+    """
+    present = [p for p in paths if Path(root, p).exists()]
+    if not present:
+        return []
+    cmd = [sys.executable, "-m", "vulture", *present]
+    if allowlist:
+        cmd.append(os.path.abspath(allowlist))
+    cmd += ["--min-confidence", str(floor)]
+    if excludes:
+        cmd += ["--exclude", ",".join(excludes)]
+    res = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+    if res.returncode not in (0, 3):  # 3: dead code found
+        raise RuntimeError(
+            f"vulture failed in {root} (exit {res.returncode}): {res.stderr.strip()}"
+        )
+    out = []
+    for raw in res.stdout.splitlines():
+        m = _VULTURE.match(raw.strip())
+        if m:
+            out.append(Dead(m["file"], int(m["line"]), m["msg"]))
+    return out
+
+
+def new_dead(base: list[Dead], head: list[Dead]) -> list[Dead]:
+    seen = Counter((d.file, d.msg) for d in base)
+    added = []
+    for d in head:
+        if seen[(d.file, d.msg)]:
+            seen[(d.file, d.msg)] -= 1
+        else:
+            added.append(d)
+    return added
+
+
+def worse_functions(
+    base: dict[str, Func], head: dict[str, Func], threshold: int
+) -> list[tuple[Func, int | None]]:
+    """Head functions above ``threshold`` that are new or more complex than in base."""
+    out = []
+    for key, f in head.items():
+        if f.complexity <= threshold:
+            continue
+        before = base.get(key)
+        if before is None or f.complexity > before.complexity:
+            out.append((f, before.complexity if before else None))
+    return sorted(out, key=lambda t: -t[0].complexity)
+
+
+def _annotate(file: str, line: int, title: str, msg: str) -> None:
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::warning file={file},line={line},title={title}::{msg}")
+
+
+def _emit(lines: list[str]) -> None:
+    text = "\n".join(lines) + "\n"
+    sys.stdout.write(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+
+def run_diff(args: argparse.Namespace) -> int:
+    from radon.complexity import cc_rank
+
+    # Where HEAD left the base branch, so changes made on the base since then
+    # are not counted against this one.
+    base = _git("merge-base", args.base, "HEAD").strip()
+    changed = [
+        p
+        for p in _git("diff", "--name-only", "--diff-filter=AMR", base, "HEAD").split()
+        if p.endswith(".py")
+        and any(p == q or p.startswith(q.rstrip("/") + "/") for q in args.paths)
+        and not _excluded(p, args.exclude)
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        base_root = os.path.join(tmp, "base")
+        _git("worktree", "add", "--detach", "-q", base_root, base)
+        try:
+            worse = worse_functions(
+                functions(base_root, changed), functions(".", changed), args.threshold
+            )
+            added = new_dead(
+                dead_code(
+                    base_root, args.paths, args.exclude, args.allowlist, args.floor
+                ),
+                dead_code(".", args.paths, args.exclude, args.allowlist, args.floor),
+            )
+        finally:
+            _git("worktree", "remove", "--force", base_root)
+
+    out = [
+        f"### Code health: {len(worse)} function(s) over complexity {args.threshold} "
+        f"made worse, {len(added)} new dead-code finding(s)",
+        "",
+        f"Against `{args.base}`. Report only; see `scripts/code_health.py`.",
+    ]
+    if worse:
+        out += ["", "| Function | Complexity | Before |", "|---|---|---|"]
+        for f, before in worse:
+            was = "new" if before is None else str(before)
+            out.append(
+                f"| `{f.file}:{f.line}` `{f.name}` | {f.complexity} "
+                f"({cc_rank(f.complexity)}) | {was} |"
+            )
+            _annotate(
+                f.file,
+                f.line,
+                "complexity",
+                f"{f.name}: complexity {f.complexity} ({cc_rank(f.complexity)}), "
+                f"{'new' if before is None else f'was {before}'}",
+            )
+    if added:
+        out += ["", "```"]
+        for d in added:
+            out.append(f"{d.file}:{d.line}: {d.msg}")
+            _annotate(d.file, d.line, "dead code", d.msg)
+        out.append("```")
+    _emit(out)
+    return 1 if args.strict and (worse or added) else 0
+
+
+def run_full(args: argparse.Namespace) -> int:
+    from radon.complexity import cc_rank
+
+    files = _py_files(".", args.paths, args.exclude)
+    funcs = sorted(
+        (f for f in functions(".", files).values() if f.complexity > args.threshold),
+        key=lambda f: -f.complexity,
+    )
+    grades = Counter(cc_rank(f.complexity) for f in functions(".", files).values())
+    dead = dead_code(".", args.paths, args.exclude, args.allowlist, args.floor)
+    out = [
+        "### Code health: full report",
+        "",
+        "Functions by complexity grade: "
+        + ", ".join(f"{g} {grades[g]}" for g in "ABCDEF"),
+        "",
+        f"#### {len(funcs)} function(s) over complexity {args.threshold}",
+        "",
+        "| Function | Complexity |",
+        "|---|---|",
+    ]
+    out += [
+        f"| `{f.file}:{f.line}` `{f.name}` | {f.complexity} ({cc_rank(f.complexity)}) |"
+        for f in funcs[: args.top]
+    ]
+    if len(funcs) > args.top:
+        out.append(f"| ... and {len(funcs) - args.top} more | |")
+    out += ["", f"#### {len(dead)} dead-code finding(s) at {args.floor}%+", ""]
+    if dead:
+        out += ["```", *(f"{d.file}:{d.line}: {d.msg}" for d in dead), "```"]
+    _emit(out)
+    return 1 if args.strict and (funcs or dead) else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--base", help="git ref to compare HEAD against")
+    mode.add_argument("--full", action="store_true", help="report every finding")
+    ap.add_argument("--paths", nargs="+", required=True, help="package dirs to scan")
+    ap.add_argument("--exclude", nargs="*", default=[], help="paths to skip")
+    ap.add_argument("--allowlist", help="vulture allowlist (whitelist) file")
+    ap.add_argument("--threshold", type=int, default=20, help="complexity limit (C=20)")
+    ap.add_argument("--floor", type=int, default=80, help="vulture min confidence")
+    ap.add_argument("--top", type=int, default=30, help="rows in the full report")
+    ap.add_argument("--strict", action="store_true", help="exit 1 on any finding")
+    args = ap.parse_args(argv)
+    return run_full(args) if args.full else run_diff(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

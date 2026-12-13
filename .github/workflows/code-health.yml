@@ -1,0 +1,81 @@
+name: Code health
+
+# Automated stand-ins for the security review and simplification pass that
+# were done by hand and had lapsed (the last simplification landed in 1.1.0,
+# five weeks and about 130 commits before this workflow).
+#
+# - Security (blocking): bandit at medium severity and confidence, and an
+#   audit of the dependencies a user's install resolves to. A false positive
+#   is accepted only with "# nosec <id>  # <reason>" on its line, or a skip
+#   with its reason in [tool.bandit] in pyproject.toml.
+# - Simplify (report only): complexity a change adds and new dead code,
+#   against the pull request's base (scripts/code_health.py). The weekly run
+#   reports everything.
+#
+# Static analysis by GitHub's CodeQL runs in codeql.yml.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # Weekly, so a new advisory against a dependency is found without waiting
+  # for the next change. A failed scheduled run notifies the repository owner.
+  schedule:
+    - cron: "23 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security:
+    name: Security (bandit, dependency audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1      # v7.0.1 (node24)
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0 (node24)
+        with:
+          python-version: "3.14"
+      - run: pip install bandit==1.9.4 pip-audit==2.10.1
+      - name: Bandit (medium severity and confidence and above)
+        run: >-
+          bandit -c pyproject.toml -r aidot_cameras
+          --severity-level medium --confidence-level medium
+          -f custom --msg-template
+          "::error file={relpath},line={line},title=bandit {test_id}::{msg}
+          Fix it; if it is a false positive, put '# nosec {test_id}  # <why>' on the line."
+      - name: Audit the dependencies an install resolves to
+        run: |
+          python -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/pip" install -q .
+          site=$("$RUNNER_TEMP/audit/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+          pip-audit --path "$site" --progress-spinner off --desc on
+
+  simplify:
+    name: Simplify report (complexity, dead code; informational)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1      # v7.0.1 (node24)
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0 (node24)
+        with:
+          python-version: "3.14"
+      - run: pip install radon==6.0.1 vulture==2.16
+      - name: Report
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -- --paths aidot_cameras --exclude aidot_cameras/_vendor \
+            --allowlist scripts/vulture_allowlist.py
+          case "$EVENT:$BASE" in
+            schedule:*|workflow_dispatch:*|*:|*:0000000000000000000000000000000000000000)
+              python scripts/code_health.py --full "$@" ;;
+            *)
+              python scripts/code_health.py --base "$BASE" "$@" ;;
+          esac
