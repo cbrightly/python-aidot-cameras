@@ -704,13 +704,16 @@ async def _audio_probe(
 
     - A DTLS recording carries an ``aac`` track (the in-process mux encodes
       the camera's A-law to AAC). ffmpeg decodes it directly.
-    - An SDES recording is ffmpeg's own ``-c copy`` of the camera's RTP into
-      MPEG-TS, and MPEG-TS has no stream type for G.711 - so the audio lands
-      as an unlabelled private data stream (``bin_data``) that no player can
-      decode. The bytes are the camera's A-law (payload type 8) or mu-law
-      (payload type 0) as sent, 8000 per second; this pulls that stream out
-      and decodes it as such, choosing the law from ``audio_pt`` - what the
-      session negotiated - rather than guessing from the bytes.
+    - An SDES recording has one too, now that the bridge encodes a live
+      recording's audio. Before it did, the recording was ffmpeg's own
+      ``-c copy`` of the camera's RTP into MPEG-TS, and MPEG-TS has no
+      stream type for G.711 - so the audio landed as an unlabelled private
+      data stream (``bin_data``) that no player can decode, and a library
+      older than that still writes it. The bytes are the camera's A-law
+      (payload type 8) or mu-law (payload type 0) as sent, 8000 per second;
+      this pulls that stream out and decodes it as such, choosing the law
+      from ``audio_pt`` - what the session negotiated - rather than guessing
+      from the bytes.
 
     Returns ``audio_codec``, ``audio_seconds``, ``audio_mean_dbfs``,
     ``audio_peak_dbfs`` and ``audio_negotiated``; ``audio_error`` when the

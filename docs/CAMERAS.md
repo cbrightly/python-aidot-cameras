@@ -882,11 +882,14 @@ so the camera paces the app's sessions some other way; transport-cc feedback,
 a REMB cap and the iOS client class were each tried without effect (details in
 the CHANGELOG under 1.0.0rc65 and rc66).
 
-**An SDES `.ts` carries the G.711 audio as an unlabelled data stream**, not an
-audio track, so a player sees video only. A caller converting the file must
-rebuild the A-law from that stream by timestamp, with silence in its holes:
-copying the bytes straight through left the sound 1.2 s ahead of the picture
-over a 25 s clip (A001064, 2026-10-27). A DTLS `.ts` carries AAC.
+**The `.ts` of a recording played back over SDES carries the G.711 audio as an
+unlabelled data stream**, not an audio track, so a player sees video only. A
+caller converting the file must rebuild the A-law from that stream by
+timestamp, with silence in its holes: copying the bytes straight through left
+the sound 1.2 s ahead of the picture over a 25 s clip (A001064, 2026-10-27).
+A live recording to `.ts` carries AAC on either transport - over SDES the
+bridge encodes it, as it does for MP4 and MOV - so only playback, whose audio
+timing that data stream holds, is left in this shape.
 
 ## Local (LAN-direct) streaming
 

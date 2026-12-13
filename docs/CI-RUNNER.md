@@ -75,11 +75,13 @@ PASS is this:
   picture, half a second or longer under 10% luma; reported, not gated - a
   camera facing a dark room is not a code defect).
 - **Audio, measured and reported, advisory.** The recording's audio is decoded
-  and its duration and level go in the report. A DTLS recording carries an
-  AAC track; an SDES recording is ffmpeg's `-c copy` into MPEG-TS, which has
-  no stream type for G.711, so the camera's audio sits in it as an unlabelled
-  data stream - the probe pulls those bytes out and decodes them as A-law or
-  mu-law according to the payload type the session negotiated. Each attempt
+  and its duration and level go in the report. A recording carries an AAC
+  track on either transport: the DTLS mux encodes the camera's G.711, and so
+  does the SDES bridge. Before that was so for SDES, its recording was
+  ffmpeg's `-c copy` into MPEG-TS, which has no stream type for G.711 and
+  left the audio in it as an unlabelled data stream; the probe still reads
+  that shape, pulling the bytes out and decoding them as A-law or mu-law
+  according to the payload type the session negotiated. Each attempt
   gets an audio verdict: `PASS` (at least a second decoded), `SILENT`
   (decoded, but the peak never rose above -60 dBFS: digital zero, which every
   counter is happy with and a listener hears nothing of), `NONE` (the session
