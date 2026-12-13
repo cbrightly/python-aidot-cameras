@@ -1155,6 +1155,25 @@ def _should_direct_publish(
     )
 
 
+def _recording_audio_is_encoded(record_to, capture, sd_playback) -> bool:
+    """Whether a recording's audio is encoded to AAC rather than copied.
+
+    The cameras send G.711, and stream-copied into MPEG-TS that is a private
+    data stream no reader takes for audio. So a live recording that ends up
+    in MPEG-TS has its audio encoded: the capture of an MP4 or QuickTime
+    target (``capture``), and a ``.ts`` target itself. Any other container
+    the caller named is a plain copy, which is what it asked for. So is a
+    played SD recording: its file is re-timed stream by stream afterwards
+    (``SdesSession._retime_playback``), and a mixed audio track is not on the
+    recording's clock.
+    """
+    from .recording import is_ts_path
+
+    if sd_playback is not None:
+        return False
+    return capture is not None or bool(record_to and is_ts_path(record_to))
+
+
 async def _sdes_recording_target(device_id, output_path, rtsp_push_url):
     """Where the SDES ffmpeg records ``output_path``: ``(path, capture)``.
 
@@ -9427,11 +9446,9 @@ class _SdesOpenMixin:
             ),
             # A recording's first seconds are the clip, not probe overhead.
             keep_probe_packets=ps.sd_playback is not None,
-            # A live recording's capture carries AAC so the copy into MP4 has
-            # sound. A played SD recording is left a plain copy: its .ts is
-            # re-timed stream by stream afterwards (SdesSession._retime_playback)
-            # and a mixed audio track is not on the recording's clock.
-            capture_audio_aac=_capture is not None and ps.sd_playback is None,
+            capture_audio_aac=_recording_audio_is_encoded(
+                _record_to, _capture, ps.sd_playback
+            ),
         )
 
         # Audio matters even more than video here.  A multi-PT m-line makes ffmpeg

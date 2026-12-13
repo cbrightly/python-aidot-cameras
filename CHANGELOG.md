@@ -15,12 +15,13 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   only the no-media grace (to 30, say, for a slow battery camera) left the
   copy below it and switched the early abandon on at 20 s. Unset, the
   no-probe grace now follows the no-media grace whatever that is set to.
-- **A live recording to MP4 or MOV from an SDES camera has its sound.** The
-  capture the recording is remuxed from copied the camera's G.711 audio into
-  MPEG-TS, where it is kept only as a private data stream and lost in the
-  remux, so the file was video-only. The capture's audio is now encoded to
-  AAC, the way the live serve's is. A recording straight to `.ts`, and one of
-  SD-card playback, are unchanged (still a plain copy).
+- **A live recording to MP4, MOV or `.ts` from an SDES camera has its
+  sound.** The camera's G.711 audio was copied into MPEG-TS, where it is kept
+  only as a private data stream no player reads: a `.ts` recording played
+  silent, and an MP4 or MOV one, which is remuxed from an MPEG-TS capture,
+  had no audio track at all. The audio is now encoded to AAC, the way the
+  live serve's is. A recording to any other container, and one of SD-card
+  playback, are unchanged (still a plain copy).
 - **Playing an SD recording no longer becomes the session controls ride.**
   A session from the public open was noted for controls and snapshots whatever
   it carried. While a recording played, a snapshot was a frame of the

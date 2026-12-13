@@ -156,8 +156,11 @@ def test_the_open_records_to_the_capture_and_hands_it_to_the_session():
     (build,) = calls_to(tree, "_build_sdes_serve_cmd")
     kw = {k.arg: ast.unparse(k.value) for k in build.keywords}
     assert kw["output_path"] == "_record_to"
-    # Audio is encoded for a live recording's capture, not a played one's.
-    assert kw["capture_audio_aac"] == "_capture is not None and ps.sd_playback is None"
+    # Whether the audio is encoded is decided from where the recording goes.
+    assert (
+        kw["capture_audio_aac"]
+        == "_recording_audio_is_encoded(_record_to, _capture, ps.sd_playback)"
+    )
     (session,) = calls_to(tree, "SdesSession")
     kw = {k.arg: ast.unparse(k.value) for k in session.keywords}
     assert kw["recording_capture"] == "_capture"
@@ -465,3 +468,27 @@ def test_g711_copied_into_the_capture_is_lost_which_is_why_it_is_encoded(tmp_pat
     # private data stream and the MP4 comes out with no audio track at all.
     # If this ever starts passing audio through, the encode can be dropped.
     assert _record_g711_source(tmp_path, capture_audio_aac=False) == []
+
+
+@pytest.mark.parametrize(
+    "record_to, capture, playback, encoded",
+    [
+        # Live, into MPEG-TS: the capture of an MP4/MOV target, or a .ts one.
+        ("/r/clip.mp4.ts", "/r/clip.mp4.ts", None, True),
+        ("/r/clip.ts", None, None, True),
+        ("/r/CLIP.TS", None, None, True),
+        # Another container the caller named carries G.711 as it is.
+        ("/r/clip.mkv", None, None, False),
+        # A played SD recording is re-timed stream by stream afterwards.
+        ("/r/clip.mp4.ts", "/r/clip.mp4.ts", object(), False),
+        ("/r/clip.ts", None, object(), False),
+        # No recording at all.
+        (None, None, None, False),
+    ],
+)
+def test_a_live_recording_into_mpegts_has_its_audio_encoded(
+    record_to, capture, playback, encoded
+):
+    from aidot_cameras.camera.sdes_open import _recording_audio_is_encoded
+
+    assert _recording_audio_is_encoded(record_to, capture, playback) is encoded

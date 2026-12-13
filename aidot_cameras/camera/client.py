@@ -1197,9 +1197,10 @@ def _build_sdes_serve_cmd(
     pipe in testing).  The RTSP push uses the SAME silence-base mix, for a second
     reason as well as the sparse-battery one: it publishes G.711 otherwise, and
     fMP4/MSE cannot carry G.711, so browsers on the MSE path heard nothing.
-    File recording is -c copy, except the MPEG-TS capture of a live MP4 or
-    QuickTime recording (``capture_audio_aac``), whose audio is encoded the
-    same way: G.711 copied into MPEG-TS is not readable as audio."""
+    File recording is -c copy, except a live recording that ends up in
+    MPEG-TS (``capture_audio_aac``: a ``.ts`` target, or the capture of an MP4
+    or QuickTime one), whose audio is encoded the same way: G.711 copied into
+    MPEG-TS is not readable as audio."""
     # `int()` here truncated every sub-second bound to `-t 0`, which asks ffmpeg
     # for no output at all. Keep whole seconds whole so the common case stays
     # readable, and let a fractional bound through as itself.
@@ -1277,13 +1278,14 @@ def _build_sdes_serve_cmd(
             rtsp_push_url,
         ]
     elif output_path and capture_audio_aac:
-        # The MPEG-TS capture of a live MP4/QuickTime recording. The camera's
-        # audio is G.711, and stream-copied into MPEG-TS that is a private
-        # data stream no reader takes for audio ("is muxed as a private data
-        # stream and may not be recognized upon reading"): the copy into the
-        # target then found no audio and every such recording was silent. So
-        # the capture's audio is encoded, with the serve's own silence-base
-        # mix - a battery camera's sparse audio must not hold the file up.
+        # A live recording into MPEG-TS: a .ts target, or the capture of an
+        # MP4/QuickTime one. The camera's audio is G.711, and stream-copied
+        # into MPEG-TS that is a private data stream no reader takes for
+        # audio ("is muxed as a private data stream and may not be recognized
+        # upon reading"): the file played silent, and the copy into an MP4
+        # target found no audio at all. So the audio is encoded, with the
+        # serve's own silence-base mix - a battery camera's sparse audio must
+        # not hold the file up.
         dest_args = [
             *_aac_silence_mix_args(audio_gain_db),
             *time_args,
@@ -1292,8 +1294,8 @@ def _build_sdes_serve_cmd(
             output_path,
         ]
     elif output_path:
-        # Any other file recording (a .ts or another container the caller
-        # named, a played SD recording) is a plain copy of the narrowed SDP.
+        # Any other file recording (another container the caller named, a
+        # played SD recording) is a plain copy of the narrowed SDP.
         dest_args = ["-c", "copy", *time_args, output_path]
     else:
         dest_args = [*time_args, "-f", "null", "/dev/null"]
