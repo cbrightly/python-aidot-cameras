@@ -8,11 +8,14 @@ name: Code health
 #   audit of the dependencies a user's install resolves to. A false positive
 #   is accepted only with "# nosec <id>  # <reason>" on its line, or a skip
 #   with its reason in [tool.bandit] in pyproject.toml.
-# - Simplify (report only): complexity a change adds and new dead code,
-#   against the pull request's base (scripts/code_health.py). The weekly run
-#   reports everything.
+# - Simplify (report only): complexity a change adds, new dead code, and new
+#   handlers that absorb a cancellation in a coroutine, against the pull
+#   request's base (scripts/code_health.py). The weekly run reports
+#   everything.
 #
-# Static analysis by GitHub's CodeQL runs in codeql.yml.
+# Static analysis by GitHub's CodeQL runs in codeql.yml; the lint rules that
+# find likely logic errors are in ruff's selection in pyproject.toml, and the
+# changed lines no test ran are reported by ci.yml's unit job.
 
 on:
   pull_request:

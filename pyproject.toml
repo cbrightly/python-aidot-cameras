@@ -168,7 +168,20 @@ extend-exclude = ["aidot_cameras/_vendor"]
 [tool.ruff.lint]
 # High-signal rules only; opinionated style (quotes, trailing commas, missing
 # annotations/docstrings, magic values) is intentionally left to the formatter.
-select = ["F", "E4", "E7", "E9", "W", "B", "ASYNC", "RUF", "UP", "SIM", "PIE", "RET", "PERF"]
+select = [
+    "F", "E4", "E7", "E9", "W", "B", "ASYNC", "RUF", "UP", "SIM", "PIE", "RET", "PERF",
+    # Likely logic errors rather than style: pylint's error class, its
+    # warnings for statements that do nothing or cannot be meant (an exception
+    # built and not raised, a self-assignment, a comparison with itself or of
+    # two constants, an assert on a non-empty tuple or string, a loop "else"
+    # with no break, a lock made and dropped in a "with"), and misuse of the
+    # logging API.
+    "PLE", "LOG", "G010", "G101", "G202",
+    "PLW0120", "PLW0127", "PLW0128", "PLW0129", "PLW0131", "PLW0133", "PLW0177",
+    "PLW0211", "PLW0245", "PLW0406", "PLW0604", "PLW0642", "PLW0711", "PLW1501",
+    "PLW1507", "PLW1508", "PLW2101", "PLW3301",
+    "PLR0124", "PLR0133", "PLR1704",
+]
 ignore = [
     "E501",                                  # line length: formatter's job
     "E701", "E741",                          # multiple-statements / ambiguous name: cosmetic
@@ -186,7 +199,13 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 # E402: tests legitimately import after pytest.importorskip / sys.path setup.
-"tests/**" = ["B", "RUF", "SIM", "PERF", "ASYNC", "PIE", "E731", "E702", "E402"]
+# Bugbear's style rules are off for tests; the ones that find a test which
+# checks nothing (a comparison with no assert, B015) or cannot behave as
+# written stay on.
+"tests/**" = [
+    "B007", "B008", "B009", "B010", "B011", "B017", "B018", "B023", "B905",
+    "RUF", "SIM", "PERF", "ASYNC", "PIE", "E731", "E702", "E402",
+]
 # Re-export modules: imports are intentional public re-exports / back-compat shims.
 "__init__.py" = ["F401"]
 # device_client.py re-exports from camera.client mid-file (avoids a circular import).

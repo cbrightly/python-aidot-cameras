@@ -1,10 +1,14 @@
 name: CodeQL
 
-# GitHub's static analysis, with the security-extended query suite: it traces
-# data from inputs (cloud and MQTT messages, SDP, packets) to sinks such as
-# subprocess arguments and file paths, which bandit's per-line checks cannot.
-# Alerts appear under Security > Code scanning. Vendored code and tests are
-# not analysed.
+# GitHub's static analysis, with the security-and-quality query suite. The
+# security queries trace data from inputs (cloud and MQTT messages, SDP,
+# packets) to sinks such as subprocess arguments and file paths, which
+# bandit's per-line checks cannot. The quality queries look for code that
+# cannot be meant: a call with the wrong number of arguments, a comparison
+# that is always the same, a statement that cannot be reached, a value
+# computed and dropped, an "except BaseException" that does not raise again.
+# Alerts appear under Security > Code scanning; one that is expected is
+# dismissed there with its reason. Vendored code and tests are not analysed.
 
 on:
   pull_request:
@@ -34,7 +38,7 @@ jobs:
         with:
           languages: python
           build-mode: none
-          queries: security-extended
+          queries: security-and-quality
           config: |
             paths:
               - aidot_cameras

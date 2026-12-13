@@ -107,8 +107,10 @@ runs:
     #
     # AIDOT_FAIL_ON_SKIP: a test that skips for a missing tool fails the run
     # instead of passing silently (tests/skip_guard.py).
+    #
+    # coverage.xml is for ci.yml's report of the changed lines no test ran.
     - name: Run unit tests
       shell: sh
       env:
         AIDOT_FAIL_ON_SKIP: "1"
-      run: pytest tests/ -q -m "not e2e and not live" --ignore=tests/e2e --cov=aidot_cameras --cov-report=term-missing --durations=15
+      run: pytest tests/ -q -m "not e2e and not live" --ignore=tests/e2e --cov=aidot_cameras --cov-report=term-missing --cov-report=xml:coverage.xml --durations=15

@@ -207,7 +207,7 @@ not the index, and reports the worktree's files as if they were tracked.
 A test that flakes twice gets quarantined immediately rather than being left
 to erode trust in the tier.
 
-## Code health: security and simplification checks
+## Code health: security, simplification and logic checks
 
 Added 2026-12-13, when the hand-run security review and simplification pass
 were found to have lapsed (the last simplification landed in 1.1.0).
@@ -228,6 +228,25 @@ main and weekly; `codeql.yml` adds GitHub's CodeQL.
   dead code from `vulture` at 80% confidence, against the pull request's base;
   the weekly run lists everything. Names vulture cannot see used go in
   `scripts/vulture_allowlist.py` with their reason; real dead code is removed.
+- **Logic errors, as far as a tool can see them.** No static tool reviews
+  whether changed logic is right; these each catch one kind of wrong:
+  - `ruff` (the blocking Lint job) also selects pylint's error class, its
+    warnings for statements that cannot be meant (an exception built and not
+    raised, a self-assignment, a comparison with itself, a logging call whose
+    arguments do not match its format) and, in tests, a comparison with no
+    `assert` in front of it.
+  - CodeQL runs the `security-and-quality` suite: wrong argument counts,
+    comparisons that are always the same, unreachable statements, values
+    computed and dropped. An expected alert is dismissed on GitHub with its
+    reason.
+  - `scripts/code_health.py` reports a handler a change adds that catches a
+    cancellation in a coroutine and does not raise again. Right when the task
+    waits for something it cancelled itself; wrong when the cancel was for
+    the waiting task, which then carries on (a stop that waits out a backoff
+    sleep was found this way round, twice). Report only.
+  - The unit job reports the changed lines no test ran (`diff-cover` over the
+    job's coverage), annotated on the pull request's diff. Report only. A
+    changed line nothing executes is where a wrong one goes unseen.
 
 ```bash
 pip install bandit pip-audit radon vulture

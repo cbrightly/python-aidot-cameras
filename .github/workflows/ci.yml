@@ -143,6 +143,27 @@ jobs:
       - uses: ./.github/actions/unit-tier
         with:
           upstream: ${{ matrix.upstream }}
+      # The lines a pull request changes that no unit test ran. A static check
+      # cannot say whether changed logic is right; a test can, and a changed
+      # line nothing executes is where a wrong one goes unseen (wiring that is
+      # only ever exercised against a camera, most of all). Report only: the
+      # lines are annotated on the diff and listed in the job summary. The
+      # checkout is the pull request merged into its base, so the two-dot
+      # range from the base is exactly what the pull request changes.
+      - name: Changed lines no test ran (report only)
+        if: github.event_name == 'pull_request' && matrix.upstream == 'resolved' && matrix.python == '3.14'
+        shell: sh
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git fetch --no-tags --depth=1 origin "$BASE"
+          pip install -q diff-cover==12.0.0
+          diff-cover coverage.xml --compare-branch "$BASE" --diff-range-notation .. \
+            --format markdown:diff-cover.md,github-annotations:warning
+          # The summary takes the totals and the per-file line lists; the
+          # source excerpts below them are on the annotations already.
+          awk '/^## aidot_cameras\// {exit} {print}' diff-cover.md >> "$GITHUB_STEP_SUMMARY"
 
   # End-to-end against a FAKE environment: the real client stack (real paho over
   # websockets, real aiohttp, real ffmpeg) driven against a fake cloud, a fake

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Report the complexity and dead code a change adds, against a baseline.
+"""Report the complexity, dead code and absorbed cancellations a change adds.
 
 The simplification pass that used to be done by hand (the last one landed in
 1.1.0) had lapsed for five weeks and about 130 commits. This makes the same
-two measurements on every pull request and on a weekly schedule, so drift is
+measurements on every pull request and on a weekly schedule, so drift is
 seen when it happens rather than at the next clean-up.
 
 - Complexity: radon's cyclomatic complexity per function. Many functions on
@@ -16,6 +16,14 @@ seen when it happens rather than at the next clean-up.
   that only moves does not show up as new. False positives that vulture cannot
   see past (names used only in quoted annotations, callback signatures, public
   re-exports) are listed with their reason in the allowlist file.
+- Absorbed cancellations: an ``except`` in an ``async def`` that catches
+  ``asyncio.CancelledError`` (by name, as ``BaseException``, or bare) and does
+  not raise again. That is right where a task waits for something it has just
+  cancelled itself, and wrong when the cancellation was meant for the task
+  doing the waiting: a stop then waits out whatever the task does next. The
+  two cannot be told apart by reading the handler, and there are deliberate
+  ones already, so a change is reported when it adds one to a function; the
+  question for the author is whether the caller's cancel still ends the task.
 
 Report only: the exit status is 0 whatever is found, unless --strict.
 
@@ -27,6 +35,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import re
 import subprocess
@@ -54,6 +63,14 @@ class Dead:
     file: str
     line: int
     msg: str
+
+
+@dataclass(frozen=True)
+class Absorbed:
+    file: str
+    name: str
+    line: int
+    caught: str
 
 
 def _git(*args: str, cwd: str | None = None) -> str:
@@ -143,6 +160,89 @@ def new_dead(base: list[Dead], head: list[Dead]) -> list[Dead]:
     return added
 
 
+_CANCELLING = {"CancelledError", "BaseException"}
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def _caught(node: ast.expr | None) -> set[str]:
+    """The exception names an ``except`` clause lists; empty for a bare one."""
+    if isinstance(node, ast.Tuple):
+        return set().union(*(_caught(e) for e in node.elts))
+    if isinstance(node, ast.Attribute):
+        return {node.attr}
+    if isinstance(node, ast.Name):
+        return {node.id}
+    return set()
+
+
+def _raises(body: list[ast.stmt]) -> bool:
+    """Whether ``body`` holds a ``raise`` of its own (not a nested function's)."""
+    stack: list[ast.AST] = list(body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Raise):
+            return True
+        if not isinstance(node, _SCOPES):
+            stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def absorbed_in(source: str, file: str = "<source>") -> list[Absorbed]:
+    """The handlers in ``source`` that catch a cancellation in a coroutine
+    and do not raise again."""
+    out: list[Absorbed] = []
+
+    def walk(node: ast.AST, qual: tuple[str, ...], in_async: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, _SCOPES):
+                name = getattr(child, "name", "<lambda>")
+                walk(child, (*qual, name), isinstance(child, ast.AsyncFunctionDef))
+                continue
+            if in_async and isinstance(child, ast.ExceptHandler):
+                caught = _caught(child.type)
+                bare = child.type is None
+                if (bare or caught & _CANCELLING) and not _raises(child.body):
+                    out.append(
+                        Absorbed(
+                            file,
+                            ".".join(qual),
+                            child.lineno,
+                            "bare except" if bare else ", ".join(sorted(caught)),
+                        )
+                    )
+            walk(child, qual, in_async)
+
+    walk(ast.parse(source), (), False)
+    return out
+
+
+def absorbed_cancellations(root: str, files: list[str]) -> list[Absorbed]:
+    out: list[Absorbed] = []
+    for rel in files:
+        path = Path(root, rel)
+        if not path.is_file():
+            continue
+        try:
+            out += absorbed_in(path.read_text(encoding="utf-8"), rel)
+        except SyntaxError:
+            continue
+    return out
+
+
+def new_absorbed(base: list[Absorbed], head: list[Absorbed]) -> list[Absorbed]:
+    """Head's handlers beyond the number their function had in base. Counted
+    by function, not by line, so a handler that only moves is not new; the
+    ones reported are a function's last, which is where additions tend to be."""
+    seen = Counter((a.file, a.name) for a in base)
+    added = []
+    for a in head:
+        if seen[(a.file, a.name)]:
+            seen[(a.file, a.name)] -= 1
+        else:
+            added.append(a)
+    return added
+
+
 def worse_functions(
     base: dict[str, Func], head: dict[str, Func], threshold: int
 ) -> list[tuple[Func, int | None]]:
@@ -197,12 +297,17 @@ def run_diff(args: argparse.Namespace) -> int:
                 ),
                 dead_code(".", args.paths, args.exclude, args.allowlist, args.floor),
             )
+            absorbed = new_absorbed(
+                absorbed_cancellations(base_root, changed),
+                absorbed_cancellations(".", changed),
+            )
         finally:
             _git("worktree", "remove", "--force", base_root)
 
     out = [
         f"### Code health: {len(worse)} function(s) over complexity {args.threshold} "
-        f"made worse, {len(added)} new dead-code finding(s)",
+        f"made worse, {len(added)} new dead-code finding(s), {len(absorbed)} new "
+        "absorbed cancellation(s)",
         "",
         f"Against `{args.base}`. Report only; see `scripts/code_health.py`.",
     ]
@@ -227,8 +332,27 @@ def run_diff(args: argparse.Namespace) -> int:
             out.append(f"{d.file}:{d.line}: {d.msg}")
             _annotate(d.file, d.line, "dead code", d.msg)
         out.append("```")
+    if absorbed:
+        out += [
+            "",
+            "New handlers that catch a cancellation in a coroutine and do not "
+            "raise again. Right when the task waits for something it cancelled "
+            "itself; check that a cancel of this task still ends it:",
+            "",
+            "```",
+        ]
+        for a in absorbed:
+            out.append(f"{a.file}:{a.line}: {a.name}: except {a.caught}")
+            _annotate(
+                a.file,
+                a.line,
+                "absorbed cancellation",
+                f"{a.name}: except {a.caught} without a raise absorbs a "
+                "cancellation of this task; does a caller's cancel still end it?",
+            )
+        out.append("```")
     _emit(out)
-    return 1 if args.strict and (worse or added) else 0
+    return 1 if args.strict and (worse or added or absorbed) else 0
 
 
 def run_full(args: argparse.Namespace) -> int:
@@ -241,6 +365,7 @@ def run_full(args: argparse.Namespace) -> int:
     )
     grades = Counter(cc_rank(f.complexity) for f in functions(".", files).values())
     dead = dead_code(".", args.paths, args.exclude, args.allowlist, args.floor)
+    absorbed = Counter(a.file for a in absorbed_cancellations(".", files))
     out = [
         "### Code health: full report",
         "",
@@ -261,6 +386,13 @@ def run_full(args: argparse.Namespace) -> int:
     out += ["", f"#### {len(dead)} dead-code finding(s) at {args.floor}%+", ""]
     if dead:
         out += ["```", *(f"{d.file}:{d.line}: {d.msg}" for d in dead), "```"]
+    out += [
+        "",
+        f"#### {sum(absorbed.values())} handler(s) that absorb a cancellation "
+        "in a coroutine",
+        "",
+        *(f"- `{file}`: {n}" for file, n in sorted(absorbed.items())),
+    ]
     _emit(out)
     return 1 if args.strict and (funcs or dead) else 0
 

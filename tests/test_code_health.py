@@ -86,3 +86,107 @@ def test_a_failed_vulture_run_raises_instead_of_reading_as_clean(
 
 def test_a_package_missing_from_the_baseline_has_no_findings(ch, tmp_path):
     assert ch.dead_code(str(tmp_path), ["pkg"], [], None, 80) == []
+
+
+# --- absorbed cancellations ------------------------------------------------ #
+
+
+def _absorbed(ch, body):
+    import textwrap
+
+    return [(a.name, a.caught) for a in ch.absorbed_in(textwrap.dedent(body))]
+
+
+def test_a_coroutine_that_catches_a_cancellation_and_carries_on_is_reported(ch):
+    found = _absorbed(
+        ch,
+        """
+        class Cam:
+            async def stop(self):
+                try:
+                    await self.task
+                except (asyncio.CancelledError, Exception):
+                    log()
+                try:
+                    await other()
+                except BaseException:
+                    return
+                try:
+                    await third()
+                except:
+                    pass
+        """,
+    )
+    assert found == [
+        ("Cam.stop", "CancelledError, Exception"),
+        ("Cam.stop", "BaseException"),
+        ("Cam.stop", "bare except"),
+    ]
+
+
+def test_a_handler_that_raises_again_is_not_reported(ch):
+    assert not _absorbed(
+        ch,
+        """
+        async def open():
+            try:
+                await handshake()
+            except asyncio.CancelledError:
+                cleanup()
+                raise
+            except BaseException as exc:
+                if fatal(exc):
+                    raise Wrapped() from exc
+                raise
+        """,
+    )
+
+
+def test_only_coroutines_count_and_exception_alone_does_not(ch):
+    # A plain function cannot be cancelled, and "except Exception" lets a
+    # cancellation through. A raise inside a nested function is not the
+    # handler's own.
+    found = _absorbed(
+        ch,
+        """
+        def sync():
+            try:
+                work()
+            except BaseException:
+                pass
+
+        async def fine():
+            try:
+                await work()
+            except Exception:
+                pass
+
+        async def nested():
+            try:
+                await work()
+            except asyncio.CancelledError:
+                def later():
+                    raise RuntimeError
+                call(later)
+        """,
+    )
+    assert found == [("nested", "CancelledError")]
+
+
+def test_an_absorbing_handler_that_only_moves_is_not_new(ch):
+    base = [ch.Absorbed("m.py", "f", 10, "BaseException")]
+    head = [ch.Absorbed("m.py", "f", 99, "BaseException")]
+    assert ch.new_absorbed(base, head) == []
+
+
+def test_one_more_in_the_same_function_or_one_in_a_new_function_is_new(ch):
+    base = [ch.Absorbed("m.py", "f", 10, "BaseException")]
+    head = [
+        ch.Absorbed("m.py", "f", 10, "BaseException"),
+        ch.Absorbed("m.py", "f", 30, "CancelledError"),
+        ch.Absorbed("m.py", "g", 50, "bare except"),
+    ]
+    assert [(a.name, a.line) for a in ch.new_absorbed(base, head)] == [
+        ("f", 30),
+        ("g", 50),
+    ]
