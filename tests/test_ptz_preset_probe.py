@@ -9,6 +9,7 @@ is a function of its pan position, with and without working presets.
 import asyncio
 import os
 import sys
+import time
 
 import numpy as np
 
@@ -57,27 +58,52 @@ class _Head:
             self.pos = self.end_stop
 
 
+class _Shim:
+    """A module with some names replaced; everything else is the real one."""
+
+    def __init__(self, real, **over):
+        self._real = real
+        self.__dict__.update(over)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
 class _FakeDc:
+    """A camera on simulated time: a wait moves the head by exactly that long.
+
+    The head used to tick on a real 20 ms timer while the probe timed its pans
+    by the wall clock. On a loaded runner the pan away and the pan back then
+    got different numbers of ticks, and the head ended 0.2 from where it
+    began: main's unit tier failed on it from the day it landed. The probe's
+    clock and sleep are this object's now (see ``_run``), so the same pan time
+    is the same travel in both directions whatever the machine is doing.
+    """
+
     def __init__(self, head):
         self.head = head
+        self.now = 1000.0
         self._live_still = LiveStill()
         self._stream_session = object()
-        self._task = None
+
+    def monotonic(self):
+        return self.now
+
+    def _note_frame(self):
+        self._live_still._latest = (("%.3f" % self.head.pos).encode(), self.now)
+
+    async def sleep(self, delay, result=None):
+        self.head.step(delay)
+        self.now += delay
+        self._note_frame()
+        await asyncio.sleep(0)
+        return result
 
     async def start_keepalive(self, rtsp_push_url, stream_idle_s):
-        async def _run():
-            while True:
-                self.head.step(0.02)
-                self._live_still._latest = (
-                    ("%.3f" % self.head.pos).encode(),
-                    __import__("time").monotonic(),
-                )
-                await asyncio.sleep(0.02)
-
-        self._task = asyncio.ensure_future(_run())
+        self._note_frame()
 
     async def async_stop_streaming(self):
-        self._task.cancel()
+        pass
 
     async def async_ptz_move(self, direction, speed=4, preset=0):
         h = self.head
@@ -125,6 +151,8 @@ def _run(monkeypatch, head, dc_cls=None):
         "aidot_cameras.camera.controls._session_is_live", lambda s: True
     )
     dc = (dc_cls or _FakeDc)(head)
+    monkeypatch.setattr(ppp, "asyncio", _Shim(asyncio, sleep=dc.sleep))
+    monkeypatch.setattr(ppp, "time", _Shim(time, monotonic=dc.monotonic))
     return dc, asyncio.run(ppp.probe_ptz_presets(dc, _Sink(), stream_name="t"))
 
 
