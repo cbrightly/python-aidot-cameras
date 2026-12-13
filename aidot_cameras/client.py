@@ -26,6 +26,7 @@ import asyncio
 import json
 import logging
 import random
+from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
 import aiohttp
@@ -560,20 +561,37 @@ class CameraClient(_UpstreamAidotClient):
         does NOT join an in-flight refresh-only attempt: that attempt can only
         deliver the token its own session already invalidated.
         """
-        while not force_login:
-            inflight = self._ensure_token_inflight
+        return await self._single_flight(
+            "_ensure_token_inflight",
+            lambda: self._do_ensure_token(force_login),
+            join=not force_login,
+        )
+
+    async def _single_flight(
+        self, attr: str, run: Callable[[], Awaitable[Any]], *, join: bool = True
+    ) -> Any:
+        """Run ``run()`` as the one flight kept under ``attr``, or wait for
+        the one already there.
+
+        With ``join`` off the caller always starts its own flight, which then
+        takes the slot.
+        """
+        while join:
+            inflight = getattr(self, attr)
             if inflight is None or inflight.done():
                 break
             joined, result = await _join_flight(inflight)
             if joined:
                 return result
         fut = asyncio.get_running_loop().create_future()
-        self._ensure_token_inflight = fut
+        setattr(self, attr, fut)
         try:
-            result = await self._do_ensure_token(force_login)
+            result = await run()
         except asyncio.CancelledError:
             # The joiners were not cancelled; cancelling the future tells
-            # them to take the refresh over (see _join_flight).
+            # them to take the flight over (see _join_flight). Not
+            # set_exception: that handed every joiner a CancelledError of its
+            # own, ending its task as if it had been cancelled.
             fut.cancel()
             raise
         except BaseException as exc:
@@ -585,12 +603,12 @@ class CameraClient(_UpstreamAidotClient):
                 fut.set_result(result)
             return result
         finally:
-            if self._ensure_token_inflight is fut:
-                self._ensure_token_inflight = None
-            # When nobody else joined this single flight, the future's exception
-            # is never consumed and asyncio logs "exception was never retrieved"
-            # at GC time.  The caller already got it re-raised above; retrieve it
-            # here so the future dies clean.
+            if getattr(self, attr) is fut:
+                setattr(self, attr, None)
+            # When nobody else joined this flight, the future's exception is
+            # never consumed and asyncio logs "exception was never retrieved"
+            # at GC time.  The caller already got it re-raised above; retrieve
+            # it here so the future dies clean.
             if fut.done() and not fut.cancelled():
                 fut.exception()
 
@@ -642,35 +660,9 @@ class CameraClient(_UpstreamAidotClient):
         so without coalescing they would each fire their own ``userConfig``
         request and each rotate the credential out from under the others.
         """
-        while True:
-            inflight = self._user_config_inflight
-            if inflight is None or inflight.done():
-                break
-            joined, _ = await _join_flight(inflight)
-            if joined:
-                return
-        loop = asyncio.get_running_loop()
-        fut = self._user_config_inflight = loop.create_future()
-        try:
-            await self._async_fetch_user_config()
-            if not fut.done():
-                fut.set_result(None)
-        except asyncio.CancelledError:
-            # Not set_exception: that handed every joiner a CancelledError of
-            # its own, ending its task as if it had been cancelled.
-            fut.cancel()
-            raise
-        except BaseException as exc:
-            if not fut.done():
-                fut.set_exception(exc)
-            raise
-        finally:
-            if self._user_config_inflight is fut:
-                self._user_config_inflight = None
-            # Nobody may have joined this flight, in which case the exception is
-            # never retrieved and asyncio logs about it at GC time.  Consume it.
-            if fut.done() and not fut.cancelled():
-                fut.exception()
+        await self._single_flight(
+            "_user_config_inflight", self._async_fetch_user_config
+        )
 
     async def _async_fetch_user_config(self) -> None:
         """Fetch /commons/userConfig and store mqttPassword in login_info.

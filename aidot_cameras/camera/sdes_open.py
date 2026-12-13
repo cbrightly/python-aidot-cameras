@@ -9629,8 +9629,8 @@ class _SdesOpenMixin:
                 f" {_bind_ms} ms - going on without"
             )
         if _media_hold is not None:
-            # The serve is listening (or its fallback wait is over): the
-            # bridge hands it what it held, then forwards as usual.
+            # The serve is listening (or the wait for its ports ran out):
+            # the bridge hands it what it held, then forwards as usual.
             _media_hold.release()
 
         # --- Wait for SDP answer -------------------------------------------- #

@@ -20,8 +20,9 @@ over), and that file's packets are then copied into the requested container
 with PyAV, in process (``+faststart``, HEVC tagged ``hvc1``): still nothing
 re-encoded, no ffmpeg binary needed, and a file that plays from its first byte.
 The conversion runs after the capture is closed and off the event loop; a
-session starts it only after the camera is released, and waits for it last. If it fails, or the capture itself failed to
-write, the MPEG-TS is kept and named in a WARNING rather than lost.
+session starts it only after the camera is released, and waits for it last.
+If it fails, or the capture itself failed to write, the MPEG-TS is kept and
+named in a WARNING rather than lost.
 MediaRecorder is still used for every other container.
 
 An SDES session's recording is written by ffmpeg, not by this recorder, but
@@ -93,7 +94,7 @@ def open_capture(path: str):
     if is_ts_path(path):
         return open(ts_path, "wb")  # the recorder closes it
     for n in range(1000):
-        candidate = f"{path}.ts" if n == 0 else f"{path}.{n}.ts"
+        candidate = ts_path if n == 0 else f"{path}.{n}.ts"
         try:
             return open(candidate, "xb")  # the recorder closes it
         except FileExistsError:
@@ -362,12 +363,6 @@ class Mp4CopyRecorder(TsCopyRecorder):
         super().__init__(
             file.name, device_id=device_id, video_codec=video_codec, file=file
         )
-
-    async def stop(self) -> None:
-        """Finish and close the MPEG-TS. The conversion is started by
-        :meth:`wait_converted`, which a session calls once it has let the
-        camera go. Idempotent."""
-        await super().stop()
 
     async def wait_converted(self) -> None:
         """Convert the closed capture into ``final_path`` and wait for it,

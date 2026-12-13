@@ -107,7 +107,7 @@ def test_a_request_rides_the_persistent_connection():
     seen = {}
 
     class _Pm:
-        async def request(self, publish_items, subscribe_topics, timeout):
+        async def request(self, publish_items, subscribe_topics, timeout, until=None):
             seen.update(pub=publish_items, sub=subscribe_topics, timeout=timeout)
             return [("t", "{}")], {"error": None}
 

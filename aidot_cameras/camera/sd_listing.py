@@ -37,6 +37,7 @@ from .sd_events import (
     haslistevent_payload,
     listevent_payload,
 )
+from .sd_playback import _pack_stimeday, _record_ymdhms
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -154,15 +155,7 @@ def _plausible(record: Any, lo: float, hi: float) -> bool:
     rounding), is not a recording.
     """
     try:
-        when = datetime(
-            record.year,
-            record.month,
-            record.day,
-            record.hour,
-            record.minute,
-            record.second,
-            tzinfo=UTC,
-        ).timestamp()
+        when = datetime(*_record_ymdhms(record), tzinfo=UTC).timestamp()
     except (ValueError, OverflowError):
         return False
     return lo - 1 <= when <= hi + 1
@@ -452,29 +445,12 @@ def _record_epoch_s(record: Any) -> int:
     the feature its first ship (2.41.0).  Measured live 2026-11-13: seconds
     returns the JPEGs, milliseconds returns empty replies.
     """
-    fields = (
-        record.year,
-        record.month,
-        record.day,
-        record.hour,
-        record.minute,
-        record.second,
-    )
-    return calendar.timegm((*fields, 0, 0, 0))
+    return calendar.timegm((*_record_ymdhms(record), 0, 0, 0))
 
 
 def _record_stime(record: Any) -> bytes:
     """A record's start as the TUTK STimeDay the delete request carries."""
-    from .sd_playback import _pack_stimeday
-
-    return _pack_stimeday(
-        record.year,
-        record.month,
-        record.day,
-        record.hour,
-        record.minute,
-        record.second,
-    )
+    return _pack_stimeday(*_record_ymdhms(record))
 
 
 def sd_thumbnail_request(records: "list", channel: int) -> bytes:

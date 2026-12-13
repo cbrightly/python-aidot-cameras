@@ -125,7 +125,7 @@ class _Pm:
         self.replies = replies
         self.requests = []
 
-    async def request(self, *, publish_items, subscribe_topics, timeout):
+    async def request(self, *, publish_items, subscribe_topics, timeout, until=None):
         self.requests.append(publish_items)
         seq = json.loads(publish_items[0][1])["seq"]
         msgs = [

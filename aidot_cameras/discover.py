@@ -263,6 +263,33 @@ class InterfaceBroadcastProtocol(_UpstreamBroadcastProtocol):
             _LOGGER.error("datagram_received error: %s", error)
 
 
+def _classify_sockets(
+    protocols: "List[InterfaceBroadcastProtocol]", wanted: "List[Tuple[str, str]]"
+) -> "Tuple[list, Optional[InterfaceBroadcastProtocol], list]":
+    """Sort the open sockets into (keep, fallback, dropped) for ``wanted``.
+
+    Kept: healthy and bound to a wanted (bind, broadcast) pair, one per pair.
+    A healthy last-resort socket is set aside as ``fallback``, not dropped: if
+    every listed address fails to bind again it is kept, rather than being
+    closed and bound anew (and an address change logged) every round. The
+    rest are dropped, for the caller to close.
+    """
+    keep: List[InterfaceBroadcastProtocol] = []
+    dropped: List[InterfaceBroadcastProtocol] = []
+    fallback: Optional[InterfaceBroadcastProtocol] = None
+    have: set = set()
+    for proto in protocols:
+        healthy = not proto.stale and not proto._is_closed
+        if healthy and proto.key in wanted and proto.key not in have:
+            keep.append(proto)
+            have.add(proto.key)
+        elif healthy and proto.key == _FALLBACK and fallback is None:
+            fallback = proto
+        else:
+            dropped.append(proto)
+    return keep, fallback, dropped
+
+
 class CameraDiscover(_UpstreamDiscover):
     """Instance-scoped, multi-interface discovery sweep.
 
@@ -327,24 +354,7 @@ class CameraDiscover(_UpstreamDiscover):
             wanted = list(dict.fromkeys(candidates))
             first = not self._protocols
 
-            keep: List[InterfaceBroadcastProtocol] = []
-            dropped: List[InterfaceBroadcastProtocol] = []
-            # A healthy last-resort socket is set aside, not closed: if every
-            # listed address fails to bind again it is kept, rather than being
-            # closed and bound anew (and an address change logged) every round.
-            fallback: Optional[InterfaceBroadcastProtocol] = None
-            for proto in self._protocols:
-                healthy = not proto.stale and not proto._is_closed
-                if (
-                    healthy
-                    and proto.key in wanted
-                    and proto.key not in {k.key for k in keep}
-                ):
-                    keep.append(proto)
-                elif healthy and proto.key == _FALLBACK and fallback is None:
-                    fallback = proto
-                else:
-                    dropped.append(proto)
+            keep, fallback, dropped = _classify_sockets(self._protocols, wanted)
             for proto in dropped:
                 proto.close()
             self._protocols = keep

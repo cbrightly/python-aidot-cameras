@@ -74,7 +74,9 @@ def test_the_attribute_read_uses_only_the_shared_connection(
     asked = []
 
     class _Pm:
-        async def request(self, *, publish_items, subscribe_topics, timeout):
+        async def request(
+            self, *, publish_items, subscribe_topics, timeout, until=None
+        ):
             asked.append(publish_items)
             return [], {}
 

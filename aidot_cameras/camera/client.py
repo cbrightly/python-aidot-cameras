@@ -2620,6 +2620,21 @@ async def _dtls_serve_loop_serve_cycle(
     return None
 
 
+def _dtls_session_lived_s(
+    opened_at: float, ended_at: float, pc_bad_at: Optional[float]
+) -> float:
+    """How long a DTLS session lasted.
+
+    Its end is the earlier of when its last serve cycle stopped serving
+    (``ended_at``) and when its PC went bad (``pc_bad_at``; not when the
+    disconnect debounce gave up on it). Not now: the teardown since is not
+    its life.
+    """
+    if pc_bad_at is not None:
+        ended_at = min(ended_at, pc_bad_at)
+    return ended_at - opened_at
+
+
 async def _dtls_serve_loop_session_end(
     self, ps: _DtlsServeLoopState
 ) -> _PhaseReturn | None:
@@ -2643,14 +2658,9 @@ async def _dtls_serve_loop_session_end(
     nothing here does, and the caller stops the keepalive (its viewer policy,
     or the entity being unloaded).
     """
-    # The session's end, one rule: the earlier of when its last serve cycle
-    # stopped serving and when its PC went bad (not when the disconnect
-    # debounce gave up on it). Not now: the teardown since is not its life.
-    # (The idle-release branch of the loop works it out the same way.)
-    _end = ps._session_ended_at
-    if ps._pc_bad_box[0] is not None:
-        _end = min(_end, ps._pc_bad_box[0])
-    _lived = _end - ps._session_opened_at
+    _lived = _dtls_session_lived_s(
+        ps._session_opened_at, ps._session_ended_at, ps._pc_bad_box[0]
+    )
     _no_video = ps._session_video_known and not ps._session_video_seen
     _threshold = settings.read("AIDOT_DTLS_SHORT_SESSION_S")
     # Read here, once, after the session has been stopped, so every way a
@@ -2992,12 +3002,20 @@ async def _sdes_keepalive_open_attempt(
     return None
 
 
+def _sdes_last_media(session: Any) -> float:
+    """When ``session`` last received media, on the monotonic clock.
+
+    0.0 for a session that has had none, or that cannot say.
+    """
+    try:
+        return float(getattr(session, "last_media_monotonic", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _sdes_media_seen(session: Any) -> bool:
     """Has ``session`` received media? False for a session that cannot say."""
-    try:
-        return float(getattr(session, "last_media_monotonic", 0.0) or 0.0) > 0.0
-    except (TypeError, ValueError):
-        return False
+    return _sdes_last_media(session) > 0.0
 
 
 async def _sdes_keepalive_prepare_session(self, ps: _SdesKeepaliveState) -> None:
@@ -3169,12 +3187,7 @@ async def _sdes_keepalive_after_session(
     ``continue``, ``break`` or ``return`` of the loop, else None.
     """
     # Whether the next session's no-viewer window carries on from this one.
-    try:
-        ps._media_at_end = float(
-            getattr(ps.session, "last_media_monotonic", 0.0) or 0.0
-        )
-    except (TypeError, ValueError):
-        ps._media_at_end = 0.0
+    ps._media_at_end = _sdes_last_media(ps.session)
     if not ps._idle_release and _battery_cap_spans_sessions_due(
         ps._battery, ps._unknown_cap, ps._last_known_viewer, time.monotonic()
     ):
@@ -3249,7 +3262,7 @@ async def _sdes_keepalive_after_session(
 
     # Adaptive bookkeeping: a fast attempt that never delivered media
     # latches the loop onto the full relay path for its remaining opens.
-    _healthy = ps.session.last_media_monotonic > 0.0
+    _healthy = _sdes_media_seen(ps.session)
     if not _healthy:
         _end_reason = _sh.END_NO_MEDIA
     elif ps._ice_dead:
@@ -3354,6 +3367,13 @@ class CameraMixin(
     #: The account client's ``settings.StreamSettings``, or None (environment
     #: and defaults only). Read through ``settings.stream_settings_of``.
     stream_settings = None
+
+    #: The current run of transient broker-URL lookup failures: when it began
+    #: and when it last failed (monotonic), and how many it holds. See
+    #: ``_note_transient_mqtt_url_failure``.
+    _mqtt_url_fail_since: Optional[float] = None
+    _mqtt_url_fail_last: Optional[float] = None
+    _mqtt_url_fail_count = 0
 
     #: The account client's ``DtlsPinStore`` (``camera/dtls_pins.py``), or
     #: None: then this camera's DTLS certificate is not learned or pinned.
@@ -4202,7 +4222,9 @@ class CameraMixin(
         end = loop.time() + seconds
         while loop.time() < end and not getattr(self, "_streaming_active", False):
             await self._async_set_keep_alive()
-            await asyncio.sleep(min(10.0, max(0.0, end - loop.time())))
+            await asyncio.sleep(
+                min(float(_KEEPALIVE_RENEW_S), max(0.0, end - loop.time()))
+            )
 
     async def async_sleep_camera(self, retries: int = 2) -> bool:
         """Ask the cloud to put a battery camera to sleep - which, as measured,
@@ -4326,8 +4348,7 @@ class CameraMixin(
             if data.get("ip") and isinstance(_raw_ref, dict) and "ip" not in _raw_ref:
                 _raw_ref["ip"] = data["ip"]
 
-            self._mqtt_url_fail_since = self._mqtt_url_fail_last = None
-            self._mqtt_url_fail_count = 0
+            self._reset_mqtt_url_failures()
             self._mqtt_ip_retry_last = None
             return self._mqtt_url
 
@@ -4340,9 +4361,7 @@ class CameraMixin(
             if isinstance(_cfg2_url, str) and _cfg2_url:
                 accepted = self._accept_mqtt_url(_cfg2_url, "mqttConfig2")
                 if accepted:
-                    self._mqtt_url_fail_since = None
-                    self._mqtt_url_fail_last = None
-                    self._mqtt_url_fail_count = 0
+                    self._reset_mqtt_url_failures()
                     # The "ip" that lookup carries is still owed; later
                     # calls ask for it (see _schedule_public_ip_retry).
                     self._mqtt_ip_retry_last = time.monotonic()
@@ -4375,27 +4394,36 @@ class CameraMixin(
                 # Not part of a run of transient failures, and never quiet.
                 _LOGGER.error("_async_get_mqtt_url failed: %r", exc)
                 return None
-            now = time.monotonic()
-            since = getattr(self, "_mqtt_url_fail_since", None)
-            last = getattr(self, "_mqtt_url_fail_last", None)
-            count = getattr(self, "_mqtt_url_fail_count", 0)
-            if since is None or last is None or now - last > _mqtt_url_run_gap_s():
-                since, count = now, 0
-                self._mqtt_url_fail_since = since
-            count += 1
-            self._mqtt_url_fail_last, self._mqtt_url_fail_count = now, count
-            outage = (
-                count >= _MQTT_URL_RUN_MIN_FAILURES
-                and now - since >= _MQTT_URL_TRANSIENT_GRACE_S
-            )
-            (_LOGGER.error if outage else _LOGGER.warning)(
-                "_async_get_mqtt_url failed: %r (transient, failure %d,"
-                " failing for %.0f s)",
-                exc,
-                count,
-                now - since,
-            )
+            self._note_transient_mqtt_url_failure(exc)
             return None
+
+    def _reset_mqtt_url_failures(self) -> None:
+        """The broker URL resolved: the run of failures, if any, is over."""
+        self._mqtt_url_fail_since = self._mqtt_url_fail_last = None
+        self._mqtt_url_fail_count = 0
+
+    def _note_transient_mqtt_url_failure(self, exc: BaseException) -> None:
+        """Count a transient failure of the broker-URL lookup into its run,
+        and log it: a WARNING, or an ERROR once the run is an outage."""
+        now = time.monotonic()
+        since, last = self._mqtt_url_fail_since, self._mqtt_url_fail_last
+        count = self._mqtt_url_fail_count
+        if since is None or last is None or now - last > _mqtt_url_run_gap_s():
+            since, count = now, 0
+            self._mqtt_url_fail_since = since
+        count += 1
+        self._mqtt_url_fail_last, self._mqtt_url_fail_count = now, count
+        outage = (
+            count >= _MQTT_URL_RUN_MIN_FAILURES
+            and now - since >= _MQTT_URL_TRANSIENT_GRACE_S
+        )
+        (_LOGGER.error if outage else _LOGGER.warning)(
+            "_async_get_mqtt_url failed: %r (transient, failure %d,"
+            " failing for %.0f s)",
+            exc,
+            count,
+            now - since,
+        )
 
     async def _async_server_url_config(self) -> Any:
         """The decoded getServerUrlConfig reply: broker URL, MQTT credentials
@@ -4594,12 +4622,6 @@ class CameraMixin(
             pm = None
         if pm is None:
             return [], {"error": _NO_PERSISTENT_MQTT}
-        if until is None:
-            return await pm.request(
-                publish_items=publish_items,
-                subscribe_topics=sub_topics,
-                timeout=timeout,
-            )
         return await pm.request(
             publish_items=publish_items,
             subscribe_topics=sub_topics,
@@ -6513,13 +6535,7 @@ class CameraMixin(
             )
             loop.call_soon_threadsafe(_call_guarded, callback)
 
-        await self.async_stop_watching_unbind()
-        await pm.subscribe([f"iot/v1/c/{self.user_id}/#"])
-        # Kept with the connection it was added to: that connection can be
-        # retired and rebuilt (a credential refusal), and the handler must
-        # come off the one it is on, not whichever is current then. A rebuilt
-        # connection does not carry the watch; the consumer keeps polling.
-        self._unbind_watch = (pm, pm.add_handler(_handler))
+        await self._install_account_watch("_unbind_watch", pm, _handler)
         return True
 
     async def async_watch_events(self, callback: "Callable[[], None]") -> bool:
@@ -6571,19 +6587,34 @@ class CameraMixin(
             last_poke[0] = now
             loop.call_soon_threadsafe(_call_guarded, callback)
 
-        await self.async_stop_watching_events()
-        await pm.subscribe([f"iot/v1/c/{self.user_id}/#"])
-        self._event_watch = (pm, pm.add_handler(_handler))
+        await self._install_account_watch("_event_watch", pm, _handler)
         return True
+
+    async def _install_account_watch(self, attr: str, pm: Any, handler: Any) -> None:
+        """Listen on the account's topics with ``handler``, in place of any
+        watch already kept under ``attr``."""
+        self._remove_account_watch(attr)
+        await pm.subscribe([f"iot/v1/c/{self.user_id}/#"])
+        # Kept with the connection it was added to: that connection can be
+        # retired and rebuilt (a credential refusal), and the handler must
+        # come off the one it is on, not whichever is current then. A rebuilt
+        # connection does not carry the watch; the consumer keeps polling.
+        setattr(self, attr, (pm, pm.add_handler(handler)))
+
+    def _remove_account_watch(self, attr: str) -> None:
+        """Take the watch kept under ``attr`` off its connection, if there is
+        one. Touches only the connection the handler was added to; never
+        builds one."""
+        watch = getattr(self, attr, None)
+        if watch is None:
+            return
+        setattr(self, attr, None)
+        pm, handler = watch
+        pm.remove_handler(handler)
 
     async def async_stop_watching_events(self) -> None:
         """Stop the ``async_watch_events`` listener, if any."""
-        watch = getattr(self, "_event_watch", None)
-        if watch is None:
-            return
-        self._event_watch = None
-        pm, handler = watch
-        pm.remove_handler(handler)
+        self._remove_account_watch("_event_watch")
 
     def poke_motion_poll(self) -> None:
         """Ask the motion poll loop to poll now rather than at its next
@@ -6593,14 +6624,8 @@ class CameraMixin(
             ev.set()
 
     async def async_stop_watching_unbind(self) -> None:
-        """Stop the ``async_watch_unbind`` listener, if any. Touches only the
-        connection the handler was added to; never builds one."""
-        watch = getattr(self, "_unbind_watch", None)
-        if watch is None:
-            return
-        self._unbind_watch = None
-        pm, handler = watch
-        pm.remove_handler(handler)
+        """Stop the ``async_watch_unbind`` listener, if any."""
+        self._remove_account_watch("_unbind_watch")
 
     async def async_stop_motion_polling(self) -> None:
         """Stop the motion-event polling started by ``async_start_motion_polling``."""
@@ -8417,14 +8442,11 @@ class CameraMixin(
                 # that ended on its own would (_session_end_wait). An idle
                 # release is never paced, but four short sessions must not
                 # stay counted against the next across a day of good ones.
-                _end = ps._session_ended_at
-                if ps._pc_bad_box[0] is not None:
-                    _end = min(_end, ps._pc_bad_box[0])
                 if (
                     ps._session_video_seen or not ps._session_video_known
-                ) and _end - ps._session_opened_at >= settings.read(
-                    "AIDOT_DTLS_SHORT_SESSION_S"
-                ):
+                ) and _dtls_session_lived_s(
+                    ps._session_opened_at, ps._session_ended_at, ps._pc_bad_box[0]
+                ) >= settings.read("AIDOT_DTLS_SHORT_SESSION_S"):
                     ps._session_pacer.reset()
                 # No viewer - go dormant; camera.stream_source() restarts us when
                 # someone opens the live view again.

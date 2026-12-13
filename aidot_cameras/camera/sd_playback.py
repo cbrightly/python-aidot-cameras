@@ -109,6 +109,19 @@ def _java_day_of_week(year: int, month: int, day: int) -> int:
         return 0
 
 
+def _record_ymdhms(record: Any) -> "tuple[int, int, int, int, int, int]":
+    """A recording's start as (year, month, day, hour, minute, second), in
+    the camera's own clock as the listing gave it."""
+    return (
+        record.year,
+        record.month,
+        record.day,
+        record.hour,
+        record.minute,
+        record.second,
+    )
+
+
 def _pack_stimeday(
     year: int, month: int, day: int, hour: int, minute: int, second: int
 ) -> bytes:
@@ -149,14 +162,7 @@ def playcontrol_payload(
     if offset_s < 0:
         raise ValueError(f"offset_s must not be negative, got {offset_s}")
     head = struct.pack("<III", 0, command, param)
-    y, mo, d, h, mi, s = (
-        record.year,
-        record.month,
-        record.day,
-        record.hour,
-        record.minute,
-        record.second,
-    )
+    y, mo, d, h, mi, s = _record_ymdhms(record)
     if offset_s:
         t = datetime.datetime(y, mo, d, h, mi, s) + datetime.timedelta(
             seconds=int(offset_s)

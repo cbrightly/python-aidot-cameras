@@ -409,3 +409,35 @@ async def test_the_global_socket_is_closed_once_a_listed_address_binds(monkeypat
     await d._ensure_sockets()
     assert [p.key for p in d._protocols] == [LAN]
     assert endpoint.closed == [discover._FALLBACK]
+
+
+class _Sock:
+    def __init__(self, key, stale=False, closed=False):
+        self.key, self.stale, self._is_closed = key, stale, closed
+
+
+def test_open_sockets_are_sorted_into_kept_set_aside_and_dropped():
+    """One socket per wanted pair is kept, a healthy last-resort socket is set
+    aside, and everything else - a duplicate, a stale one, a closed one, an
+    address no longer listed - is dropped."""
+    other = ("192.0.2.7", "192.0.2.255")
+    kept, twin = _Sock(LAN), _Sock(LAN)
+    stale, closed = _Sock(LAN, stale=True), _Sock(LAN, closed=True)
+    gone, glob, glob2 = (
+        _Sock(other),
+        _Sock(discover._FALLBACK),
+        _Sock(discover._FALLBACK),
+    )
+
+    keep, fallback, dropped = discover._classify_sockets(
+        [stale, kept, twin, closed, gone, glob, glob2], [LAN]
+    )
+
+    assert keep == [kept]
+    assert fallback is glob
+    assert dropped == [stale, twin, closed, gone, glob2]
+
+
+def test_a_stale_global_socket_is_dropped_not_set_aside():
+    glob = _Sock(discover._FALLBACK, stale=True)
+    assert discover._classify_sockets([glob], [LAN]) == ([], None, [glob])
