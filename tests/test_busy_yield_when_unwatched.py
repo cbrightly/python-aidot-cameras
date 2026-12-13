@@ -99,6 +99,10 @@ def test_sdes_an_unwatched_busy_camera_is_let_go(
     assert _GRACE < run.dormant_at[0] - started <= _GRACE + _BUSY_BACKOFF_S
     assert len(run.opens) < 12
     assert "nobody here is watching - letting it go" in caplog.text
+    # Stream health says why: a camera somebody else holds, not one that sat
+    # idle here.
+    health = run.client.stream_health
+    assert (health.state, health.last_end_reason) == ("idle", "busy")
 
 
 def test_sdes_a_camera_kept_warm_for_good_keeps_retrying(
@@ -181,6 +185,7 @@ def test_dtls_an_unwatched_busy_camera_is_let_go(monkeypatch, dtls_cam, caplog):
     assert _GRACE < waited <= _GRACE + _BUSY_DTLS
     assert len(run.opens) < 8
     assert "nobody here is watching - letting it go" in caplog.text
+    assert run.dormant_reasons == ["busy"]
 
 
 def test_dtls_a_camera_kept_warm_for_good_keeps_retrying(monkeypatch, dtls_cam):

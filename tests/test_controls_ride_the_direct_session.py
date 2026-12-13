@@ -114,3 +114,28 @@ def test_the_remembered_resolution_is_applied_once_per_session(cam):
     cam._stream_session = s2
     cam._apply_pending_resolution()
     assert len(s2.cmds) == 1
+
+
+def _open_returning(cam, session, monkeypatch, **kwargs):
+    async def _impl(*a, **kw):
+        return session
+
+    monkeypatch.setattr(cam, "_async_open_webrtc_stream_impl", _impl)
+    return asyncio.run(cam.async_open_webrtc_stream(**kwargs))
+
+
+def test_the_public_open_records_a_live_session(cam, monkeypatch):
+    s = _Session()
+    assert _open_returning(cam, s, monkeypatch) is s
+    assert cam._control_session() is s
+
+
+def test_a_played_sd_recording_is_not_the_session_controls_ride(cam, monkeypatch):
+    # Its open goes through the same public entry point. Recorded as the
+    # control session, a snapshot taken while the recording played came from
+    # the recording, and the remembered resolution was sent into it.
+    asyncio.run(cam.async_set_resolution("sd"))  # remembered
+    s = _Session()
+    assert _open_returning(cam, s, monkeypatch, _sd_playback=object()) is s
+    assert cam._control_session() is None
+    assert s.cmds == [] and s.requests == []

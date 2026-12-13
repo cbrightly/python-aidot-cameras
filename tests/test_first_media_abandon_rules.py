@@ -27,6 +27,7 @@ from aidot_cameras.camera.sdes_open import (
     _NO_MEDIA_GRACE_S,
     _NO_MEDIA_STATUS,
     _NO_PROBE_GRACE_S,
+    _resolve_no_probe_grace,
     _no_media_abandon_due,
     _no_media_shape,
     _no_probe_abandon_due,
@@ -88,11 +89,31 @@ def test_the_default_leaves_the_no_probe_fast_path_off():
     assert _NO_PROBE_GRACE_S == _NO_MEDIA_GRACE_S
 
 
+def test_unset_follows_a_raised_no_media_grace_instead_of_undercutting_it():
+    # It was a fixed 20 s. Raising the no-media grace to 45 s for a slow
+    # camera put 20 below it, which is the opt-in: every no-probe open was
+    # then abandoned at 20 s by a knob the user never set.
+    grace = _resolve_no_probe_grace(45.0, env={})
+    assert grace == 45.0
+    assert (
+        _no_probe(grace_s=grace, no_media_grace_s=45.0, answered_since_s=30.0) is False
+    )
+
+
+def test_a_set_value_is_kept_and_a_bad_one_is_off():
+    env = {"AIDOT_SDES_NO_PROBE_GRACE_S": "8"}
+    assert _resolve_no_probe_grace(20.0, env=env) == 8.0
+    bad = _resolve_no_probe_grace(20.0, env={"AIDOT_SDES_NO_PROBE_GRACE_S": "soon"})
+    assert _no_probe(grace_s=bad, no_media_grace_s=20.0, answered_since_s=19.0) is False
+
+
 @pytest.mark.parametrize("grace", [20.0, 25.0])
 def test_a_grace_at_or_above_the_no_media_grace_never_fires(grace):
     # Off unless set strictly below the no-media grace: this is what keeps the
     # default a no-op.
-    assert _no_probe(grace_s=grace, no_media_grace_s=20.0, answered_since_s=999.0) is False
+    assert (
+        _no_probe(grace_s=grace, no_media_grace_s=20.0, answered_since_s=999.0) is False
+    )
 
 
 @pytest.mark.parametrize("grace", [0.0, -1.0])

@@ -4,6 +4,51 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Fixed
+- **`AIDOT_SDES_NO_MEDIA_GRACE_S` alone no longer turns the faster no-probe
+  abandon on (`AIDOT_SDES_NO_PROBE_GRACE_S` now defaults to unset, was `20`).**
+  The no-probe grace is opt-in: it gives up early on an SDES open the camera
+  answered and then neither probed nor sent media on. Its default was a copy
+  of the no-media grace's number rather than "the no-media grace", so raising
+  only the no-media grace (to 30, say, for a slow battery camera) left the
+  copy below it and switched the early abandon on at 20 s. Unset, the
+  no-probe grace now follows the no-media grace whatever that is set to.
+- **A live recording to MP4 or MOV from an SDES camera has its sound.** The
+  capture the recording is remuxed from copied the camera's G.711 audio into
+  MPEG-TS, where it is kept only as a private data stream and lost in the
+  remux, so the file was video-only. The capture's audio is now encoded to
+  AAC, the way the live serve's is. A recording straight to `.ts`, and one of
+  SD-card playback, are unchanged (still a plain copy).
+- **Playing an SD recording no longer becomes the session controls ride.**
+  A session from the public open was noted for controls and snapshots whatever
+  it carried. While a recording played, a snapshot was a frame of the
+  recording, and the remembered live resolution was sent into the playback.
+  Only a live view is noted now.
+- **A serve cycle cancelled twice still releases the camera.** A DTLS serve
+  cycle waits for its muxer thread as it ends. A second cancellation during
+  that wait skipped the rest of the teardown: the session was never stopped
+  and the camera kept its viewer slot until it timed the session out.
+- **A cancelled discovery sweep no longer leaks its fallback socket.** A sweep
+  sets the all-interfaces socket aside while it binds per-interface ones;
+  cancelled in between, the socket was in neither list, so `close()` could not
+  reach it. It is closed if the discoverer was closed, and put back otherwise.
+- **Stopping a stream during a failed open's cleanup ends the serve loop at
+  once.** The cleanup absorbed the cancellation and re-raised the open's own
+  error, so the loop took it for an ordinary failure and the stop waited out a
+  backoff sleep.
+- **An attribute write the camera took over the LAN is not sent again over the
+  cloud.** A failure to note the new value locally was handled as a LAN
+  failure. For a toggle that applied it twice.
+- **A cloud error reply for an event clip is logged as what it is.** An error
+  reply whose `data` is not an object raised while being summarised for the
+  debug log, so the warning carrying the cloud's answer was replaced by an
+  unrelated `AttributeError` at ERROR.
+- **`stream_health.last_end_reason` reads `busy`, not `idle_release`, when a
+  stream is let go because another viewer holds the camera** and nobody here
+  is watching.
+
 ## [1.5.9]
 
 An SDES camera's live session no longer asks for keyframes it cannot get.

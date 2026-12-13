@@ -12,6 +12,8 @@ import json
 import subprocess
 from unittest import mock
 
+import pytest
+
 
 from aidot_cameras import discover
 from aidot_cameras.crypto import aes_encrypt
@@ -340,6 +342,44 @@ async def test_close_during_a_rebind_leaks_no_socket(monkeypatch):
     )
     await d._ensure_sockets()
     assert d._protocols == [] and endpoint.closed == [LAN]
+
+
+async def _cancel_mid_bind(monkeypatch, *, close):
+    """Run a sweep on the global socket, then cancel the next one while it is
+    binding a newly listed address. Returns (discover, endpoint, fallback)."""
+    d, endpoint = _sweep(monkeypatch, [[LAN], [LAN]], fail={LAN[0]})
+    await d._ensure_sockets()
+    (fallback,) = d._protocols
+    binding = asyncio.Event()
+
+    async def hang(factory, local_addr):
+        binding.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "create_datagram_endpoint", hang)
+    task = asyncio.ensure_future(d._ensure_sockets())
+    await binding.wait()
+    if close:
+        d.close()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    return d, endpoint, fallback
+
+
+async def test_a_sweep_cancelled_by_close_closes_the_set_aside_global_socket(
+    monkeypatch,
+):
+    # It was in neither list while the new address was being bound, so
+    # close() could not reach it and its port stayed bound.
+    d, endpoint, fallback = await _cancel_mid_bind(monkeypatch, close=True)
+    assert d._protocols == []
+    assert endpoint.closed == [discover._FALLBACK] and fallback._is_closed
+
+
+async def test_a_sweep_cancelled_without_close_keeps_the_global_socket(monkeypatch):
+    d, endpoint, fallback = await _cancel_mid_bind(monkeypatch, close=False)
+    assert d._protocols == [fallback] and endpoint.closed == []
 
 
 async def test_a_kept_global_socket_is_not_rebound_every_round(monkeypatch, caplog):

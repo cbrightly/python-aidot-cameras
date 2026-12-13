@@ -243,6 +243,7 @@ class _Run:
         self.ready_in_wait: list[bool] = []
         self.renewals: list[tuple[float, bool]] = []  # (at, waiting)
         self.dormant: list[str] = []
+        self.dormant_reasons: list = []
         self.slots = slots
         self._waiting = False
         self._on_sleep = on_sleep
@@ -341,8 +342,9 @@ class _Run:
             run.ends.append(run.now)
             run._waiting = True
 
-        async def _go_dormant(*, release_url, why):
+        async def _go_dormant(*, release_url, why, **kw):
             run.dormant.append(why)
+            run.dormant_reasons.append(kw.get("reason"))
             cam._streaming_active = False
 
         async def _viewer_present(port):

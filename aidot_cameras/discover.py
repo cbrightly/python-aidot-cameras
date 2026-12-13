@@ -352,11 +352,23 @@ class CameraDiscover(_UpstreamDiscover):
             have = {p.key for p in keep}
             added: List[Tuple[str, str]] = []
             user_id = self._login_info[CONF_ID]
-            for bind_ip, broadcast_ip in wanted:
-                if (bind_ip, broadcast_ip) in have:
-                    continue
-                if await self._bind(user_id, bind_ip, broadcast_ip):
-                    added.append((bind_ip, broadcast_ip))
+            try:
+                for bind_ip, broadcast_ip in wanted:
+                    if (bind_ip, broadcast_ip) in have:
+                        continue
+                    if await self._bind(user_id, bind_ip, broadcast_ip):
+                        added.append((bind_ip, broadcast_ip))
+            except BaseException:
+                # Cancelled mid-bind, which is what close() does to the
+                # broadcast task. The fallback set aside above is in neither
+                # list, so close() could not reach it and its port stayed
+                # bound: close it, or hand it back if discovery goes on.
+                if fallback is not None:
+                    if self._is_close:
+                        fallback.close()
+                    else:
+                        self._protocols.append(fallback)
+                raise
 
             if fallback is not None:
                 if self._protocols or self._is_close:

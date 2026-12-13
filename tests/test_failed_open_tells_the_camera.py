@@ -281,3 +281,98 @@ def test_the_gated_open_logs_the_teardown(caplog):
         "camera dev-test: open cancelled - told the camera to close the session"
         in caplog.text
     )
+
+
+def _gated_camera():
+    cls = next(
+        v
+        for v in vars(cc).values()
+        if isinstance(v, type) and "async_open_webrtc_stream" in v.__dict__
+    )
+    cam = cls.__new__(cls)
+    cam.device_id = "dev-test"
+    return cam
+
+
+def test_a_cancel_during_a_failed_opens_teardown_is_not_lost():
+    # A stop that cancels the serve loop while a failed open is still being
+    # torn down has to end the loop. Seen as the open's own failure, the loop
+    # went on to its backoff sleep and the stop waited that out.
+    cam = _gated_camera()
+    finished = []
+
+    async def main():
+        tearing_down = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _impl(*args, _abort_holder=None, **kwargs):
+            async def _abort():
+                tearing_down.set()
+                await release.wait()
+                finished.append(True)
+                return True
+
+            _abort_holder.append(_abort)
+            raise RuntimeError("no answer")
+
+        cam._async_open_webrtc_stream_impl = _impl
+        opening = asyncio.ensure_future(cam.async_open_webrtc_stream())
+        await tearing_down.wait()
+        opening.cancel()
+        result = (await asyncio.gather(opening, return_exceptions=True))[0]
+        release.set()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        return opening, result
+
+    opening, result = _run(main())
+    assert isinstance(result, asyncio.CancelledError)
+    assert opening.cancelled()
+    assert finished == [True]  # the teardown still ran to its end
+
+
+def test_a_cancel_while_reaping_a_failed_opens_drain_is_not_lost():
+    cam = _gated_camera()
+
+    async def main():
+        reaping = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _drain():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                reaping.set()
+                await release.wait()
+                raise
+
+        async def _impl(*args, **kwargs):
+            cam._stream_mqtt_drain = asyncio.ensure_future(_drain())
+            cam._stream_mqtt_outq = None
+            await asyncio.sleep(0)
+            raise RuntimeError("no answer")
+
+        cam._async_open_webrtc_stream_impl = _impl
+        opening = asyncio.ensure_future(cam.async_open_webrtc_stream())
+        await reaping.wait()
+        opening.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        return (await asyncio.gather(opening, return_exceptions=True))[0]
+
+    assert isinstance(_run(main()), asyncio.CancelledError)
+
+
+def test_a_failed_open_that_nobody_cancelled_still_raises_its_own_error():
+    cam = _gated_camera()
+
+    async def _impl(*args, _abort_holder=None, **kwargs):
+        async def _abort():
+            return True
+
+        _abort_holder.append(_abort)
+        raise RuntimeError("no answer")
+
+    cam._async_open_webrtc_stream_impl = _impl
+    with pytest.raises(RuntimeError, match="no answer"):
+        asyncio.run(cam.async_open_webrtc_stream())

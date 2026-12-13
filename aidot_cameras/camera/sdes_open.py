@@ -1418,7 +1418,20 @@ _NO_MEDIA_GRACE_S = settings.read("AIDOT_SDES_NO_MEDIA_GRACE_S")
 # before, so default behaviour is byte-identical.  A slow-but-progressing open
 # sends probes and gets binding success, so it is never this shape and is never
 # clipped by a low value.
-_NO_PROBE_GRACE_S = settings.read("AIDOT_SDES_NO_PROBE_GRACE_S")
+def _resolve_no_probe_grace(no_media_grace_s: float, env=None) -> float:
+    """The no-probe grace: the no-media grace (so, off) unless it is set.
+
+    Unset has to follow the no-media grace rather than carry a number of its
+    own. It was a fixed 20 s, equal to the no-media default, and raising
+    AIDOT_SDES_NO_MEDIA_GRACE_S to give a slow camera longer then put this
+    below it and switched the fast abandon on for someone who never asked for
+    it. A value that does not parse reads as 0, which is also off.
+    """
+    val = settings.read_or_none("AIDOT_SDES_NO_PROBE_GRACE_S", env)
+    return no_media_grace_s if val is None else val
+
+
+_NO_PROBE_GRACE_S = _resolve_no_probe_grace(_NO_MEDIA_GRACE_S)
 
 
 def _sd_session_mode(sd_playback) -> int:
@@ -9414,6 +9427,11 @@ class _SdesOpenMixin:
             ),
             # A recording's first seconds are the clip, not probe overhead.
             keep_probe_packets=ps.sd_playback is not None,
+            # A live recording's capture carries AAC so the copy into MP4 has
+            # sound. A played SD recording is left a plain copy: its .ts is
+            # re-timed stream by stream afterwards (SdesSession._retime_playback)
+            # and a mixed audio track is not on the recording's clock.
+            capture_audio_aac=_capture is not None and ps.sd_playback is None,
         )
 
         # Audio matters even more than video here.  A multi-PT m-line makes ffmpeg

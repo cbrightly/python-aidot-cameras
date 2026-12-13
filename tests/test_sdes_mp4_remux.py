@@ -110,7 +110,7 @@ def _dest(argv):
 
 
 @pytest.mark.parametrize("max_seconds", [None, 5])
-def test_the_capture_is_recorded_as_a_plain_copy(max_seconds):
+def test_a_played_recordings_capture_is_a_plain_copy(max_seconds):
     argv = _build_sdes_serve_cmd(
         sdp_path="/x.sdp", output_path="/r/clip.mp4.ts", max_seconds=max_seconds
     )
@@ -118,6 +118,33 @@ def test_the_capture_is_recorded_as_a_plain_copy(max_seconds):
     time_args = ["-t", "5"] if max_seconds else []
     assert _dest(argv) == ["-c", "copy", *time_args, "/r/clip.mp4.ts"]
     assert "-y" in argv  # it writes over the reserved, empty capture
+
+
+@pytest.mark.parametrize("max_seconds", [None, 5])
+def test_a_live_recordings_capture_copies_video_and_encodes_audio(max_seconds):
+    # G.711 stream-copied into MPEG-TS is a private data stream, which the
+    # copy into MP4 cannot see: the recording was silent.
+    argv = _build_sdes_serve_cmd(
+        sdp_path="/x.sdp",
+        output_path="/r/clip.mp4.ts",
+        max_seconds=max_seconds,
+        audio_gain_db=0.0,
+        capture_audio_aac=True,
+    )
+    dest = _dest(argv)
+    assert "-movflags" not in argv
+    assert dest[dest.index("-c:v") + 1] == "copy"
+    assert dest[dest.index("-c:a") + 1] == "aac"
+    assert "anullsrc=r=8000:cl=mono" in dest  # sparse audio cannot stall it
+    time_args = ["-t", "5"] if max_seconds else []
+    assert dest[-3 - len(time_args) :] == [*time_args, "-f", "mpegts", "/r/clip.mp4.ts"]
+
+
+def test_a_live_serve_or_a_plain_ts_recording_is_not_given_the_capture_audio():
+    serve = _build_sdes_serve_cmd(
+        sdp_path="/x.sdp", rtsp_push_url="rtsp://127.0.0.1:1/x", capture_audio_aac=True
+    )
+    assert "anullsrc=r=8000:cl=mono" not in serve
 
 
 def test_the_sdes_command_never_asks_for_faststart():
@@ -129,6 +156,8 @@ def test_the_open_records_to_the_capture_and_hands_it_to_the_session():
     (build,) = calls_to(tree, "_build_sdes_serve_cmd")
     kw = {k.arg: ast.unparse(k.value) for k in build.keywords}
     assert kw["output_path"] == "_record_to"
+    # Audio is encoded for a live recording's capture, not a played one's.
+    assert kw["capture_audio_aac"] == "_capture is not None and ps.sd_playback is None"
     (session,) = calls_to(tree, "SdesSession")
     kw = {k.arg: ast.unparse(k.value) for k in session.keywords}
     assert kw["recording_capture"] == "_capture"
@@ -363,3 +392,76 @@ def test_a_recording_killed_mid_stream_becomes_a_playable_mp4(tmp_path):
         assert f.format.name.startswith("mov")
         frames = sum(1 for _ in f.decode(video=0))
     assert frames > 0
+
+
+def _record_g711_source(tmp_path, *, capture_audio_aac):
+    """Record a real H.264 + G.711 A-law stream with the SDES command's output
+    options into a capture, kill ffmpeg as stop() does, and convert it.
+    Returns the audio streams of the finished MP4 as (codec, packets)."""
+    import av
+
+    src = tmp_path / "src.mkv"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15:duration=30",
+         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=30",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "15",
+         "-c:a", "pcm_alaw", "-ac", "1", str(src)],
+        check=True, capture_output=True, timeout=120,
+    )  # fmt: skip
+    out = str(tmp_path / "rec.mp4")
+    record_to, capture = asyncio.run(_sdes_recording_target("cam", out, None))
+    dest = _dest(
+        _build_sdes_serve_cmd(
+            sdp_path="/x.sdp",
+            output_path=record_to,
+            audio_gain_db=0.0,
+            capture_audio_aac=capture_audio_aac,
+        )
+    )
+    proc = subprocess.Popen(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-re",
+         "-i", str(src), *dest],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )  # fmt: skip
+    try:
+        deadline = time.monotonic() + 60
+        while os.path.getsize(capture) < 96 * 1024 and time.monotonic() < deadline:
+            assert proc.poll() is None, proc.stderr.read().decode()[-400:]
+            time.sleep(0.1)
+        assert os.path.getsize(capture) >= 96 * 1024
+    finally:
+        proc.send_signal(signal.SIGKILL)
+        proc.wait(10)
+        proc.stderr.close()
+
+    s = SdesSession(
+        proc=proc,
+        sdp_path=str(tmp_path / "x.sdp"),
+        outgoing_q=MagicMock(),
+        mqtt_fut=MagicMock(),
+        recording_capture=capture,
+        recording_output=out,
+    )
+    asyncio.run(s._convert_recording())
+    with av.open(out) as f:
+        assert sum(1 for _ in f.decode(video=0)) > 0
+        f.seek(0)
+        return [
+            (a.codec_context.name, sum(1 for _ in f.demux(a)) - 1)
+            for a in f.streams.audio
+        ]
+
+
+@pytest.mark.skipif(not _ffmpeg_has("libx264"), reason="needs ffmpeg with libx264")
+def test_a_live_recording_to_mp4_has_the_cameras_sound(tmp_path):
+    ((codec, packets),) = _record_g711_source(tmp_path, capture_audio_aac=True)
+    assert codec == "aac" and packets > 10
+
+
+@pytest.mark.skipif(not _ffmpeg_has("libx264"), reason="needs ffmpeg with libx264")
+def test_g711_copied_into_the_capture_is_lost_which_is_why_it_is_encoded(tmp_path):
+    # The plain copy every capture used to be: ffmpeg writes the A-law as a
+    # private data stream and the MP4 comes out with no audio track at all.
+    # If this ever starts passing audio through, the encode can be dropped.
+    assert _record_g711_source(tmp_path, capture_audio_aac=False) == []

@@ -183,10 +183,10 @@ class SdesKeepaliveRun:
 
         real_go_dormant = client._go_dormant
 
-        async def _go_dormant(*, release_url, why):
+        async def _go_dormant(*, release_url, why, **kw):
             self.dormant.append({"release_url": release_url, "why": why})
             self.dormant_at.append(clock.now)
-            await real_go_dormant(release_url=release_url, why=why)
+            await real_go_dormant(release_url=release_url, why=why, **kw)
 
         client.async_open_webrtc_stream = _open
         client._viewer_present = _viewer_present
@@ -335,10 +335,10 @@ class DtlsServeRun:
 
         real_go_dormant = client._go_dormant
 
-        async def _go_dormant(*, release_url, why):
+        async def _go_dormant(*, release_url, why, **kw):
             self.dormant.append({"release_url": release_url, "why": why})
             self.dormant_after.append(_elapsed())
-            await real_go_dormant(release_url=release_url, why=why)
+            await real_go_dormant(release_url=release_url, why=why, **kw)
 
         client.async_open_webrtc_stream = _open
         client._viewer_present = _viewer_present

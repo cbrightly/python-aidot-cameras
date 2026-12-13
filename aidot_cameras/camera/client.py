@@ -1169,6 +1169,7 @@ def _build_sdes_serve_cmd(
     video_decoder: Optional[list] = None,
     input_timeout_s: Optional[int] = None,
     keep_probe_packets: bool = False,
+    capture_audio_aac: bool = False,
 ) -> list:
     """Build the ffmpeg argv for the SDES bridge serve.
 
@@ -1196,7 +1197,9 @@ def _build_sdes_serve_cmd(
     pipe in testing).  The RTSP push uses the SAME silence-base mix, for a second
     reason as well as the sparse-battery one: it publishes G.711 otherwise, and
     fMP4/MSE cannot carry G.711, so browsers on the MSE path heard nothing.
-    File recording (snapshots/diagnostics) is always -c copy."""
+    File recording is -c copy, except the MPEG-TS capture of a live MP4 or
+    QuickTime recording (``capture_audio_aac``), whose audio is encoded the
+    same way: G.711 copied into MPEG-TS is not readable as audio."""
     # `int()` here truncated every sub-second bound to `-t 0`, which asks ffmpeg
     # for no output at all. Keep whole seconds whole so the common case stays
     # readable, and let a fractional bound through as itself.
@@ -1273,9 +1276,24 @@ def _build_sdes_serve_cmd(
             "tcp",
             rtsp_push_url,
         ]
+    elif output_path and capture_audio_aac:
+        # The MPEG-TS capture of a live MP4/QuickTime recording. The camera's
+        # audio is G.711, and stream-copied into MPEG-TS that is a private
+        # data stream no reader takes for audio ("is muxed as a private data
+        # stream and may not be recognized upon reading"): the copy into the
+        # target then found no audio and every such recording was silent. So
+        # the capture's audio is encoded, with the serve's own silence-base
+        # mix - a battery camera's sparse audio must not hold the file up.
+        dest_args = [
+            *_aac_silence_mix_args(audio_gain_db),
+            *time_args,
+            "-f",
+            "mpegts",
+            output_path,
+        ]
     elif output_path:
-        # File recording (snapshots, diagnostics) is always a plain copy of the
-        # narrowed SDP - the audio mix is for the live serve, not file capture.
+        # Any other file recording (a .ts or another container the caller
+        # named, a played SD recording) is a plain copy of the narrowed SDP.
         dest_args = ["-c", "copy", *time_args, output_path]
     else:
         dest_args = [*time_args, "-f", "null", "/dev/null"]
@@ -1980,7 +1998,9 @@ async def _dtls_serve_loop_open_attempt(
                     self.device_id,
                     exc,
                 )
-                await self._go_dormant(release_url=True, why="busy with no viewer")
+                await self._go_dormant(
+                    release_url=True, why="busy with no viewer", reason=_sh.END_BUSY
+                )
                 return _PhaseReturn(None)
         # Failed opens are paced on one pacer (see _DTLS_RETRY_BASE_S), with
         # two exceptions that leave it untouched. A busy refusal (another
@@ -2163,6 +2183,53 @@ async def _dtls_serve_loop_prepare_session(self, ps: _DtlsServeLoopState) -> Non
     if not _no_viewer_carries(ps._absent_since, ps._media_at_end):
         ps._viewer_seen_dtls = False
     ps._grace_dtls = _stream_startup_grace_s()
+
+
+async def _dtls_serve_cycle_teardown(self, ps: _DtlsServeLoopState) -> None:
+    """End a serve cycle: stop the mux, then stop the session, always.
+
+    The wait for the mux thread is off the loop and can take two seconds. A
+    second cancel landing in it (a stop that escalates, the integration
+    unloading, the loop shutting down) used to leave this block there, with
+    the session still recorded as the stream's and never stopped: the camera
+    kept a viewer nobody had. It is noted like the first cancel and the
+    session is stopped regardless.
+    """
+    if ps.stop_flag is not None:
+        ps.stop_flag.set()
+    if ps.wfile is not None:
+        try:
+            ps.wfile.close()
+        except Exception:
+            _LOGGER.debug(
+                "camera %s: swallowed exception in %s",
+                self.device_id,
+                "_dtls_serve_cycle_teardown",
+                exc_info=True,
+            )
+    if ps.mux_thread is not None and ps.mux_thread.is_alive():
+        # is_alive() guards the never-started case: if Thread.start()
+        # itself raised, join() raises "cannot join thread before it
+        # is started", which would replace the real exception AND skip
+        # the session stop below, leaking the camera's session.
+        # Off the loop: a mux thread stuck in a write would otherwise hold
+        # every coroutine in the process for up to two seconds.
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, ps.mux_thread.join, 2.0
+            )
+        except asyncio.CancelledError:
+            ps.cancelled = True
+    self._stream_session = None
+    try:
+        await ps.session.stop()
+    except Exception:
+        _LOGGER.debug(
+            "camera %s: swallowed exception in %s",
+            self.device_id,
+            "_dtls_serve_cycle_teardown",
+            exc_info=True,
+        )
 
 
 async def _dtls_serve_loop_serve_cycle(
@@ -2547,38 +2614,7 @@ async def _dtls_serve_loop_serve_cycle(
     except asyncio.CancelledError:
         ps.cancelled = True
     finally:
-        if ps.stop_flag is not None:
-            ps.stop_flag.set()
-        if ps.wfile is not None:
-            try:
-                ps.wfile.close()
-            except Exception:
-                _LOGGER.debug(
-                    "camera %s: swallowed exception in %s",
-                    self.device_id,
-                    "_dtls_serve_loop_serve_cycle",
-                    exc_info=True,
-                )
-        if ps.mux_thread is not None and ps.mux_thread.is_alive():
-            # is_alive() guards the never-started case: if Thread.start()
-            # itself raised, join() raises "cannot join thread before it
-            # is started", which would replace the real exception AND skip
-            # the session stop below, leaking the camera's session.
-            # Off the loop: a mux thread stuck in a write would otherwise hold
-            # every coroutine in the process for up to two seconds.
-            await asyncio.get_running_loop().run_in_executor(
-                None, ps.mux_thread.join, 2.0
-            )
-        self._stream_session = None
-        try:
-            await ps.session.stop()
-        except Exception:
-            _LOGGER.debug(
-                "camera %s: swallowed exception in %s",
-                self.device_id,
-                "_dtls_serve_loop_serve_cycle",
-                exc_info=True,
-            )
+        await _dtls_serve_cycle_teardown(self, ps)
     return None
 
 
@@ -2840,7 +2876,9 @@ async def _sdes_keepalive_open_attempt(
                 self.device_id,
                 busy,
             )
-            await self._go_dormant(release_url=True, why="busy with no viewer")
+            await self._go_dormant(
+                release_url=True, why="busy with no viewer", reason=_sh.END_BUSY
+            )
             return _PhaseReturn(None)
         _LOGGER.warning(
             "SDES keepalive: camera %s refused the stream (%s) - "
@@ -5164,16 +5202,18 @@ class CameraMixin(
 
         lan = self._lan_client
         if lan is not None:
+            _lan_ok = False
             try:
-                if await lan.async_set_attributes({attr: value}):
-                    # The same optimistic state the cloud path records below,
-                    # so a switch does not snap back until the next poll.
-                    self.status.update_from_camera_attributes({attr: value})
-                    return True
+                _lan_ok = bool(await lan.async_set_attributes({attr: value}))
             except Exception as _exc:
                 _LOGGER.debug(
                     "LAN set %s failed (%s); falling back to cloud", attr, _exc
                 )
+            if _lan_ok:
+                # Outside the try: the write has landed, so a failure to
+                # record it must not send it a second time over the cloud.
+                self._note_attribute_written(attr, value)
+                return True
 
         device_id = self.device_id
         user_id = self.user_id
@@ -5217,22 +5257,27 @@ class CameraMixin(
             pub_topic, payload, timeout=timeout, ack_keyword="setDevAttr", seq=seq
         )
         if ok:
-            # Reflect the change in local status right away (optimistic), so HA
-            # control entities show the new value immediately instead of waiting
-            # for the next 5-min cloud-properties poll.  Cameras don't push
-            # setDevAttrNotif, so the poll is the only confirmation; it
-            # re-validates this on its next run.  Uses the same parser as the
-            # poll, so only known attributes update (others are no-ops).
-            try:
-                self.status.update_from_camera_attributes({attr: value})
-            except Exception:
-                _LOGGER.debug(
-                    "camera %s: swallowed exception in %s",
-                    self.device_id,
-                    "async_set_device_attribute",
-                    exc_info=True,
-                )
+            self._note_attribute_written(attr, value)
         return ok
+
+    def _note_attribute_written(self, attr: str, value: Any) -> None:
+        """Reflect a written attribute in local status right away (optimistic).
+
+        HA control entities then show the new value at once instead of
+        waiting for the next 5-min cloud-properties poll. Cameras don't push
+        setDevAttrNotif, so the poll is the only confirmation; it re-validates
+        this on its next run. Uses the same parser as the poll, so only known
+        attributes update (others are no-ops). Never raises.
+        """
+        try:
+            self.status.update_from_camera_attributes({attr: value})
+        except Exception:
+            _LOGGER.debug(
+                "camera %s: swallowed exception in %s",
+                self.device_id,
+                "_note_attribute_written",
+                exc_info=True,
+            )
 
     def _dev_action_request(self, action: str, params) -> "tuple[str, str]":
         """``(seq, payload)`` of one ``devActionReq``: the app's envelope.
@@ -5912,14 +5957,6 @@ class CameraMixin(
                 timeout=15,
             )
 
-            _LOGGER.debug(
-                "getEventVideoUrl code=%s for %s uuid=%s: %d url(s)",
-                body.get("code"),
-                self.device_id,
-                event_uuid,
-                len((body.get("data") or {}).get("eventUrlList") or []),
-            )
-
             if body.get("code") != 200:
                 _LOGGER.warning(
                     "getEventVideoUrl code=%s for %s uuid=%s: %s",
@@ -5930,7 +5967,16 @@ class CameraMixin(
                 )
                 return None
 
+            # Counted only once the reply is known to be a success: an error
+            # reply's "data" need not be an object, and reading it as one
+            # here hid the warning above behind an AttributeError.
             event_url_list = (body.get("data") or {}).get("eventUrlList") or []
+            _LOGGER.debug(
+                "getEventVideoUrl code=200 for %s uuid=%s: %d url(s)",
+                self.device_id,
+                event_uuid,
+                len(event_url_list),
+            )
             if not event_url_list:
                 return None
             video_url_list = (event_url_list[0] or {}).get("videoUrlList") or []
@@ -6699,7 +6745,9 @@ class CameraMixin(
             prev.cancel()
         self._keepalive_task = asyncio.ensure_future(self._keepalive_renew_loop())
 
-    async def _go_dormant(self, *, release_url: bool, why: str) -> None:
+    async def _go_dormant(
+        self, *, release_url: bool, why: str, reason: str = _sh.END_IDLE_RELEASE
+    ) -> None:
         """Mark the camera not streaming and take its stream out of go2rtc.
 
         Leaving the stream registered would point go2rtc at a source that no
@@ -6711,11 +6759,12 @@ class CameraMixin(
         view. ``release_url`` also forgets the keepalive's push URL and clears
         the serve-ready event, which the idle release does and an abandon
         after futile sessions does not. Five exits of the two loops did this
-        by hand.
+        by hand. ``reason`` is what stream health records for a release: the
+        idle release unless the caller let the camera go for another cause.
         """
         self._streaming_active = False
         if release_url:
-            _sh._tracker_of(self).released(_sh.END_IDLE_RELEASE)
+            _sh._tracker_of(self).released(reason)
         else:
             _sh._tracker_of(self).gave_up()
         self._cancel_keepalive_renew()
@@ -8660,9 +8709,16 @@ class CameraMixin(
                     _abort_holder=abort_holder,
                     **kwargs,
                 )
-                self._note_direct_session(session)
+                if kwargs.get("_sd_playback") is None:
+                    # A live view. A played SD recording is not the session
+                    # controls ride: noted as one, a snapshot taken while it
+                    # played was a frame of the old recording, and the
+                    # remembered resolution was sent into the playback.
+                    self._note_direct_session(session)
                 return session
             except BaseException as _open_exc:
+                _task = asyncio.current_task()
+                _cancels = _task.cancelling() if _task is not None else 0
                 if abort_holder:
                     # Bounded, and never raises. The SDES open tells the
                     # camera itself, in its own cleanup, before its sockets
@@ -8682,6 +8738,14 @@ class CameraMixin(
                         "async_open_webrtc_stream",
                         exc_info=True,
                     )
+                if _task is not None and _task.cancelling() > _cancels:
+                    # Cancelled while cleaning up after an open that had
+                    # already failed. Both waits above absorb a cancellation
+                    # so the cleanup finishes; re-raising the open's own error
+                    # would then lose it, and a serve loop being stopped would
+                    # take the failure for an ordinary one and sleep out its
+                    # backoff with the stop waiting on it.
+                    raise asyncio.CancelledError() from _open_exc
                 if self._dtls_pin_refused and not isinstance(
                     _open_exc, (AidotDtlsPinMismatch, asyncio.CancelledError)
                 ):

@@ -67,3 +67,72 @@ def test_direct_id_moves_the_topic_and_wins_as_parent_id():
     assert msg["payload"]["parentId"] == "gw7"
     assert msg["payload"]["devId"] == "cam1"
     assert msg["id"] == "cam1"
+
+
+# --- the LAN-first path --------------------------------------------------- #
+
+
+class _Lan:
+    def __init__(self, result):
+        self.result = result
+        self.writes = []
+
+    async def async_set_attributes(self, attrs):
+        self.writes.append(attrs)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def _client_with_lan(lan):
+    dev = {"id": "cam1", "modelId": "LK.IPC.A000088", "aesKey": [None]}
+    user = {"id": "u1", "accessToken": "t"}
+    dc = CameraDeviceClient(
+        device_record(dev),
+        account_record(user),
+        raw_device=dev,
+        login_info=dict(user),
+    )
+    dc._lan_client = lan
+    cloud = []
+
+    async def _cmd(topic, payload, **kw):
+        cloud.append(json.loads(payload))
+        return True
+
+    dc._mqtt_device_cmd = _cmd
+    return dc, cloud
+
+
+def test_a_write_the_lan_took_is_not_sent_again_when_recording_it_fails():
+    # The write has landed on the camera. Failing to note it locally used to
+    # count as a LAN failure, and the same attribute went out over the cloud.
+    lan = _Lan(True)
+    dc, cloud = _client_with_lan(lan)
+
+    def _boom(attrs):
+        raise ValueError("unexpected value")
+
+    dc.status.update_from_camera_attributes = _boom
+    assert asyncio.run(dc.async_set_device_attribute("LedSwitch", 1)) is True
+    assert lan.writes == [{"LedSwitch": 1}]
+    assert cloud == []
+
+
+def test_a_write_the_lan_took_is_recorded_and_skips_the_cloud():
+    lan = _Lan(True)
+    dc, cloud = _client_with_lan(lan)
+    noted = []
+    dc.status.update_from_camera_attributes = noted.append
+    assert asyncio.run(dc.async_set_device_attribute("LedSwitch", 1)) is True
+    assert noted == [{"LedSwitch": 1}]
+    assert cloud == []
+
+
+def test_a_write_the_lan_refused_or_failed_goes_over_the_cloud():
+    for result in (False, OSError("unreachable")):
+        lan = _Lan(result)
+        dc, cloud = _client_with_lan(lan)
+        assert asyncio.run(dc.async_set_device_attribute("LedSwitch", 1)) is True
+        assert len(cloud) == 1
+        assert cloud[0]["payload"]["attr"] == {"LedSwitch": 1}

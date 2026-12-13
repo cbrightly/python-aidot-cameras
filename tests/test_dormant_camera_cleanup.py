@@ -129,6 +129,17 @@ async def test_going_dormant_deregisters_and_releases_the_url():
     assert d._keepalive_rtsp_url is None and not d._serve_ready.is_set()
 
 
+async def test_a_release_records_the_idle_release_unless_told_another_reason():
+    d = _Dormant()
+    await cc.CameraMixin._go_dormant(d, release_url=True, why="idle release")
+    assert cc._sh._tracker_of(d).last_end_reason == "idle_release"
+    d = _Dormant()
+    await cc.CameraMixin._go_dormant(
+        d, release_url=True, why="busy with no viewer", reason=cc._sh.END_BUSY
+    )
+    assert cc._sh._tracker_of(d).last_end_reason == "busy"
+
+
 async def test_an_abandon_keeps_the_url_but_still_deregisters():
     d = _Dormant()
     await cc.CameraMixin._go_dormant(d, release_url=False, why="abandon")
