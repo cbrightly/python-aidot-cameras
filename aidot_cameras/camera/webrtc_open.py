@@ -699,8 +699,10 @@ def build_aiortc_answer(
         # PT 97 H264 is always in our offer.  Verified offline.
         _vstub += [
             "a=rtpmap:97 H264/90000",
-            "a=fmtp:97 level-asymmetry-allowed=1;"
-            "packetization-mode=1;profile-level-id=42e01f",
+            (
+                "a=fmtp:97 level-asymmetry-allowed=1;"
+                "packetization-mode=1;profile-level-id=42e01f"
+            ),
             "a=rtcp-mux",
             "a=inactive",
         ]

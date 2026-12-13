@@ -8,7 +8,14 @@ name: CodeQL
 # that is always the same, a statement that cannot be reached, a value
 # computed and dropped, an "except BaseException" that does not raise again.
 # Alerts appear under Security > Code scanning; one that is expected is
-# dismissed there with its reason. Vendored code and tests are not analysed.
+# dismissed there with its reason.
+#
+# The suite's maintainability queries that only restate a deliberate pattern
+# here are left out (query-filters): handlers that swallow and log, the
+# mixins' import cycles, and unused names, which ruff and vulture already
+# report with this repository's allowances. Tests are not analysed. Vendored
+# code is: the extractor follows our imports into it whatever paths-ignore
+# says, so its results are taken out of the report before it is uploaded.
 
 on:
   pull_request:
@@ -44,6 +51,48 @@ jobs:
               - aidot_cameras
             paths-ignore:
               - aidot_cameras/_vendor
+            query-filters:
+              - exclude:
+                  id:
+                    - py/empty-except
+                    - py/cyclic-import
+                    - py/unsafe-cyclic-import
+                    - py/unused-import
+                    - py/unused-global-variable
+                    - py/unused-local-variable
+                    - py/repeated-import
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
         with:
+          category: /language:python
+          upload: never
+          output: sarif-results
+      - name: Leave vendored code out of the report
+        run: |
+          python3 - <<'PY'
+          import json
+
+          path = "sarif-results/python.sarif"
+          vendored = "aidot_cameras/_vendor/"
+          with open(path, encoding="utf-8") as fh:
+              doc = json.load(fh)
+          dropped = 0
+          for run in doc.get("runs", []):
+              kept = []
+              for result in run.get("results", []):
+                  uris = [
+                      loc.get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "")
+                      for loc in result.get("locations", [])
+                  ]
+                  if uris and all(u.startswith(vendored) for u in uris):
+                      dropped += 1
+                  else:
+                      kept.append(result)
+              run["results"] = kept
+          with open(path, "w", encoding="utf-8") as fh:
+              json.dump(doc, fh)
+          print(f"left out {dropped} result(s) in {vendored}")
+          PY
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        with:
+          sarif_file: sarif-results/python.sarif
           category: /language:python
