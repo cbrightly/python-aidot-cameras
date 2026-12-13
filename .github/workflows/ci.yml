@@ -139,6 +139,11 @@ jobs:
             python: "3.13"
             name_suffix: ", Python 3.13"
     steps:
+      # The image has no git, and without one the checkout is an archive of
+      # the files with no repository behind it - which the changed-lines
+      # report below cannot diff.
+      - name: git, so the checkout is a repository
+        run: apk add --no-cache git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1      # v7.0.1 (node24, mandatory in a musl container)
       - uses: ./.github/actions/unit-tier
         with:
