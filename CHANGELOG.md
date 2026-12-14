@@ -21,15 +21,18 @@ a tenth of a second.
   window, 1.5.10 and this release alternated twice from a host on another
   subnet than the cameras: an A001064 was let go 120.2 s after the reader
   left on all four runs, and an A000088 122.2 s after on all four, with no
-  session reopened in the wait.
+  session reopened in the wait. One pair of runs earlier that night, before
+  the harness recorded the stream's states, read 118.2 s then 158.3 s for the
+  A001064 and 124.2 s then 136.2 s for the A000088 (1.5.10 first); what made
+  the second of each later was not recorded and it did not recur.
 - **`scripts/live_publish_ab.py --idle-check` judges the idle release.** It
   timed how long the library took to let a camera go once its reader had left,
   and passed if that happened at all before the budget ran out. It now fails a
   release more than 10 s before the camera's idle window or more than 60 s
   after it, counts the window from the last moment go2rtc counted a reader
-  (go2rtc can list one for a while after it has closed), and records each
-  state the stream went through in the wait and how many times it was
-  reopened. See "The idle release is timed there too" in `docs/CI-RUNNER.md`.
+  (that is the library's viewer, whenever the reader itself closed), and
+  records each state the stream went through in the wait and how many times
+  it was reopened. See "The idle release is timed there too" in `docs/CI-RUNNER.md`.
 
 ## [1.5.10]
 

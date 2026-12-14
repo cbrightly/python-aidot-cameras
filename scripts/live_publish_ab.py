@@ -316,8 +316,8 @@ def _idle_verdict(
     """How a timed idle release compares with the camera's idle window.
 
     The window counts from the last moment go2rtc counted a reader, which is
-    ``reader_gone_s`` into the wait: go2rtc goes on counting one for a while
-    after it has closed, and to the library that is a viewer.
+    ``reader_gone_s`` into the wait: a reader go2rtc counts is the library's
+    viewer, whenever the reader itself closed.
 
     ``never``: still up when the budget ran out, the battery-drain failure.
     ``early``: let go well before the window, which would cut a viewer that
@@ -355,8 +355,8 @@ async def _idle_release(dc, g2, http, name, args) -> dict:
     no live stream URL. Expected: the idle window (AIDOT_STREAM_IDLE_S, default
     120 s) plus the watchdog's polling tick; see _idle_verdict.
 
-    ``reader_gone_s`` is how far into the wait go2rtc last counted a reader
-    (it lingers after the reader has closed); the window counts from there.
+    ``reader_gone_s`` is how far into the wait go2rtc last counted a reader;
+    the window counts from there.
 
     ``states`` is the camera's stream state each time it changed during the
     wait, as ``[seconds, state, last end reason]``. The window is only

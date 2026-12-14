@@ -47,9 +47,9 @@ def test_a_camera_still_up_when_the_budget_ran_out_was_never_released(ab):
 
 
 def test_the_window_counts_from_when_go2rtc_stopped_counting_the_reader(ab):
-    """go2rtc can go on counting a reader that has closed, and the library is
-    right to take that for a viewer: timed 2026-12-14, the same camera was let
-    go 118 s and 158 s after the reader closed on two runs."""
+    """A reader go2rtc counts is the library's viewer, so the window starts
+    when go2rtc last counted one. If that is some way into the wait, timing
+    from the reader's close would read an on-time release as late."""
     assert ab._idle_verdict(158.3, 120.0) == "on_time"
     assert ab._idle_verdict(190.0, 120.0) == "late"
     assert ab._idle_verdict(190.0, 120.0, reader_gone_s=38.0) == "on_time"
