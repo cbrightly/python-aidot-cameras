@@ -4,7 +4,17 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.5.10]
+
+Fixes from a review of everything since 1.1.0, and one addition. A live
+recording from an SDES camera now has sound whatever container it is written
+to. An SDES open no longer gives ffmpeg a port it may not be able to bind. A
+stream stopped while a failed open was cleaning up stops at once, and a serve
+cycle cancelled twice still lets the camera go. Raising
+`AIDOT_SDES_NO_MEDIA_GRACE_S` alone no longer switches the opt-in no-probe
+abandon on (`AIDOT_SDES_NO_PROBE_GRACE_S` now defaults to unset, was `20`).
+New: `CameraDeviceClient.open_queue_wait_s`, for a consumer that times a view
+and needs to leave out the time the camera spent queued behind others.
 
 ### Added
 - **`CameraDeviceClient.open_queue_wait_s`: how long a camera's opens have
