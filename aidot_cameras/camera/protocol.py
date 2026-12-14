@@ -9,6 +9,7 @@ imports client.py -- the import edge is one-way (client -> protocol).
 
 import asyncio
 import concurrent.futures as _cfutures
+import dataclasses
 import hashlib
 import ipaddress
 import json
@@ -1491,6 +1492,87 @@ def _no_viewer_carries(absent_since: "Optional[float]", media_at_end: float) -> 
     as it always did. Pure; both clocks are the same monotonic clock.
     """
     return absent_since is not None and absent_since <= media_at_end
+
+
+@dataclasses.dataclass(slots=True)
+class _ViewerClock:
+    """What one keepalive knows about who is watching, across its sessions.
+
+    Both serve loops ask go2rtc whether the stream has a viewer and release
+    the camera when it has had none for the idle window. A loop reopens the
+    sessions the camera closes, so what it has learned has to outlive each of
+    them: one of these is made when the keepalive starts and lives as long.
+    Every time is on one monotonic clock, the loop's own. It holds no rule
+    for when to release; the loops read it and decide.
+    """
+
+    #: The last time a viewer was known present in any session (the
+    #: keepalive's start until one was). The battery caps and a busy refusal
+    #: count from here; a reopen never moves it.
+    last_known_viewer: float
+    #: Where the no-viewer window counts from: the last viewer seen while
+    #: serving, or a session start that restarted it (window_restarts).
+    window_from: float
+    #: A viewer was known present at some point in this keepalive.
+    ever_viewed: bool = False
+    #: A viewer has been seen since the start-up grace last restarted
+    #: (grace_restarts); until then the window is at least the grace.
+    viewer_seen: bool = False
+    #: When go2rtc first answered "no viewer" since the last one it reported;
+    #: None until it has.
+    absent_since: "Optional[float]" = None
+    #: The last media of the session that ended most recently.
+    media_at_end: float = 0.0
+
+    @classmethod
+    def starting(cls, now: float) -> "_ViewerClock":
+        """The clock of a keepalive that starts at ``now`` with no viewer yet."""
+        return cls(last_known_viewer=now, window_from=now)
+
+    def saw_viewer(self, now: float) -> None:
+        """go2rtc reported a viewer of the session being served."""
+        self.last_known_viewer = now
+        self.window_from = now
+        self.ever_viewed = True
+        self.viewer_seen = True
+        self.absent_since = None
+
+    def saw_viewer_while_refused(self, now: float) -> None:
+        """A viewer was found while the camera refused the open as busy.
+
+        It counts for the keepalive. The window and its grace belong to a
+        session being served, and there is none, so they are left alone.
+        """
+        self.last_known_viewer = now
+        self.ever_viewed = True
+
+    def saw_no_viewer(self, now: float) -> None:
+        """go2rtc answered "no viewer"; only the first answer since the last
+        viewer is kept."""
+        if self.absent_since is None:
+            self.absent_since = now
+
+    def carries(self) -> bool:
+        """Whether the window runs on into a reopened session
+        (``_no_viewer_carries``)."""
+        return _no_viewer_carries(self.absent_since, self.media_at_end)
+
+    def window_restarts(self, now: float) -> None:
+        """Serving starts again at ``now``: count the window from here unless
+        it carries."""
+        if not self.carries():
+            self.window_from = now
+
+    def grace_restarts(self) -> None:
+        """A session opened: its first viewer gets the start-up grace again
+        unless the window carries."""
+        if not self.carries():
+            self.viewer_seen = False
+
+    def session_ended(self, last_media: float) -> None:
+        """The session being served ended; ``last_media`` is when its media
+        last arrived, which is what the next open's carry is judged by."""
+        self.media_at_end = last_media
 
 
 def _battery_cap_spans_sessions_due(

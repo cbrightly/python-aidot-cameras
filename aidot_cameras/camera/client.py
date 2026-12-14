@@ -102,6 +102,7 @@ from .protocol import (  # noqa: F401 - used here and/or by the webrtc_open mixi
     _idle_release_due,
     _busy_yield_due,
     _no_viewer_carries,
+    _ViewerClock,
     _battery_cap_spans_sessions_due,
     _battery_unknown_release_s,
     _stream_startup_grace_s,
@@ -1879,21 +1880,10 @@ class _DtlsServeLoopState:
     cancelled: "Any" = dataclasses.field(init=False)  # prepare_session, serve_cycle
     idle_release: "Any" = dataclasses.field(init=False)  # prepare_session, serve_cycle
     _pub_fail_n: "Any" = dataclasses.field(init=False)  # prepare_session, serve_cycle
-    # the loop, prepare_session, serve_cycle
-    _viewer_seen_dtls: "Any" = dataclasses.field(init=False)
     _grace_dtls: "Any" = dataclasses.field(init=False)  # prepare_session
-    # the loop, serve_cycle: where the no-viewer window is counted from (the
-    # last known viewer, or a cycle start that restarted it), when go2rtc
-    # first answered "no viewer" since then, and the last media of the cycle
-    # that ended. Carried across cycles and reopens (_no_viewer_carries).
-    _no_viewer_from: "Any" = dataclasses.field(init=False)
-    _absent_since: "Any" = dataclasses.field(init=False)
-    _media_at_end: "Any" = dataclasses.field(init=False)
-    # the loop, serve_cycle, open_attempt: the last time a viewer was known
-    # present in any session of this keepalive (its start until one was), and
-    # whether one ever was. Read by a busy refusal (_busy_and_unwatched).
-    _last_known_viewer: "Any" = dataclasses.field(init=False)
-    _ever_viewed: "Any" = dataclasses.field(init=False)
+    # the loop, open_attempt, prepare_session, serve_cycle: what this
+    # keepalive knows about who is watching, across the sessions it reopens.
+    _viewers: "_ViewerClock" = dataclasses.field(init=False)
 
 
 def _open_failure_reason(exc: BaseException) -> str:
@@ -2017,13 +2007,16 @@ async def _dtls_serve_loop_open_attempt(
             _now = ps.loop.time()
             try:
                 _yield, _watched = await _busy_and_unwatched(
-                    self, ps.serve_url, ps._last_known_viewer, ps._ever_viewed, _now
+                    self,
+                    ps.serve_url,
+                    ps._viewers.last_known_viewer,
+                    ps._viewers.ever_viewed,
+                    _now,
                 )
             except asyncio.CancelledError:
                 return _PhaseReturn(None)
             if _watched:
-                ps._last_known_viewer = _now
-                ps._ever_viewed = True
+                ps._viewers.saw_viewer_while_refused(_now)
             if _yield:
                 _LOGGER.info(
                     "DTLS serve: %s is busy (%s) and nobody here is watching"
@@ -2213,8 +2206,7 @@ async def _dtls_serve_loop_prepare_session(self, ps: _DtlsServeLoopState) -> Non
     # reopened after one: like the no-viewer clock, "viewer seen" is
     # restarted here only when the absence was not seen while the last
     # session was still delivering (_no_viewer_carries).
-    if not _no_viewer_carries(ps._absent_since, ps._media_at_end):
-        ps._viewer_seen_dtls = False
+    ps._viewers.grace_restarts()
     ps._grace_dtls = _stream_startup_grace_s()
 
 
@@ -2406,8 +2398,7 @@ async def _dtls_serve_loop_serve_cycle(
             # reopen, not after it was left (5 min instead of 2, measured
             # 2026-12-02). A viewer that may be re-attaching after the
             # stream dropped under it still gets the full window from here.
-            if not _no_viewer_carries(ps._absent_since, ps._media_at_end):
-                ps._no_viewer_from = ps.loop.time()
+            ps._viewers.window_restarts(ps.loop.time())
             _serve_port_dtls = _sdes_serve_port(ps.serve_url) or 0
             _battery_dtls = bool(getattr(self, "is_battery_camera", False))
             _unknown_cap_dtls = _battery_unknown_release_s()
@@ -2511,19 +2502,14 @@ async def _dtls_serve_loop_serve_cycle(
                     _watching_dtls = _watching
                     _window_dtls = (
                         ps.idle_secs
-                        if ps._viewer_seen_dtls
+                        if ps._viewers.viewer_seen
                         else max(ps.idle_secs, ps._grace_dtls)
                     )
                     if _watching:
-                        ps._no_viewer_from = _now
-                        ps._absent_since = None
-                        ps._viewer_seen_dtls = True
-                        ps._last_known_viewer = _now
-                        ps._ever_viewed = True
+                        ps._viewers.saw_viewer(_now)
                     elif _watching is False:
-                        if ps._absent_since is None:
-                            ps._absent_since = _now
-                        if _now - ps._no_viewer_from > _window_dtls:
+                        ps._viewers.saw_no_viewer(_now)
+                        if _now - ps._viewers.window_from > _window_dtls:
                             ps.idle_release = True
                     elif _now - progress[0] > _window_dtls:
                         # Unknown: keep the old staleness heuristic rather
@@ -2531,12 +2517,12 @@ async def _dtls_serve_loop_serve_cycle(
                         ps.idle_release = True
                     elif _battery_dtls and _idle_release_due(
                         None,
-                        ps._no_viewer_from,
+                        ps._viewers.window_from,
                         _now,
                         ps.idle_secs,
                         battery=True,
                         unknown_cap_s=_unknown_cap_dtls,
-                        viewer_seen=ps._viewer_seen_dtls,
+                        viewer_seen=ps._viewers.viewer_seen,
                         startup_grace_s=ps._grace_dtls,
                     ):
                         # Unknown on a battery camera, and go2rtc keeps
@@ -2547,7 +2533,7 @@ async def _dtls_serve_loop_serve_cycle(
                             "DTLS serve: %s released - viewer state "
                             "unknown for %.0f s on a battery camera",
                             self.device_id,
-                            _now - ps._no_viewer_from,
+                            _now - ps._viewers.window_from,
                         )
                         ps.idle_release = True
                     # Only an actual idle release ends this serve cycle.
@@ -2582,7 +2568,7 @@ async def _dtls_serve_loop_serve_cycle(
             ps._session_ended_at = ps.loop.time()
             # Whether the next cycle's no-viewer window carries on from this
             # one (_no_viewer_carries) depends on this cycle's last media.
-            ps._media_at_end = progress[0]
+            ps._viewers.session_ended(progress[0])
             # The last media is what tells a camera that stopped sending from
             # a connection that dropped under a flowing stream.
             ps._session_end_reason = "%s, last media %.1fs before" % (
@@ -2808,10 +2794,10 @@ class _SdesKeepaliveState:
     _peer_reuses: "Any" = dataclasses.field(init=False)
     # the loop, open_attempt, after_session
     _not_ready_burst: "Any" = dataclasses.field(init=False)
-    _last_known_viewer: "Any" = dataclasses.field(init=False)  # the loop, watch_session
-    # the loop, watch_session, open_attempt: a viewer was known present in
-    # some session of this keepalive. Read by a busy refusal.
-    _ever_viewed: "Any" = dataclasses.field(init=False)
+    # the loop, open_attempt, prepare_session, watch_session, after_session:
+    # what this keepalive knows about who is watching, across the sessions it
+    # reopens.
+    _viewers: "_ViewerClock" = dataclasses.field(init=False)
     session: "Any" = dataclasses.field(init=False)  # open_attempt
     _idle_secs: "Any" = dataclasses.field(init=False)  # prepare_session
     _started_at: "Any" = dataclasses.field(init=False)  # prepare_session
@@ -2822,17 +2808,8 @@ class _SdesKeepaliveState:
     _idle_release: "Any" = dataclasses.field(init=False)
     _idle_on: "Any" = dataclasses.field(init=False)  # prepare_session
     _serve_port: "Any" = dataclasses.field(init=False)  # prepare_session
-    # the loop, prepare_session, watch_session
-    _last_consumer: "Any" = dataclasses.field(init=False)
-    # the loop, watch_session, after_session: when go2rtc first answered "no
-    # viewer" since the last known viewer, and the last media of the session
-    # that ended (_no_viewer_carries).
-    _absent_since: "Any" = dataclasses.field(init=False)
-    _media_at_end: "Any" = dataclasses.field(init=False)
     _battery: "Any" = dataclasses.field(init=False)  # prepare_session
     _unknown_cap: "Any" = dataclasses.field(init=False)  # prepare_session
-    # the loop, prepare_session, watch_session
-    _viewer_seen: "Any" = dataclasses.field(init=False)
     _startup_grace: "Any" = dataclasses.field(init=False)  # prepare_session
     _health: "Any" = dataclasses.field(init=False)  # prepare_session
     # prepare_session, watch_session
@@ -2903,15 +2880,14 @@ async def _sdes_keepalive_open_attempt(
             _yield, _watched = await _busy_and_unwatched(
                 self,
                 self._keepalive_rtsp_url,
-                ps._last_known_viewer,
-                ps._ever_viewed,
+                ps._viewers.last_known_viewer,
+                ps._viewers.ever_viewed,
                 _now,
             )
         except asyncio.CancelledError:
             return _PhaseReturn(None)
         if _watched:
-            ps._last_known_viewer = _now
-            ps._ever_viewed = True
+            ps._viewers.saw_viewer_while_refused(_now)
         if _yield:
             _LOGGER.info(
                 "SDES keepalive: camera %s is busy (%s) and nobody here is"
@@ -3093,9 +3069,7 @@ async def _sdes_keepalive_prepare_session(self, ps: _SdesKeepaliveState) -> None
     # (a self-closing camera) was never released while it kept doing so.
     # A viewer that dropped with the stream may be re-attaching, and still
     # gets the full window from here.
-    _carry = _no_viewer_carries(ps._absent_since, ps._media_at_end)
-    if not _carry:
-        ps._last_consumer = ps._started_at
+    ps._viewers.window_restarts(ps._started_at)
     # Battery exception to "unknown never releases": a battery camera
     # whose viewers cannot be counted is released this long after the
     # last KNOWN viewer, so it cannot stream (and drain) until restart.
@@ -3105,8 +3079,7 @@ async def _sdes_keepalive_prepare_session(self, ps: _SdesKeepaliveState) -> None
     # at least AIDOT_STREAM_STARTUP_GRACE_S from the open, so a short
     # window cannot end a view whose first viewer is still connecting
     # (a stream worker or recording that retries late on a slow wake).
-    if not _carry:
-        ps._viewer_seen = False
+    ps._viewers.grace_restarts()
     ps._startup_grace = _stream_startup_grace_s()
     # One INFO line per AIDOT_HEALTH_LINE_S with this period's packets,
     # bytes, stall and media path (see camera/health.py). The bridge's
@@ -3166,25 +3139,23 @@ async def _sdes_keepalive_watch_session(
                 _present = await self._viewer_present(ps._serve_port)
                 ps._health_viewer = _present
                 if _present:  # True -> a viewer is pulling; stay alive
-                    ps._last_consumer = time.monotonic()
-                    ps._last_known_viewer = ps._last_consumer
-                    ps._absent_since = None
-                    ps._viewer_seen = True
-                    ps._ever_viewed = True
-                elif _present is False and ps._absent_since is None:
-                    ps._absent_since = time.monotonic()
+                    ps._viewers.saw_viewer(time.monotonic())
+                elif _present is False:
+                    ps._viewers.saw_no_viewer(time.monotonic())
                 if _idle_release_due(
                     _present,
                     # Unknown counts across reopens; a known absence
                     # counts across them when it was seen while media
                     # flowed (see prepare_session), so a viewer
                     # re-attaching after a camera-side drop is not cut.
-                    ps._last_known_viewer if _present is None else ps._last_consumer,
+                    ps._viewers.last_known_viewer
+                    if _present is None
+                    else ps._viewers.window_from,
                     time.monotonic(),
                     ps._idle_secs,
                     battery=ps._battery,
                     unknown_cap_s=ps._unknown_cap,
-                    viewer_seen=ps._viewer_seen,
+                    viewer_seen=ps._viewers.viewer_seen,
                     startup_grace_s=ps._startup_grace,
                 ):
                     if _present is None:
@@ -3192,7 +3163,7 @@ async def _sdes_keepalive_watch_session(
                             "SDES serve: %s released - viewer state "
                             "unknown for %.0f s on a battery camera",
                             self.device_id,
-                            time.monotonic() - ps._last_known_viewer,
+                            time.monotonic() - ps._viewers.last_known_viewer,
                         )
                     ps._idle_release = True
                     break
@@ -3218,15 +3189,15 @@ async def _sdes_keepalive_after_session(
     ``continue``, ``break`` or ``return`` of the loop, else None.
     """
     # Whether the next session's no-viewer window carries on from this one.
-    ps._media_at_end = _sdes_last_media(ps.session)
+    ps._viewers.session_ended(_sdes_last_media(ps.session))
     if not ps._idle_release and _battery_cap_spans_sessions_due(
-        ps._battery, ps._unknown_cap, ps._last_known_viewer, time.monotonic()
+        ps._battery, ps._unknown_cap, ps._viewers.last_known_viewer, time.monotonic()
     ):
         _LOGGER.info(
             "SDES serve: %s released - no viewer known for %.0f s across"
             " sessions that ended on their own, on a battery camera",
             self.device_id,
-            time.monotonic() - ps._last_known_viewer,
+            time.monotonic() - ps._viewers.last_known_viewer,
         )
         ps._idle_release = True
 
@@ -7614,14 +7585,9 @@ class CameraMixin(
         # ends the serve in seconds) re-anchored every 35-60 s and never
         # reached it, re-waking a battery camera for as long as the cause
         # lasted. See _battery_cap_spans_sessions_due.
-        ps._last_known_viewer = time.monotonic()
-        ps._ever_viewed = False
         # The no-viewer window: the first session starts it, and it runs on
         # across reopens while nobody watches (_no_viewer_carries).
-        ps._last_consumer = ps._last_known_viewer
-        ps._viewer_seen = False
-        ps._absent_since = None
-        ps._media_at_end = 0.0
+        ps._viewers = _ViewerClock.starting(time.monotonic())
 
         while self._streaming_active:
             _o = await _sdes_keepalive_open_attempt(self, ps)
@@ -8467,14 +8433,10 @@ class CameraMixin(
         ps._last_open_at = 0.0  # monotonic of the previous open attempt (0 = none yet)
         ps._not_ready_burst = 0  # not-ready answers in a row (encoder cold)
         ps.loop = asyncio.get_running_loop()
-        ps._last_known_viewer = ps.loop.time()  # no viewer yet: the start
-        ps._ever_viewed = False
-        # The no-viewer window: the first serve cycle starts it, and it runs
-        # on across reopens while nobody watches (_no_viewer_carries).
-        ps._no_viewer_from = ps._last_known_viewer
-        ps._absent_since = None
-        ps._media_at_end = 0.0
-        ps._viewer_seen_dtls = False
+        # No viewer yet. The no-viewer window: the first serve cycle starts
+        # it, and it runs on across reopens while nobody watches
+        # (_no_viewer_carries).
+        ps._viewers = _ViewerClock.starting(ps.loop.time())
         settings.warn_deprecated_once()
         while self._streaming_active:
             # Thread-safe queues: taps run on the loop, the A/V mux in a thread.
