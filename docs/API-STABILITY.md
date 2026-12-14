@@ -78,7 +78,7 @@ release still catches them.
 | `aidot_cameras.camera.sd_playback` | `decode_playcontrol_reply` and the `PlaycontrolReply` it returns (`command`, `result_channel`, `clip_seconds`, the clip's start time); the `PLAY_*` command numbers |
 | `aidot_cameras.camera.models` | `CameraDeviceInformation`, `CameraStatusData` |
 | `aidot_cameras.camera.lan_control` | LAN-direct control helpers |
-| `aidot_cameras.camera.go2rtc` | the go2rtc bridge helpers: `Go2rtcClient`, `prefer_go2rtc`, `DEFAULT_BASE_URL`, `DEFAULT_RTSP_PORT`, and the one write path `async_ensure_stream(client, name, source=None, *, recreate=False)` / `async_remove_stream(client, name)` with `EnsureResult`, `EnsureOutcome` and `PLACEHOLDER_SOURCE` |
+| `aidot_cameras.camera.go2rtc` | the go2rtc bridge helpers: `Go2rtcClient`, `prefer_go2rtc`, `DEFAULT_BASE_URL`, `DEFAULT_RTSP_PORT`, and the one write path `async_ensure_stream(client, name, source=None, *, recreate=False, extra_sources=())` / `async_remove_stream(client, name)` with `EnsureResult`, `EnsureOutcome` and `PLACEHOLDER_SOURCE` |
 | `aidot_cameras.exceptions` | every exception type |
 | `aidot_cameras.const` | `CONF_*`, `DEFAULT_COUNTRY_CODE`, `SUPPORTED_COUNTRY_CODES` |
 | `aidot_cameras.camera.constants` | published protocol constants (`TALK_PCM_*`) |
@@ -110,6 +110,10 @@ check after a rejected PUT is a read and is not serialised. It never raises.
 Its `outcome` is `REGISTERED` (PUT accepted), `UNCHANGED` (PUT rejected,
 stream present: go2rtc still serves it from its old definition) or `FAILED`
 (stream absent); `ok` is true for the first two.
+Since 1.5.12 `extra_sources` are written after the first source in that same
+PUT, and a `Go2rtcClient` built with `http://user:password@host:port` sends
+the credentials as HTTP Basic with every request; its `base_url`, and so the
+key its writes are serialised by, is the address without them.
 
 These carry a promise about what they DO NOT say, and callers depend on it:
 
