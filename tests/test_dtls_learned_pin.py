@@ -36,6 +36,8 @@ from aidot_cameras.camera.dtls_pins import (
 )
 from aidot_cameras.camera.webrtc_open import (
     _camera_cert_acceptor,
+    _dtls_peer_check,
+    _dtls_pin_in_play,
     _learned_pin_store,
     _warn_unpinned_peer,
 )
@@ -314,6 +316,57 @@ def test_open_warning_is_quiet_while_learning(caplog):
     caplog.clear()
     _warn_unpinned_peer(DEV, None)
     assert [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+# --- what an open installs -------------------------------------------------
+
+
+class _Dev:
+    device_id = DEV
+    _dtls_pin_refused = False
+
+    def __init__(self, store):
+        self.dtls_pin_store = store
+
+
+def test_a_process_wide_pin_takes_the_place_of_the_learned_one(monkeypatch):
+    store = MemoryDtlsPinStore()
+    monkeypatch.delenv("AIDOT_DTLS_PINNED_FP", raising=False)
+    assert _dtls_pin_in_play(_Dev(store)) == ("", store)
+    monkeypatch.setenv("AIDOT_DTLS_PINNED_FP", f"  {CERT_A} ")
+    assert _dtls_pin_in_play(_Dev(store)) == (CERT_A, None)
+
+
+def test_the_check_an_open_installs_notes_a_refusal_on_the_device():
+    """Both DTLS paths build their validator here; a pin that refuses the
+    handshake has to leave its mark on the device, or the open reports the
+    ICE loss that follows instead of the pin."""
+    dev = _Dev(MemoryDtlsPinStore())
+    check = _dtls_peer_check(dev, _Fp, _fp_fn, "", dev.dtls_pin_store)
+    for _ in range(LEARN_HANDSHAKES):
+        _handshake(check, CERT_A)
+    assert dev._dtls_pin_refused is False
+    with pytest.raises(ValueError):
+        _handshake(check, CERT_B)
+    assert dev._dtls_pin_refused is True
+
+
+def test_the_check_an_open_installs_enforces_a_process_wide_pin():
+    dev = _Dev(None)
+    check = _dtls_peer_check(dev, _Fp, _fp_fn, CERT_A, None)
+    _handshake(check, CERT_A)
+    with pytest.raises(ValueError):
+        _handshake(check, CERT_B)
+    assert dev._dtls_pin_refused is True
+
+
+def test_an_open_with_nothing_to_check_against_says_so(caplog):
+    caplog.set_level(logging.DEBUG)
+    _dtls_peer_check(_Dev(None), _Fp, _fp_fn, "", None)
+    assert [r for r in caplog.records if r.levelno == logging.WARNING]
+    caplog.clear()
+    _dtls_peer_check(_Dev(None), _Fp, _fp_fn, CERT_A, None)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 # --- naming the failure ----------------------------------------------------

@@ -320,6 +320,46 @@ def _warn_unpinned_peer(device_id, pin_store=None) -> None:
     )
 
 
+def _dtls_pin_in_play(dev) -> "tuple[str, Any]":
+    """What a DTLS open checks the camera's certificate against.
+
+    ``(pinned_fp, pin_store)``: the one sha-256 fingerprint
+    ``AIDOT_DTLS_PINNED_FP`` pins for the process (else ""), and, when that is
+    not set, the store ``dev``'s learned pin lives in (else None).
+    """
+    pinned_fp = (settings.read("AIDOT_DTLS_PINNED_FP") or "").strip()
+    return pinned_fp, (None if pinned_fp else _learned_pin_store(dev))
+
+
+def _dtls_peer_check(
+    dev,
+    fingerprint_cls,
+    cert_fp_fn,
+    pinned_fp: str,
+    pin_store,
+    *,
+    verify_signaled: bool = False,
+):
+    """The peer-certificate validator a DTLS open installs for ``dev``.
+
+    Both DTLS paths (role reversal and the normal answer) build it here: it
+    says how the certificate will be checked (``_warn_unpinned_peer``), and
+    a pin that refuses the handshake is noted on ``dev`` as
+    ``_dtls_pin_refused``, so the open can name that as its failure.
+    """
+    if not pinned_fp:
+        _warn_unpinned_peer(dev.device_id, pin_store)
+    return _camera_cert_acceptor(
+        pinned_fp,
+        dev.device_id,
+        fingerprint_cls,
+        cert_fp_fn,
+        pin_store,
+        functools.partial(setattr, dev, "_dtls_pin_refused", True),
+        verify_signaled=verify_signaled,
+    )
+
+
 def _camera_cert_acceptor(
     pinned_fp: str,
     device_id,
@@ -344,8 +384,8 @@ def _camera_cert_acceptor(
     missing certificate or any error computing or comparing the fingerprint
     fails the handshake rather than silently accepting an unverified peer.
     Otherwise an unreadable certificate is accepted and noted at DEBUG. Both
-    DTLS paths (role reversal and the normal answer) install this; they used
-    to carry it twice.
+    DTLS paths (role reversal and the normal answer) install this, through
+    ``_dtls_peer_check``.
 
     The learned pin is counted once per DTLS transport, so one handshake is
     one handshake however many transceivers share the transport.
@@ -3892,17 +3932,9 @@ async def _dtls_open_offer_and_answer(self, ps: _DtlsOpenState) -> None:
             # fingerprint for the process; otherwise each camera's own
             # certificate is learned and then pinned (camera/dtls_pins.py).
             # Under either pin a mismatching cert fails the handshake.
-            _pinned_fp = (settings.read("AIDOT_DTLS_PINNED_FP") or "").strip()
-            _pin_store = None if _pinned_fp else _learned_pin_store(self)
-            if not _pinned_fp:
-                _warn_unpinned_peer(self.device_id, _pin_store)
-            _accept_camera_cert = _camera_cert_acceptor(
-                _pinned_fp,
-                self.device_id,
-                _RRFp,
-                _rr_cert_fp,
-                _pin_store,
-                functools.partial(setattr, self, "_dtls_pin_refused", True),
+            _pinned_fp, _pin_store = _dtls_pin_in_play(self)
+            _accept_camera_cert = _dtls_peer_check(
+                self, _RRFp, _rr_cert_fp, _pinned_fp, _pin_store
             )
 
             for _rr_tc in ps.pc.getTransceivers():
@@ -4386,8 +4418,7 @@ async def _dtls_open_offer_and_answer(self, ps: _DtlsOpenState) -> None:
         # native check would pass. Gating the pin on _fp_subs (empty-
         # fingerprint only) left it silently inert for cameras that present a
         # real fingerprint.
-        _np_pinned_fp = (settings.read("AIDOT_DTLS_PINNED_FP") or "").strip()
-        _np_pin_store = None if _np_pinned_fp else _learned_pin_store(self)
+        _np_pinned_fp, _np_pin_store = _dtls_pin_in_play(self)
         if _fp_subs or _np_pinned_fp or _np_pin_store is not None:
             import types as _np_types
 
@@ -4397,15 +4428,12 @@ async def _dtls_open_offer_and_answer(self, ps: _DtlsOpenState) -> None:
                     certificate_digest as _np_cert_fp,
                 )
 
-                if not _np_pinned_fp:
-                    _warn_unpinned_peer(self.device_id, _np_pin_store)
-                _np_accept_cam_cert = _camera_cert_acceptor(
-                    _np_pinned_fp,
-                    self.device_id,
+                _np_accept_cam_cert = _dtls_peer_check(
+                    self,
                     _NPFp,
                     _np_cert_fp,
+                    _np_pinned_fp,
                     _np_pin_store,
-                    functools.partial(setattr, self, "_dtls_pin_refused", True),
                     verify_signaled=not _fp_subs,
                 )
 

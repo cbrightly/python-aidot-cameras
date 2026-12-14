@@ -9046,17 +9046,23 @@ class _SdesOpenMixin:
                     and not ps.answer_fut.cancelled()
                 ):
                     _answered_at = time.monotonic()
-                if _no_probe_abandon_due(
-                    answered_since_s=(
-                        time.monotonic() - _answered_at
-                        if _answered_at is not None
-                        else None
-                    ),
-                    grace_s=_NO_PROBE_GRACE_S,
-                    no_media_grace_s=_NO_MEDIA_GRACE_S,
-                    media_pkts=int(getattr(_bridge_fn, "_br_media_pkts", 0))
-                    + int(getattr(_bridge_fn, "_br_tutk_media", 0)),
-                    nominated=bool(
+                # What both abandon rules below read, taken once per pass:
+                # how long since the answer, how much media has come, and
+                # the shape of the ICE exchange so far. Every nomination
+                # record counts, not one: the answer-peek path sets
+                # _early_nominated, and an answer with credentials but no
+                # candidates is nominated by the bridge's tick from trickled
+                # candidates, which only _bridge_uc_info["cands"] shows.
+                _since_answer = (
+                    time.monotonic() - _answered_at
+                    if _answered_at is not None
+                    else None
+                )
+                _media_so_far = int(getattr(_bridge_fn, "_br_media_pkts", 0)) + int(
+                    getattr(_bridge_fn, "_br_tutk_media", 0)
+                )
+                _ice_shape = {
+                    "nominated": bool(
                         _early_nominated
                         or ps._nominated_seen
                         or _bridge_uc_info["sent"]
@@ -9067,10 +9073,19 @@ class _SdesOpenMixin:
                             and _bridge_uc_info["cands"]
                         )
                     ),
-                    probes=len(getattr(_bridge_fn, "_br_probe_verdicts", None) or {}),
-                    binding_success=int(
+                    "probes": len(
+                        getattr(_bridge_fn, "_br_probe_verdicts", None) or {}
+                    ),
+                    "binding_success": int(
                         getattr(_bridge_fn, "_br_binding_success_count", 0)
                     ),
+                }
+                if _no_probe_abandon_due(
+                    answered_since_s=_since_answer,
+                    grace_s=_NO_PROBE_GRACE_S,
+                    no_media_grace_s=_NO_MEDIA_GRACE_S,
+                    media_pkts=_media_so_far,
+                    **_ice_shape,
                 ):
                     # The opt-in fast path for the no-probe shape (see
                     # _no_probe_abandon_due); off unless the grace is set below
@@ -9082,43 +9097,18 @@ class _SdesOpenMixin:
                     ps._status(_NO_MEDIA_STATUS["no-probe"] % _NO_PROBE_GRACE_S)
                     break
                 if _no_media_abandon_due(
-                    answered_since_s=(
-                        time.monotonic() - _answered_at
-                        if _answered_at is not None
-                        else None
-                    ),
+                    answered_since_s=_since_answer,
                     grace_s=_NO_MEDIA_GRACE_S,
-                    media_pkts=int(getattr(_bridge_fn, "_br_media_pkts", 0))
-                    + int(getattr(_bridge_fn, "_br_tutk_media", 0)),
+                    media_pkts=_media_so_far,
                 ):
                     # The camera answered and, for the whole grace since, sent
                     # nothing. Every first media measured arrived within 10 s
                     # of the answer, so nothing recovers this attempt; the
                     # retry's fresh offer is served in seconds. The shape is
-                    # kept for the stall report. Every nomination record counts,
-                    # not one: the answer-peek path sets _early_nominated, and
-                    # an answer with credentials but no candidates is nominated
-                    # by the bridge's tick from trickled candidates, which only
-                    # _bridge_uc_info["cands"] shows.
+                    # kept for the stall report.
                     _stale_offer_abandoned = True
                     _abandoned_by = _no_media_shape(
-                        nominated=bool(
-                            _early_nominated
-                            or ps._nominated_seen
-                            or _bridge_uc_info["sent"]
-                            or _bridge_uc_info["prflx"]
-                            or (
-                                ps._cam_ice_ufrag
-                                and ps._cam_ice_pwd
-                                and _bridge_uc_info["cands"]
-                            )
-                        ),
-                        probes=len(
-                            getattr(_bridge_fn, "_br_probe_verdicts", None) or {}
-                        ),
-                        binding_success=int(
-                            getattr(_bridge_fn, "_br_binding_success_count", 0)
-                        ),
+                        **_ice_shape,
                         prflx_learned=bool(_bridge_uc_info.get("prflx")),
                         trigger_sent=(
                             getattr(_bridge_fn, "_br_trigger_sent_ts", None) is not None

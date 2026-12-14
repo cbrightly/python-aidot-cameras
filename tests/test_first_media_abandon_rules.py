@@ -225,19 +225,41 @@ def test_the_three_old_status_lines_are_kept_verbatim():
 
 def test_the_wait_loop_times_the_rule_from_the_answer():
     """Wired with the answer timestamp, the configurable grace, and both media
-    counters (TUTK-framed media leaves its branch before _br_media_pkts)."""
+    counters (TUTK-framed media leaves its branch before _br_media_pkts).
+
+    The loop takes the time since the answer and the media count once per
+    pass and gives them to both abandon rules, so the wiring is followed
+    through those two locals: each rule is handed them, and each of them is
+    worked out from what it should be.
+    """
     from tests.ast_guards import calls_to, names_in, sdes_open_family
 
-    calls = [
-        c for fn in sdes_open_family() for c in calls_to(fn, "_no_media_abandon_due")
-    ]
-    assert calls, "the first-media wait never calls _no_media_abandon_due"
-    for call in calls:
-        kw = {k.arg: names_in(k.value) | {ast.unparse(k.value)} for k in call.keywords}
-        assert "_answered_at" in kw["answered_since_s"]
-        assert "_NO_MEDIA_GRACE_S" in kw["grace_s"]
-        media = " ".join(kw["media_pkts"])
+    found = 0
+    for fn in sdes_open_family():
+        calls = calls_to(fn, "_no_media_abandon_due") + calls_to(
+            fn, "_no_probe_abandon_due"
+        )
+        if not calls:
+            continue
+        found += len(calls)
+        # What each local is assigned from, anywhere in the function.
+        assigned: dict[str, set[str]] = {}
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        assigned.setdefault(target.id, set()).update(
+                            names_in(node.value) | {ast.unparse(node.value)}
+                        )
+        for call in calls:
+            kw = {k.arg: names_in(k.value) for k in call.keywords if k.arg}
+            assert kw["answered_since_s"] == {"_since_answer"}
+            assert kw["media_pkts"] == {"_media_so_far"}
+            assert "_NO_MEDIA_GRACE_S" in kw.get("no_media_grace_s", kw["grace_s"])
+        assert "_answered_at" in assigned["_since_answer"]
+        media = " ".join(assigned["_media_so_far"])
         assert "_br_media_pkts" in media and "_br_tutk_media" in media
+    assert found == 2, "the first-media wait calls each abandon rule once"
 
 
 def test_the_bridge_stamps_when_living_is_first_sent():
