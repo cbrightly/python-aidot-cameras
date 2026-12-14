@@ -1446,6 +1446,28 @@ def _get_webrtc_open_gate() -> "asyncio.Semaphore":
 _BATTERY_OPEN_GATE_HOLD_S = 20.0
 
 
+def _note_open_queue_wait(dev: Any, step: int, now: float) -> None:
+    """One of ``dev``'s opens started (+1) or stopped (-1) waiting for its
+    place on the open gate.
+
+    What is counted is the time at least one of the camera's opens was
+    waiting, so two that wait side by side - a snapshot's open beside the
+    keepalive's - count the seconds once. Read back through
+    ``open_queue_wait_s``.
+    """
+    if dev is None:
+        return
+    waiting = dev._open_queue_waiters + step
+    if step > 0 and waiting == 1:
+        dev._open_queue_since = now
+    elif waiting <= 0:
+        waiting = 0
+        if dev._open_queue_since is not None:
+            dev._open_queue_waited_s += max(0.0, now - dev._open_queue_since)
+        dev._open_queue_since = None
+    dev._open_queue_waiters = waiting
+
+
 class _OpenGateSlot:
     """One open's place on the global open gate (_get_webrtc_open_gate).
 
@@ -1454,16 +1476,25 @@ class _OpenGateSlot:
     open. Given back exactly once, whichever comes first.
     """
 
-    def __init__(self, hold_s: Optional[float], device_id: Any = None) -> None:
+    def __init__(
+        self, hold_s: Optional[float], device_id: Any = None, waiter: Any = None
+    ) -> None:
         self._hold_s = hold_s
         self._device_id = device_id
+        # The device whose open this is: the time it waits for its place is
+        # counted on it (see _note_open_queue_wait). None counts nothing.
+        self._waiter = waiter
         self._gate: "Optional[asyncio.Semaphore]" = None
         self._timer: "Optional[asyncio.TimerHandle]" = None
         self._released = False
 
     async def __aenter__(self) -> "_OpenGateSlot":
         gate = _get_webrtc_open_gate()
-        await gate.acquire()
+        _note_open_queue_wait(self._waiter, +1, time.monotonic())
+        try:
+            await gate.acquire()
+        finally:
+            _note_open_queue_wait(self._waiter, -1, time.monotonic())
         self._gate = gate
         if self._hold_s is not None:
             self._timer = asyncio.get_running_loop().call_later(
@@ -3375,6 +3406,14 @@ class CameraMixin(
     _mqtt_url_fail_last: Optional[float] = None
     _mqtt_url_fail_count = 0
 
+    #: The time this camera's opens have spent waiting for their place on the
+    #: open gate: the seconds finished waits took, how many opens are waiting
+    #: now, and when the wait in progress began (monotonic). See
+    #: ``open_queue_wait_s``.
+    _open_queue_waited_s = 0.0
+    _open_queue_waiters = 0
+    _open_queue_since: Optional[float] = None
+
     #: The account client's ``DtlsPinStore`` (``camera/dtls_pins.py``), or
     #: None: then this camera's DTLS certificate is not learned or pinned.
     dtls_pin_store = None
@@ -3827,6 +3866,24 @@ class CameraMixin(
             powered_off=_camera_powered_off(self),
             battery=bool(getattr(self, "is_battery_camera", False)),
         )
+
+    @property
+    def open_queue_wait_s(self) -> float:
+        """Seconds this camera's opens have waited for their turn to open.
+
+        Opens are let through a few at a time across all cameras
+        (``AIDOT_MAX_CONCURRENT_OPENS``), so when several are asked for at
+        once the later ones wait on the earlier. This is the running total of
+        that waiting for this camera since the client was created, a wait
+        still in progress included; it only ever grows. Read it twice and
+        subtract to learn how much of an interval the camera spent queued
+        rather than opening - time that says nothing about the camera or its
+        network. Reading it sends nothing.
+        """
+        waited = self._open_queue_waited_s
+        if self._open_queue_since is not None:
+            waited += max(0.0, time.monotonic() - self._open_queue_since)
+        return waited
 
     def add_stream_health_listener(
         self, callback: Callable[[], None]
@@ -8715,7 +8772,7 @@ class CameraMixin(
             if getattr(self, "is_battery_camera", False)
             else None
         )
-        async with _OpenGateSlot(_hold_s, getattr(self, "device_id", None)):
+        async with _OpenGateSlot(_hold_s, getattr(self, "device_id", None), self):
             self._dtls_pin_refused = False
             try:
                 session = await self._async_open_webrtc_stream_impl(

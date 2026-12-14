@@ -6,6 +6,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Added
+- **`CameraDeviceClient.open_queue_wait_s`: how long a camera's opens have
+  waited for their turn.** Opens are let through a few at a time across all
+  cameras (`AIDOT_MAX_CONCURRENT_OPENS`, default 2), so when several are asked
+  for at once the later ones wait on the earlier. A consumer timing a view
+  from outside could not tell that wait from a camera slow to start. The
+  property is the running total of it per camera, in seconds, a wait in
+  progress included; read it twice and subtract. Reading it sends nothing.
+
 ### Fixed
 - **An SDES open no longer hands ffmpeg a port it cannot bind.** ffmpeg binds
   every address on the port it is given for audio and for video, and on the

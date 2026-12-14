@@ -694,6 +694,19 @@ session carrying audio alone stays `connecting` until the loop ends it as
 `no_video`. The listener is called only when the snapshot changes, and after
 `async_stop_streaming` the state stays `idle` until the next start.
 
+A consumer that times a view itself - from asking for the stream to having
+it - can take out the part that was not this camera's doing:
+
+```python
+queued = device_client.open_queue_wait_s  # seconds, a running total
+...                                       # start the stream, wait for it
+queued = device_client.open_queue_wait_s - queued
+```
+
+Opens are let through a few at a time across all cameras
+(`AIDOT_MAX_CONCURRENT_OPENS`), so a camera asked for along with several
+others spends part of its wait queued behind them. `queued` is that part.
+
 `last_connect_s` times the one attempt that succeeded, not the failed ones
 before it or the waits between. It is exact on an SDES camera, whose open
 returns on first media, and can read up to half a second long on a DTLS
