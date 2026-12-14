@@ -303,8 +303,32 @@ On the CI account (a shared, non-owner account) also set
 `AIDOT_INCLUDE_SHARED_HOUSES=1`, or it finds no cameras. The script exits 0
 only when every direct-publish open attached, decoded at least `--min-frames`
 and ran no ffmpeg; the ffmpeg arm is the baseline and never fails the run.
-Wiring it into the private `live-validate.yml` as its own step is the way to
-close this hole.
+
+The private `live-validate.yml` runs the direct arm as a step of its own after
+the verdict is posted, one camera at a time. It is advisory: it cannot change
+the status the release waits on, so read its table in the run summary before
+releasing a change to the publisher or the serve loops.
+
+### The idle release is timed there too
+
+With `--idle-check` the harness leaves each session running after its reader
+has gone and times how long the library takes to let the camera go. Nothing
+else runs the serve loops' record of who is watching on a real camera, and a
+window counted from the wrong moment either cuts a viewer who is slow to come
+back or keeps a battery camera awake. The open passes only when the release is
+on time: no more than 10 s before the camera's idle window
+(`AIDOT_STREAM_IDLE_S`, 120 s by default) and no more than 60 s after it.
+`early`, `late` and `never` (still up when `--idle-budget-s` ran out) fail it.
+
+```bash
+python scripts/live_publish_ab.py --go2rtc http://127.0.0.1:21984 --rtsp-port 28554 \
+    --arms direct --view-s 30 --idle-check              # about 2 min more a camera
+```
+
+A camera the host loses touch with after the view reads `never`: the release
+is decided while a session is being served, and a keepalive whose reopens
+keep failing is ended by the no-media rules instead, which take longer than
+the budget. Run it from the cameras' own subnet.
 
 `live_validate.py --live-still` (or `AIDOT_LIVE_VALIDATE_LIVE_STILL=1`, which
 the camera workflow's `experiment_env` input can set) covers part
