@@ -320,6 +320,14 @@ on time: no more than 10 s before the camera's idle window
 (`AIDOT_STREAM_IDLE_S`, 120 s by default) and no more than 60 s after it.
 `early`, `late` and `never` (still up when `--idle-budget-s` ran out) fail it.
 
+The window is counted from the last moment go2rtc counted a reader, not from
+when the reader closed: go2rtc can go on listing one for some seconds, and to
+the library that is a viewer. The report has both (`released_after_s`,
+`reader_gone_s`), each state the stream went through during the wait
+(`states`) and how many times it was reopened (`reopens`): a session that
+ended and was reopened in the wait is the other reason a release comes later
+than the window.
+
 ```bash
 python scripts/live_publish_ab.py --go2rtc http://127.0.0.1:21984 --rtsp-port 28554 \
     --arms direct --view-s 30 --idle-check              # about 2 min more a camera

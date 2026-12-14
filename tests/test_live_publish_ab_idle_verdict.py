@@ -46,6 +46,16 @@ def test_a_camera_still_up_when_the_budget_ran_out_was_never_released(ab):
     assert ab._idle_verdict(None, 120.0) == "never"
 
 
+def test_the_window_counts_from_when_go2rtc_stopped_counting_the_reader(ab):
+    """go2rtc can go on counting a reader that has closed, and the library is
+    right to take that for a viewer: timed 2026-12-14, the same camera was let
+    go 118 s and 158 s after the reader closed on two runs."""
+    assert ab._idle_verdict(158.3, 120.0) == "on_time"
+    assert ab._idle_verdict(190.0, 120.0) == "late"
+    assert ab._idle_verdict(190.0, 120.0, reader_gone_s=38.0) == "on_time"
+    assert ab._idle_verdict(140.0, 120.0, reader_gone_s=38.0) == "early"
+
+
 def test_a_camera_set_never_to_release_has_nothing_to_time(ab):
     assert ab._idle_verdict(None, 0.0) == "no_window"
     assert ab._idle_verdict(5.0, -1.0) == "no_window"
@@ -66,19 +76,27 @@ def test_an_open_that_was_not_asked_to_time_the_release_is_unaffected(ab):
     assert ab._passes({"attach_s": 5.0, "frames": 300}, 60) is True
 
 
-def _timed(ab, monkeypatch, *, window, attached, url, state=None):
-    """Run _idle_release against a fake go2rtc/client; no real waiting."""
+def _timed(ab, monkeypatch, *, window, attached, url, state=None, reader=None):
+    """Run _idle_release against a fake go2rtc/client; no real waiting.
+
+    ``attached`` and ``reader`` say, for a time into the wait, whether go2rtc
+    lists the pushed producer and whether it still counts a reader."""
     clock = [1000.0]
 
     async def no_sleep(_s):
         clock[0] += 2.0
 
-    async def publisher_attached(_g2, _http, _name):
-        return attached(clock[0] - 1000.0)
+    async def stream_info(_g2, _http, _name):
+        t = clock[0] - 1000.0
+        return {
+            "producers": [{"url": "placeholder"}]
+            + ([{"id": 1}] if attached(t) else []),
+            "consumers": [{"id": 2}] if reader and reader(t) else None,
+        }
 
     monkeypatch.setattr(ab.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(ab.asyncio, "sleep", no_sleep)
-    monkeypatch.setattr(ab, "_publisher_attached", publisher_attached)
+    monkeypatch.setattr(ab, "_stream_info", stream_info)
 
     class _Dc:
         def _resolve_idle_secs(self):
@@ -108,6 +126,7 @@ def test_the_release_is_timed_and_reported_with_its_window(ab, monkeypatch):
     )
     assert res == {
         "released_after_s": 122.0,
+        "reader_gone_s": 0.0,
         "window_s": 120.0,
         "verdict": "on_time",
         "states": [[0.0, "streaming", None]],
@@ -173,3 +192,26 @@ def test_a_camera_set_never_to_release_is_not_waited_on(ab, monkeypatch):
         ab, monkeypatch, window=0.0, attached=lambda t: True, url=lambda t: "rtsp://x"
     )
     assert res == {"released_after_s": None, "window_s": 0.0, "verdict": "no_window"}
+
+
+def test_a_reader_go2rtc_still_counts_moves_where_the_window_starts(ab, monkeypatch):
+    res = _timed(
+        ab,
+        monkeypatch,
+        window=120.0,
+        attached=lambda t: t < 190.0,
+        url=lambda t: "rtsp://x" if t < 190.0 else None,
+        reader=lambda t: t <= 60.0,
+    )
+    assert res["released_after_s"] == 190.0
+    assert res["reader_gone_s"] == 60.0
+    assert res["verdict"] == "on_time"
+
+
+def test_go2rtc_not_answering_is_neither_a_reader_nor_a_release(ab, monkeypatch):
+    assert ab._has_reader(None) is None
+    assert ab._has_reader({"consumers": None}) is False
+    assert ab._has_reader({"consumers": [{"id": 1}]}) is True
+    assert ab._has_publisher(None) is False
+    assert ab._has_publisher({"producers": [{"url": "placeholder"}]}) is False
+    assert ab._has_publisher({"producers": [{"url": "x"}, {"id": 7}]}) is True

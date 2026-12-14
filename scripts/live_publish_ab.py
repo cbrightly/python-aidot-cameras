@@ -98,17 +98,33 @@ def _fds() -> int:
         return -1
 
 
-async def _publisher_attached(g2: Go2rtcClient, http, name: str) -> bool:
+async def _stream_info(g2: Go2rtcClient, http, name: str) -> "dict | None":
+    """go2rtc's record of one stream, or None when it cannot be read."""
     try:
         async with http.get(
             f"{g2.base_url}/api/streams", params={"src": name}, timeout=3
         ) as r:
             if r.status != 200:
-                return False
-            info = await r.json(content_type=None)
+                return None
+            return await r.json(content_type=None) or {}
     except Exception:
-        return False
+        return None
+
+
+def _has_publisher(info: "dict | None") -> bool:
     return any(not p.get("url") for p in (info or {}).get("producers") or [])
+
+
+def _has_reader(info: "dict | None") -> "bool | None":
+    """Whether go2rtc counts a reader of the stream - what the library takes
+    for a viewer. None when go2rtc did not say."""
+    if info is None:
+        return None
+    return bool(info.get("consumers"))
+
+
+async def _publisher_attached(g2: Go2rtcClient, http, name: str) -> bool:
+    return _has_publisher(await _stream_info(g2, http, name))
 
 
 def _read_back(url: str, view_s: float, hold_s: float = 0.0) -> dict:
@@ -294,8 +310,14 @@ def _publish_counters(session) -> dict:
     return {k: s.get(k) for k in keys if k in s}
 
 
-def _idle_verdict(released_after_s: "float | None", window_s: float) -> str:
+def _idle_verdict(
+    released_after_s: "float | None", window_s: float, reader_gone_s: float = 0.0
+) -> str:
     """How a timed idle release compares with the camera's idle window.
+
+    The window counts from the last moment go2rtc counted a reader, which is
+    ``reader_gone_s`` into the wait: go2rtc goes on counting one for a while
+    after it has closed, and to the library that is a viewer.
 
     ``never``: still up when the budget ran out, the battery-drain failure.
     ``early``: let go well before the window, which would cut a viewer that
@@ -307,9 +329,10 @@ def _idle_verdict(released_after_s: "float | None", window_s: float) -> str:
         return "no_window"
     if released_after_s is None:
         return "never"
-    if released_after_s < window_s - IDLE_EARLY_SLACK_S:
+    since_reader = released_after_s - reader_gone_s
+    if since_reader < window_s - IDLE_EARLY_SLACK_S:
         return "early"
-    if released_after_s > window_s + IDLE_LATE_SLACK_S:
+    if since_reader > window_s + IDLE_LATE_SLACK_S:
         return "late"
     return "on_time"
 
@@ -332,6 +355,9 @@ async def _idle_release(dc, g2, http, name, args) -> dict:
     no live stream URL. Expected: the idle window (AIDOT_STREAM_IDLE_S, default
     120 s) plus the watchdog's polling tick; see _idle_verdict.
 
+    ``reader_gone_s`` is how far into the wait go2rtc last counted a reader
+    (it lingers after the reader has closed); the window counts from there.
+
     ``states`` is the camera's stream state each time it changed during the
     wait, as ``[seconds, state, last end reason]``. The window is only
     counted while a session is being served, and restarts at a reopen when
@@ -349,20 +375,24 @@ async def _idle_release(dc, g2, http, name, args) -> dict:
     t0 = time.monotonic()
     deadline = t0 + args.idle_budget_s
     released = None
+    reader_gone = 0.0
     states: list = []
     while time.monotonic() < deadline:
         seen = _stream_state(dc)
         if not states or tuple(states[-1][1:]) != seen:
             states.append([round(time.monotonic() - t0, 1), *seen])
-        attached = await _publisher_attached(g2, http, name)
-        if not attached and getattr(dc, "stream_rtsp_url", None) is None:
+        info = await _stream_info(g2, http, name)
+        if _has_reader(info):
+            reader_gone = round(time.monotonic() - t0, 1)
+        if not _has_publisher(info) and getattr(dc, "stream_rtsp_url", None) is None:
             released = round(time.monotonic() - t0, 1)
             break
         await asyncio.sleep(2)
     res = {
         "released_after_s": released,
+        "reader_gone_s": reader_gone,
         "window_s": window_s,
-        "verdict": _idle_verdict(released, window_s),
+        "verdict": _idle_verdict(released, window_s, reader_gone),
         "states": states,
         # Each return to streaming after the first sample is a reopen.
         "reopens": sum(
@@ -505,6 +535,8 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                     )
                     + (
                         f" idle_release={res['idle_release'].get('released_after_s')}s"
+                        f" (reader counted until"
+                        f" {res['idle_release'].get('reader_gone_s')}s)"
                         f" of {res['idle_release'].get('window_s')}s"
                         f" ({res['idle_release'].get('verdict')},"
                         f" {res['idle_release'].get('reopens', 0)} reopens)"
