@@ -7,6 +7,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ## [Unreleased]
 
 ### Fixed
+- **An SDES open no longer hands ffmpeg a port it cannot bind.** ffmpeg binds
+  every address on the port it is given for audio and for video, and on the
+  next port up for each (RTCP), whatever the SDP says. The ports were chosen
+  as merely free on loopback, so a socket bound to a LAN address on the same
+  number - another camera's session - or anything on the neighbouring port
+  made ffmpeg exit with `bind failed: Address already in use`, and the open
+  carried on feeding a serve that was not there until it was abandoned for
+  the retry. Each port and its neighbour are now proved free the way ffmpeg
+  will bind them.
 - **`AIDOT_SDES_NO_MEDIA_GRACE_S` alone no longer turns the faster no-probe
   abandon on (`AIDOT_SDES_NO_PROBE_GRACE_S` now defaults to unset, was `20`).**
   The no-probe grace is opt-in: it gives up early on an SDES open the camera

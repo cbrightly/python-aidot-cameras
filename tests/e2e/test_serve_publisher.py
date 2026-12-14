@@ -44,7 +44,10 @@ import threading
 import pytest
 
 from aidot_cameras.camera.client import _build_sdes_serve_cmd
-from aidot_cameras.camera.sdes_open import _start_serve_stderr_drain
+from aidot_cameras.camera.sdes_open import (
+    _alloc_ffmpeg_rx_ports,
+    _start_serve_stderr_drain,
+)
 from tests.e2e.fakes.rtsp_sink import FakeRtspSink
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(120)]
@@ -53,14 +56,6 @@ pytest.importorskip("aiohttp")
 
 if shutil.which("ffmpeg") is None:  # pragma: no cover
     pytest.skip("the serve is an ffmpeg subprocess", allow_module_level=True)
-
-
-def _free_udp_port() -> int:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    return port
 
 
 class _LossyRtpFeed:
@@ -80,10 +75,13 @@ class _LossyRtpFeed:
         self.sdp_path = os.path.join(self._tmp, "camera.sdp")
 
     async def start(self) -> "_LossyRtpFeed":
-        src_port, dst_port = _free_udp_port(), _free_udp_port()
-        self._thread = threading.Thread(
-            target=self._relay, args=(src_port, dst_port), daemon=True
-        )
+        # The relay's socket is bound here and handed to its thread, so the
+        # port the feeder is pointed at is never free for something else.
+        rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        rx.bind(("127.0.0.1", 0))
+        src_port = rx.getsockname()[1]
+        dst: list[int] = []
+        self._thread = threading.Thread(target=self._relay, args=(rx, dst), daemon=True)
         self._thread.start()
         self._feeder = subprocess.Popen(
             [
@@ -117,6 +115,14 @@ class _LossyRtpFeed:
             await asyncio.sleep(0.1)
         else:  # pragma: no cover
             raise AssertionError("the RTP feeder never wrote its SDP")
+        # The port the serve reads is chosen the way the library chooses it,
+        # and only now, with the feeder up: ffmpeg binds it and the one above
+        # on every address, and a port picked as merely free on loopback - or
+        # picked seconds before the serve starts - can be one it cannot bind.
+        # Then the serve exits before it publishes anything, which is how
+        # these tests used to fail about once in a few hundred runs.
+        (dst_port,) = _alloc_ffmpeg_rx_ports(1)
+        dst.append(dst_port)
         # Read fully before opening for write: the SDP ffmpeg wrote points at the
         # feeder's own port, and the serve has to read the relay's output port.
         sdp = open(self.sdp_path).read()
@@ -124,9 +130,7 @@ class _LossyRtpFeed:
             handle.write(sdp.replace(f"m=video {src_port}", f"m=video {dst_port}"))
         return self
 
-    def _relay(self, src_port: int, dst_port: int) -> None:
-        rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        rx.bind(("127.0.0.1", src_port))
+    def _relay(self, rx: socket.socket, dst: "list[int]") -> None:
         rx.settimeout(0.5)
         tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         seen = 0
@@ -137,9 +141,11 @@ class _LossyRtpFeed:
                 continue
             except OSError:  # pragma: no cover
                 break
+            if not dst:
+                continue  # the serve's port is not chosen yet
             seen += 1
             if seen % 2:
-                tx.sendto(data, ("127.0.0.1", dst_port))
+                tx.sendto(data, ("127.0.0.1", dst[0]))
         rx.close()
         tx.close()
 
@@ -208,6 +214,27 @@ def _buffered_stderr(proc) -> int:
         return -1
 
 
+def _why_not(proc, sink: FakeRtspSink) -> str:
+    """What the serve was doing when it should have been publishing.
+
+    Without this a publisher that never landed fails as a bare ``assert
+    False``: whether ffmpeg had exited (and with what words), was still
+    probing its input, or was blocked on a full stderr pipe is the whole
+    diagnosis.
+    """
+    rc = proc.poll()
+    tail = [
+        line.decode("utf-8", "replace") if isinstance(line, bytes) else str(line)
+        for line in list(getattr(proc, "_aidot_stderr_tail", []))[-6:]
+    ]
+    unread = _buffered_stderr(proc) if not hasattr(proc, "_aidot_stderr_tail") else 0
+    return (
+        f"serve rc={rc}, RTSP requests seen {sink.requests}, "
+        f"{sink.bytes_recv} media bytes, {unread} bytes of stderr unread, "
+        f"last stderr {tail}"
+    )
+
+
 async def _kill(proc) -> None:
     proc.kill()
     await asyncio.get_running_loop().run_in_executor(None, proc.wait)
@@ -240,8 +267,8 @@ async def test_the_publisher_keeps_feeding_while_ffmpeg_logs(rtsp_sink, lossy_fe
     """
     proc = _spawn_serve(lossy_feed, rtsp_sink, drain=True)
     try:
-        assert await rtsp_sink.wait_for_recording(30)
-        assert await rtsp_sink.wait_for_bytes(20_000, 30)
+        assert await rtsp_sink.wait_for_recording(30), _why_not(proc, rtsp_sink)
+        assert await rtsp_sink.wait_for_bytes(20_000, 30), _why_not(proc, rtsp_sink)
         # Sit past the point where the un-drained control below has already
         # gone silent - ffmpeg writes the ~64KB that fills the pipe within a
         # few seconds at this noise rate - then check twice that media is still
@@ -275,8 +302,8 @@ async def test_an_undrained_serve_stalls_the_publisher(rtsp_sink, lossy_feed):
     """
     proc = _spawn_serve(lossy_feed, rtsp_sink, drain=False)
     try:
-        assert await rtsp_sink.wait_for_recording(30)
-        assert await rtsp_sink.wait_for_bytes(20_000, 30)
+        assert await rtsp_sink.wait_for_recording(30), _why_not(proc, rtsp_sink)
+        assert await rtsp_sink.wait_for_bytes(20_000, 30), _why_not(proc, rtsp_sink)
         stalled = False
         for _ in range(12):
             # Two silent windows back to back: one alone could be a starved

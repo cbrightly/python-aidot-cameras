@@ -3637,6 +3637,54 @@ _BIND_EXTRA_S = 1.5
 _BIND_EXTRA_HELD_S = 10.0
 
 
+def _alloc_ffmpeg_rx_ports(count: int = 2) -> "tuple[int, ...]":
+    """``count`` UDP ports ffmpeg can receive RTP on, for an SDP's m= lines.
+
+    ffmpeg's SDP input binds every address (0.0.0.0) on the port an m= line
+    names and on the next one up for RTCP, whatever ``a=rtcp-mux`` says and
+    whatever address the c= line gives (measured, ffmpeg 7.1). So a port is
+    usable only if it and its neighbour are free on every address - not
+    merely free on loopback, which is all that was asked before: a socket
+    bound to a LAN address on the same number (an ICE socket of another
+    camera's session), or anything at all on the neighbour, made ffmpeg exit
+    with "bind failed: Address already in use" before it read a packet, and
+    the open went on feeding a serve that was not there.
+
+    Each candidate is proved by binding both numbers the way ffmpeg will, and
+    all of them are held until the last is chosen, so the ports returned do
+    not overlap. They are free when this returns; something else can still
+    take one before ffmpeg does, which the caller's bound-port wait and the
+    serve's exit are there to notice.
+    """
+    import socket as _socket
+
+    held: list = []
+    ports: list[int] = []
+    try:
+        for _ in range(count * 32):
+            if len(ports) == count:
+                break
+            rtp = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+            held.append(rtp)
+            rtp.bind(("0.0.0.0", 0))  # nosec B104  # proving the wildcard bind ffmpeg will make; never read
+            port = rtp.getsockname()[1]
+            if port >= 65535:
+                continue
+            rtcp = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+            held.append(rtcp)
+            try:
+                rtcp.bind(("0.0.0.0", port + 1))  # nosec B104  # as above
+            except OSError:
+                continue
+            ports.append(port)
+    finally:
+        for sock in held:
+            sock.close()
+    if len(ports) != count:
+        raise OSError(f"no free UDP port pair for ffmpeg after {count * 32} tries")
+    return tuple(ports)
+
+
 async def _await_ports_bound(probe, ports, timeout_s: float, interval_s: float = 0.05):
     """Poll ``probe(port)`` for every port until all are bound or ``timeout_s``
     passes; whether they were. Pure but for the sleep, so it is testable
@@ -8535,16 +8583,7 @@ class _SdesOpenMixin:
         import threading as _threading_br
         import socket as _socket_br
 
-        def _alloc_lo_port():
-            _s = _socket_br.socket(_socket_br.AF_INET, _socket_br.SOCK_DGRAM)
-            try:
-                _s.bind(("127.0.0.1", 0))
-                return _s.getsockname()[1]
-            finally:
-                _s.close()
-
-        _lo_audio_port = _alloc_lo_port()
-        _lo_video_port = _alloc_lo_port()
+        _lo_audio_port, _lo_video_port = _alloc_ffmpeg_rx_ports()
 
         # Rewrite SDP to point ffmpeg at the loopback ports.
         # TUTK cameras use plain RTP/AVP (no SRTP): the bridge synthesizes
