@@ -2513,15 +2513,11 @@ async def _dtls_serve_loop_serve_cycle(
                     elif _watching is False:
                         ps._viewers.saw_no_viewer(_now)
                         if _now - ps._viewers.window_from > _window_dtls:
-                            # The window has run out on a remembered answer:
-                            # ask again before acting on it.
-                            _watching = await self._viewer_present(
-                                _serve_port_dtls, fresh=True
+                            _watching = await self._viewer_asked_afresh(
+                                _serve_port_dtls, ps._viewers, _now
                             )
                             _watching_dtls = _watching
-                            if _watching:
-                                ps._viewers.saw_viewer(_now)
-                            elif _watching is False:
+                            if _watching is False:
                                 ps.idle_release = True
                     elif _now - progress[0] > _window_dtls:
                         # Unknown: keep the old staleness heuristic rather
@@ -3178,14 +3174,10 @@ async def _sdes_keepalive_watch_session(
                             time.monotonic() - ps._viewers.last_known_viewer,
                         )
                     else:
-                        # The window has run out on a remembered answer: ask
-                        # again before acting on it.
-                        _present = await self._viewer_present(
-                            ps._serve_port, fresh=True
+                        _present = await self._viewer_asked_afresh(
+                            ps._serve_port, ps._viewers, time.monotonic()
                         )
                         ps._health_viewer = _present
-                        if _present:
-                            ps._viewers.saw_viewer(time.monotonic())
                         if _present is not False:
                             continue
                     ps._idle_release = True
@@ -7413,6 +7405,20 @@ class CameraMixin(
     # Cached answer to "is anyone watching", so the watchdog loops can ask on
     # every tick without hammering go2rtc.
     _viewer_cache: "tuple[float, Optional[bool]]" = (0.0, None)
+
+    async def _viewer_asked_afresh(
+        self, port: int, viewers: "_ViewerClock", now: float
+    ) -> "Optional[bool]":
+        """Ask who is watching once more, now, before an idle release.
+
+        For both serve loops, when the idle window has run out on a
+        remembered "nobody" (see ``fresh`` below). A viewer found restarts
+        the window; the caller releases only on False.
+        """
+        present = await self._viewer_present(port, fresh=True)
+        if present:
+            viewers.saw_viewer(now)
+        return present
 
     async def _viewer_present(
         self, port: int, *, fresh: bool = False

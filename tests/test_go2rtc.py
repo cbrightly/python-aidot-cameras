@@ -528,3 +528,28 @@ def test_credentials_with_characters_a_url_must_escape():
         "http://127.0.0.1:1/a@b",
         None,
     )
+
+
+def test_extra_sources_follow_the_first_in_the_one_locked_call():
+    s = _FakeSession()
+    c = Go2rtcClient(s, _API)
+
+    async def run():
+        return await async_ensure_stream(
+            c, "cam", None, recreate=True, extra_sources=("isapi://127.0.0.1:9/",)
+        )
+
+    result = asyncio.run(run())
+    assert result.outcome is EnsureOutcome.REGISTERED
+    puts = [(m, params) for m, _, params in s.calls if m == "PUT"]
+    assert puts == [
+        (
+            "PUT",
+            [
+                ("name", "cam"),
+                ("src", PLACEHOLDER_SOURCE),
+                ("src", "isapi://127.0.0.1:9/"),
+            ],
+        )
+    ]
+    assert [m for m, _, _ in s.calls if m != "GET"] == ["DELETE", "PUT"]

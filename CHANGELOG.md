@@ -14,6 +14,10 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   log, the RTSP host and the server's write lock all see the address alone.
   Home Assistant's integration uses this for the private go2rtc it runs,
   whose API it now locks.
+- **`async_ensure_stream` takes `extra_sources`**, as
+  `Go2rtcClient.ensure_stream` does: sources that follow the first in the
+  stream's definition, written in the same locked call. The integration had
+  its own copy of the function for a stream with a source that takes audio.
 
 ### Fixed
 - **A view that starts as the idle window runs out is no longer released

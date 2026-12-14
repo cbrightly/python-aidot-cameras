@@ -295,11 +295,14 @@ async def async_ensure_stream(
     source: Optional[str] = None,
     *,
     recreate: bool = False,
+    extra_sources=(),
 ) -> EnsureResult:
     """Define ``name`` on the go2rtc ``client`` talks to, as one locked call.
 
     ``source`` is what go2rtc pulls; ``None`` defines the stream with
     :data:`PLACEHOLDER_SOURCE`, for a stream whose media is published into it.
+    ``extra_sources`` follow it in the definition, as with
+    :meth:`Go2rtcClient.ensure_stream` (a source that only takes audio, say).
 
     ``recreate`` removes the definition first. A PUT alone does not rebuild
     the track, so a camera whose H.264 parameter sets change between sessions
@@ -318,7 +321,7 @@ async def async_ensure_stream(
     async with client._write_lock():
         if recreate:
             await client._delete(name)
-        if await client._put(name, [src]):
+        if await client._put(name, [src, *extra_sources]):
             return EnsureResult(EnsureOutcome.REGISTERED)
     # A rejected register call does not mean go2rtc cannot serve the stream: a
     # duplicate key in its own config makes it answer every PUT with 400 while
