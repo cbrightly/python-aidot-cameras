@@ -4,6 +4,33 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [1.5.11]
+
+No change in behaviour is intended. The serve loops' record of who is
+watching is kept in one place, and because that record decides when a camera
+is let go, the release was timed on real cameras before and after: the same to
+a tenth of a second.
+
+### Changed
+- **What a keepalive knows about its viewers is kept in one place.** Both
+  serve loops carried the same six values under different names (where the
+  no-viewer window counts from, the last known viewer, whether one was ever
+  seen, and so on) and updated them in step by hand. One internal class holds
+  them now. When a camera is released is unchanged. Timed 2026-12-14 with a
+  reader that watched for 30 s through go2rtc 1.9.15 and left, default 120 s
+  window, 1.5.10 and this release alternated twice from a host on another
+  subnet than the cameras: an A001064 was let go 120.2 s after the reader
+  left on all four runs, and an A000088 122.2 s after on all four, with no
+  session reopened in the wait.
+- **`scripts/live_publish_ab.py --idle-check` judges the idle release.** It
+  timed how long the library took to let a camera go once its reader had left,
+  and passed if that happened at all before the budget ran out. It now fails a
+  release more than 10 s before the camera's idle window or more than 60 s
+  after it, counts the window from the last moment go2rtc counted a reader
+  (go2rtc can list one for a while after it has closed), and records each
+  state the stream went through in the wait and how many times it was
+  reopened. See "The idle release is timed there too" in `docs/CI-RUNNER.md`.
+
 ## [1.5.10]
 
 Fixes from a review of everything since 1.1.0, and one addition. A live
