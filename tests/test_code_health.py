@@ -88,6 +88,76 @@ def test_a_package_missing_from_the_baseline_has_no_findings(ch, tmp_path):
     assert ch.dead_code(str(tmp_path), ["pkg"], [], None, 80) == []
 
 
+# --- a base with no history in common --------------------------------------- #
+
+
+def _commit(repo, name, *, orphan=None):
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+
+    if orphan:
+        git("checkout", "-q", "--orphan", orphan)
+    (repo / name).write_text(name)
+    git("add", "-A")
+    git("commit", "-q", "-m", name)
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def snapshot_repo(tmp_path, monkeypatch):
+    """A branch replaced by a fresh root commit, the way a published snapshot
+    replaces the one before it: the old head is still there, unrelated."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    old = _commit(tmp_path, "one")
+    child = _commit(tmp_path, "two")
+    _commit(tmp_path, "three", orphan="snapshot")
+    monkeypatch.chdir(tmp_path)
+    return old, child
+
+
+def test_the_fork_point_of_a_descendant_is_the_base(ch, snapshot_repo, tmp_path):
+    old, child = snapshot_repo
+    subprocess.run(["git", "checkout", "-q", child], cwd=tmp_path, check=True)
+    assert ch._fork_point(old) == old
+
+
+def test_a_base_with_no_history_in_common_has_no_fork_point(ch, snapshot_repo):
+    old, _child = snapshot_repo
+    assert ch._fork_point(old) is None
+
+
+def test_a_base_that_was_never_fetched_has_no_fork_point(ch, snapshot_repo):
+    assert ch._fork_point("0123456789abcdef0123456789abcdef01234567") is None
+
+
+def test_with_nothing_to_compare_against_the_whole_tree_is_reported(
+    ch, snapshot_repo, monkeypatch, capsys
+):
+    """The first run after a snapshot is published: comparing failed the job
+    with a traceback where there was simply no earlier state to compare."""
+    import argparse
+
+    old, _child = snapshot_repo
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    reported = []
+    monkeypatch.setattr(ch, "run_full", lambda args: reported.append(args) or 0)
+    args = argparse.Namespace(base=old)
+    assert ch.run_diff(args) == 0
+    assert reported == [args]
+    assert "shares no history" in capsys.readouterr().out
+
+
 # --- absorbed cancellations ------------------------------------------------ #
 
 

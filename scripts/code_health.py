@@ -79,6 +79,18 @@ def _git(*args: str, cwd: str | None = None) -> str:
     ).stdout
 
 
+def _fork_point(base: str) -> str | None:
+    """Where HEAD left ``base``, or None when the two share no history.
+
+    A branch pushed as a fresh root commit has nothing in common with what it
+    replaced, and a base that was never fetched cannot be resolved at all.
+    """
+    try:
+        return _git("merge-base", base, "HEAD").strip() or None
+    except subprocess.CalledProcessError:
+        return None
+
+
 def _excluded(path: str, excludes: list[str]) -> bool:
     return any(path == e or path.startswith(e.rstrip("/") + "/") for e in excludes)
 
@@ -272,11 +284,22 @@ def _emit(lines: list[str]) -> None:
 
 
 def run_diff(args: argparse.Namespace) -> int:
-    from radon.complexity import cc_rank
-
     # Where HEAD left the base branch, so changes made on the base since then
     # are not counted against this one.
-    base = _git("merge-base", args.base, "HEAD").strip()
+    base = _fork_point(args.base)
+    if base is None:
+        _emit(
+            [
+                f"`{args.base}` shares no history with this commit (the branch "
+                "was rewritten, or the base was not fetched), so there is "
+                "nothing to compare against. The whole tree is reported instead.",
+                "",
+            ]
+        )
+        return run_full(args)
+
+    from radon.complexity import cc_rank
+
     changed = [
         p
         for p in _git("diff", "--name-only", "--diff-filter=AMR", base, "HEAD").split()
