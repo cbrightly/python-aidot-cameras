@@ -6,6 +6,11 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.5.12]
+
+Three fixes found by running against real cameras and a real account, and
+two additions the Home Assistant integration's private go2rtc needs.
+
 ### Added
 - **A go2rtc whose API asks for a user name and password.** `Go2rtcClient`,
   and so `go2rtc_url` on a stream, takes the address as
