@@ -102,6 +102,7 @@ class SdesKeepaliveRun:
         outcomes,
         *,
         viewer=None,
+        fresh_viewer=None,
         max_sleeps: int = 400,
         max_time: float = 7200.0,
         url: str = "rtsp://127.0.0.1:8554/cam",
@@ -110,6 +111,9 @@ class SdesKeepaliveRun:
         self.outcomes = list(outcomes)
         self.clock = clock = Clock()
         self.viewer = viewer if viewer is not None else (lambda now: None)
+        # What go2rtc says when asked now; ``viewer`` is the remembered answer.
+        self.fresh_viewer = fresh_viewer if fresh_viewer is not None else self.viewer
+        self.fresh_asks = 0
         self.max_sleeps = max_sleeps
         self.deadline = clock.now + max_time
         self.opens: list[dict] = []
@@ -174,8 +178,11 @@ class SdesKeepaliveRun:
             self._current = out
             return out
 
-        async def _viewer_present(port):
+        async def _viewer_present(port, *, fresh=False):
             self.viewer_asks.append(port)
+            if fresh:
+                self.fresh_asks += 1
+                return self.fresh_viewer(clock.now)
             return self.viewer(clock.now)
 
         async def _deregister():
@@ -278,6 +285,7 @@ class DtlsServeRun:
         sessions,
         *,
         viewer=None,
+        fresh_viewer=None,
         url: str = "http://127.0.0.1:18555/cam.ts",
         scale: float = 0.01,
         timeout: float = 5.0,
@@ -290,6 +298,9 @@ class DtlsServeRun:
         self.client = client
         self.sessions = list(sessions)
         self.viewer = viewer if viewer is not None else (lambda elapsed: None)
+        # What go2rtc says when asked now; ``viewer`` is the remembered answer.
+        self.fresh_viewer = fresh_viewer if fresh_viewer is not None else self.viewer
+        self.fresh_asks = 0
         self.timeout = timeout
         self.opens = 0
         self.viewer_asks: list[int] = []
@@ -323,8 +334,11 @@ class DtlsServeRun:
                 raise asyncio.CancelledError
             return self.sessions.pop(0)
 
-        async def _viewer_present(port):
+        async def _viewer_present(port, *, fresh=False):
             self.viewer_asks.append(port)
+            if fresh:
+                self.fresh_asks += 1
+                return self.fresh_viewer(_elapsed())
             return self.viewer(_elapsed())
 
         async def _deregister():

@@ -225,3 +225,103 @@ def test_sdes_loop_waits_the_startup_grace_for_its_first_viewer(
     )
     assert seen.dormant
     assert left_at <= seen.dormant_at[0] <= left_at + 10.0 + 5.0 + 1.0
+
+
+# --------------------------------------------------------------------------- #
+# The answer that ends a view is asked for, not remembered
+# --------------------------------------------------------------------------- #
+#
+# The loops ask go2rtc at most every _VIEWER_CHECK_INTERVAL_S and act on the
+# remembered answer in between. A view opened in the last seconds of the idle
+# window was therefore released on a "nobody" from before it began (measured
+# 2026-12-14 on an A000088: opened 8 s before the 120 s ran out, the picture
+# stopped 8 s in and the stream had to be opened again).
+
+
+def test_dtls_loop_asks_again_before_releasing_and_keeps_a_viewer_who_came(
+    monkeypatch, make_camera_device_client
+):
+    run = _dtls_view(
+        monkeypatch,
+        make_camera_device_client,
+        lambda e: False,  # what is remembered: nobody
+        fresh_viewer=lambda e: True,  # what go2rtc says now: somebody
+        idle=0.2,
+        grace=0.0,
+        timeout=1.0,
+    )
+    assert run.fresh_asks >= 1
+    assert run.dormant == []
+
+
+def test_dtls_loop_releases_when_the_fresh_answer_is_still_nobody(
+    monkeypatch, make_camera_device_client
+):
+    run = _dtls_view(
+        monkeypatch,
+        make_camera_device_client,
+        lambda e: False,
+        fresh_viewer=lambda e: False,
+        idle=0.2,
+        grace=0.0,
+    )
+    assert run.fresh_asks == 1
+    assert run.dormant == [{"release_url": True, "why": "idle release"}]
+
+
+def test_dtls_loop_does_not_release_when_go2rtc_cannot_answer_afresh(
+    monkeypatch, make_camera_device_client
+):
+    """Unknown is not "nobody": a mains camera is held, as it always was."""
+    run = _dtls_view(
+        monkeypatch,
+        make_camera_device_client,
+        lambda e: False,
+        fresh_viewer=lambda e: None,
+        idle=0.2,
+        grace=0.0,
+        timeout=1.0,
+    )
+    assert run.fresh_asks >= 1
+    assert run.dormant == []
+
+
+def _sdes_view_asked_afresh(monkeypatch, make_camera_device_client, fresh):
+    from tests.keepalive_driver import FakeSession, SdesKeepaliveRun
+
+    monkeypatch.setenv("AIDOT_STREAM_IDLE_S", "120")
+    monkeypatch.setenv("AIDOT_STREAM_STARTUP_GRACE_S", "0")
+    cam = make_camera_device_client("A001064")
+    return SdesKeepaliveRun(
+        monkeypatch,
+        cam,
+        [FakeSession(media=True, life=None)],
+        viewer=lambda now: False,
+        fresh_viewer=fresh,
+        max_time=400.0,
+    ).run()
+
+
+def test_sdes_loop_asks_again_before_releasing_and_keeps_a_viewer_who_came(
+    monkeypatch, make_camera_device_client
+):
+    run = _sdes_view_asked_afresh(monkeypatch, make_camera_device_client, lambda now: True)
+    assert run.fresh_asks >= 1
+    assert run.dormant == []
+
+
+def test_sdes_loop_releases_when_the_fresh_answer_is_still_nobody(
+    monkeypatch, make_camera_device_client
+):
+    run = _sdes_view_asked_afresh(monkeypatch, make_camera_device_client, lambda now: False)
+    assert run.fresh_asks == 1
+    assert run.dormant == [{"release_url": True, "why": "idle release"}]
+    assert 120.0 <= run.dormant_at[0] - run.open_times[0] < 135.0
+
+
+def test_sdes_loop_does_not_release_when_go2rtc_cannot_answer_afresh(
+    monkeypatch, make_camera_device_client
+):
+    run = _sdes_view_asked_afresh(monkeypatch, make_camera_device_client, lambda now: None)
+    assert run.fresh_asks >= 1
+    assert run.dormant == []

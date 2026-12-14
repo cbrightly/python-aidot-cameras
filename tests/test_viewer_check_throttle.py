@@ -68,6 +68,22 @@ def test_the_cache_expires_so_the_answer_can_change():
     assert len(calls) == 2
 
 
+def test_a_fresh_answer_is_asked_for_now_and_remembered():
+    """The loops ask afresh once, before a remembered "nobody" ends a view."""
+    c, calls = _client(False)
+
+    async def go():
+        first = await c._viewer_present(18931)
+        c._sdes_serve_consumer_present = lambda port: calls.append(port) or True
+        remembered = await c._viewer_present(18931)
+        fresh = await c._viewer_present(18931, fresh=True)
+        after = await c._viewer_present(18931)
+        return first, remembered, fresh, after
+
+    assert asyncio.run(go()) == (False, False, True, True)
+    assert len(calls) == 2
+
+
 def test_the_interval_is_long_enough_to_matter():
     # The watchdog ticks every 0.5s; anything under a couple of seconds would
     # still be a request storm.

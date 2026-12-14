@@ -7,6 +7,22 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ## [Unreleased]
 
 ### Fixed
+- **A view that starts as the idle window runs out is no longer released
+  under the viewer.** Both serve loops ask go2rtc who is watching at most
+  every 10 s and act on the remembered answer in between, so a view opened in
+  the last seconds of `AIDOT_STREAM_IDLE_S` was ended on a "nobody" from
+  before it began: the picture stopped a few seconds in and the stream had to
+  be opened again. Measured 2026-12-14 on an A000088, twice out of twice: a
+  view opened 8 s before the 120 s ran out lost its publisher 8 s later. The
+  loops now ask once more, at that moment, before releasing; a viewer found
+  keeps the session, and a go2rtc that cannot answer releases nothing (a
+  battery camera's own cap still applies).
+- **A talk ends when the session carrying it closes.** `async_speak` waited
+  for its audio provider to finish, and a closed session polls the provider
+  no more, so the call sat out `max_seconds` holding the caller's talk state
+  (in the same measurement: a talk on the released session ran its full
+  300 s). It now looks at the session twice a second and returns False when
+  that session has closed or can no longer carry talk.
 - **A command-line run on python-aidot 0.3.56 no longer prints a device's
   cloud record.** That upstream version, the oldest this package supports,
   logs the whole record at WARNING each time it builds a device client, so

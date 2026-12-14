@@ -8,6 +8,7 @@ Runs under pytest, or standalone:  python tests/test_speak.py
 """
 
 import asyncio
+import contextlib
 import os
 import sys
 import types
@@ -96,6 +97,65 @@ def test_skips_warm_session_without_talk_support_then_opens():
     assert fresh.frames == [b"\x05" * 320, b"\x06" * 320]
     assert fresh.session_stopped is True  # owned session IS closed afterwards
     assert warm.started is False
+
+
+@contextlib.contextmanager
+def _quick_session_checks():
+    """Look at the session every 20 ms, so the tests need not wait."""
+    import aidot_cameras.camera.client as cc
+
+    before = cc._TALK_SESSION_CHECK_S
+    cc._TALK_SESSION_CHECK_S = 0.02
+    try:
+        yield
+    finally:
+        cc._TALK_SESSION_CHECK_S = before
+
+
+class _HeldSession(_FakeSession):
+    """A session whose talk track is polled only while the session is up."""
+
+    def __init__(self):
+        super().__init__()
+        self._stop_task = None  # set once a teardown has begun
+
+    async def async_start_talk(self, provider):
+        self.started = True
+        return True
+
+
+def test_a_session_that_closes_under_the_talk_ends_it():
+    """A closed session polls the provider no more, so the provider's own end
+    never comes. The talk used to sit out ``max_seconds`` (measured
+    2026-12-14: an idle release 0.5 s into a talk, which then ran 300 s and
+    kept every later one from starting)."""
+    import time
+
+    session = _HeldSession()
+    dc = types.SimpleNamespace(_stream_session=session, device_id="dev-test")
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.1, setattr, session, "_stop_task", object())
+        started = time.monotonic()
+        ok = await CameraDeviceClient.async_speak(dc, lambda: b"", max_seconds=30)
+        return ok, time.monotonic() - started
+
+    with _quick_session_checks():
+        ok, took = asyncio.run(go())
+    assert ok is False
+    assert took < 2.0, took
+    assert session.stopped  # the speaker is still told to close
+
+
+def test_a_talk_on_a_live_session_runs_to_its_time_limit():
+    """The check must not end a talk whose session is simply still up."""
+    session = _HeldSession()
+    dc = types.SimpleNamespace(_stream_session=session, device_id="dev-test")
+    with _quick_session_checks():
+        ok = _run(dc, lambda: b"", max_seconds=0.2)
+    assert ok is True
+    assert session.stopped
 
 
 if __name__ == "__main__":

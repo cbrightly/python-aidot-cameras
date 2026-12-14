@@ -319,6 +319,9 @@ _MQTT_CREDENTIAL_REFETCH_FLOOR = 30.0
 # nothing.
 _VIEWER_CHECK_INTERVAL_S = 10.0
 
+# How often a talk in progress looks at the session carrying it.
+_TALK_SESSION_CHECK_S = 0.5
+
 
 async def _cloud_request(
     self,
@@ -2510,7 +2513,16 @@ async def _dtls_serve_loop_serve_cycle(
                     elif _watching is False:
                         ps._viewers.saw_no_viewer(_now)
                         if _now - ps._viewers.window_from > _window_dtls:
-                            ps.idle_release = True
+                            # The window has run out on a remembered answer:
+                            # ask again before acting on it.
+                            _watching = await self._viewer_present(
+                                _serve_port_dtls, fresh=True
+                            )
+                            _watching_dtls = _watching
+                            if _watching:
+                                ps._viewers.saw_viewer(_now)
+                            elif _watching is False:
+                                ps.idle_release = True
                     elif _now - progress[0] > _window_dtls:
                         # Unknown: keep the old staleness heuristic rather
                         # than holding the stream open forever.
@@ -3165,6 +3177,17 @@ async def _sdes_keepalive_watch_session(
                             self.device_id,
                             time.monotonic() - ps._viewers.last_known_viewer,
                         )
+                    else:
+                        # The window has run out on a remembered answer: ask
+                        # again before acting on it.
+                        _present = await self._viewer_present(
+                            ps._serve_port, fresh=True
+                        )
+                        ps._health_viewer = _present
+                        if _present:
+                            ps._viewers.saw_viewer(time.monotonic())
+                        if _present is not False:
+                            continue
                     ps._idle_release = True
                     break
                 # _present is None (unknown) -> a mains camera never
@@ -7161,8 +7184,9 @@ class CameraMixin(
         once the clip is finished. Reuses the warm keepalive session if one is open
         and talk-capable, otherwise opens a temporary session (with retries) and
         closes it afterwards. Returns True if talk ran end-to-end, False if no
-        session could carry talk. Works for both DTLS and SDES cameras (same
-        WebRTC audio path).
+        session could carry talk or the one carrying it closed first (an idle
+        release, the camera hanging up). Works for both DTLS and SDES cameras
+        (same WebRTC audio path).
         """
         session = control_session(self)
         own_session = False
@@ -7208,10 +7232,29 @@ class CameraMixin(
             started = bool(await session.async_start_talk(_provider))
             if not started:
                 return False
-            try:
-                await asyncio.wait_for(done.wait(), timeout=max_seconds)
-            except TimeoutError:
-                pass
+            # Until the provider is exhausted, the time is up, or the session
+            # is gone: a closed session stops polling the provider, so nothing
+            # would say the talk was over before ``max_seconds``.
+            deadline = loop.time() + max_seconds
+            while not done.is_set():
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                if not (
+                    _session_is_live(session)
+                    and getattr(session, "talk_supported", False)
+                ):
+                    _LOGGER.info(
+                        "async_speak: %s: the session closed under the talk",
+                        getattr(self, "device_id", "?"),
+                    )
+                    return False
+                try:
+                    await asyncio.wait_for(
+                        done.wait(), timeout=min(remaining, _TALK_SESSION_CHECK_S)
+                    )
+                except TimeoutError:
+                    pass
             return True
         finally:
             # Whatever happened above - a start that raised, a cancelled wait -
@@ -7371,8 +7414,17 @@ class CameraMixin(
     # every tick without hammering go2rtc.
     _viewer_cache: "tuple[float, Optional[bool]]" = (0.0, None)
 
-    async def _viewer_present(self, port: int) -> "Optional[bool]":
+    async def _viewer_present(
+        self, port: int, *, fresh: bool = False
+    ) -> "Optional[bool]":
         """Is anyone ACTUALLY watching?  True / False / None (unknown).
+
+        ``fresh`` asks now instead of returning the remembered answer. The
+        serve loops pass it once, when a remembered "nobody" is about to end
+        the session: that answer can be ``_VIEWER_CHECK_INTERVAL_S`` old, and
+        a viewer who arrived since would have the camera released under them
+        (measured 2026-12-14: a view opened 8 s before the 120 s window ran
+        out lost its picture 8 s in).
 
         Ask go2rtc first when the stream is registered with it, because the serve
         socket cannot answer this question: go2rtc attaches to the serve as its
@@ -7407,7 +7459,7 @@ class CameraMixin(
         # at all, which looks exactly like "no video anywhere".
         _now_mono = time.monotonic()
         _last, _cached = self._viewer_cache
-        if _now_mono - _last < _VIEWER_CHECK_INTERVAL_S:
+        if not fresh and _now_mono - _last < _VIEWER_CHECK_INTERVAL_S:
             return _cached
 
         name = self._go2rtc_stream_name()
