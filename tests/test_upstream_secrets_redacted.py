@@ -13,6 +13,14 @@ Two upstream log calls carry secrets (checked on 0.3.56 and 0.3.58):
 This package installs a redacting filter on those two loggers.  These tests
 drive upstream's REAL methods rather than logging a hand-made imitation of the
 line, so a change to what upstream logs, or where, is what breaks them.
+
+A third line is not a credential but is cut down all the same: 0.3.56 logs a
+device's whole cloud record each time a ``DeviceClient`` is built, which put
+the device's name, id and address into the output of ``aidot-go2rtc --diag``
+(found 2026-12-14 running it against a real account on 0.3.56).  0.3.58
+commented that call out, so the real-method test for it only has something to
+catch on 0.3.56 - the CI job pinned to that version - and the line's shape is
+pinned separately for every other run.
 """
 
 import asyncio
@@ -166,6 +174,74 @@ def test_token_refresh_does_not_log_the_tokens(capture):
     # Redaction is of the LOG only - the client must still hold the new tokens.
     assert client.login_info["accessToken"] == ACCESS_TOKEN
     assert client.login_info["refreshToken"] == REFRESH_TOKEN
+
+
+DEVICE_NAME = "Back Porch Cam"
+DEVICE_ID = "0123456789abcdef0123456789abcdef"
+DEVICE_MAC = "AA:BB:CC:DD:EE:FF"
+DEVICE_IP = "192.0.2.44"
+
+RAW_CAMERA = {
+    "houseId": "424242",
+    "modelId": "LK.IPC.A001064",
+    "id": DEVICE_ID,
+    "name": DEVICE_NAME,
+    "mac": DEVICE_MAC,
+    "ipAddress": DEVICE_IP,
+    "aesKey": ["k" * 16],
+    "password": LAN_PASSWORD,
+}
+_IDENTIFYING = (DEVICE_NAME, DEVICE_ID, DEVICE_MAC, DEVICE_IP, "424242", LAN_PASSWORD)
+
+
+def test_building_a_device_client_does_not_log_the_device_record(capture):
+    """Upstream's real constructor: whatever it logs names no device."""
+    from upstream_shapes import make_upstream_device_client
+
+    make_upstream_device_client(dict(RAW_CAMERA), {"id": "u1", "region": "us"})
+
+    for line in capture.messages:
+        for value in _IDENTIFYING:
+            assert value not in line, line
+    # Where upstream logs the record (0.3.56), what is left says which model.
+    for line in capture.messages:
+        if "device record" in line:
+            assert "LK.IPC.A001064" in line, line
+
+
+def test_the_record_line_upstream_0_3_56_logs_is_cut_to_its_model(capture):
+    """The line's 0.3.56 shape on the real logger, whatever is installed."""
+    logging.getLogger("aidot.device_client").warning(f"{DEVICE_ID}:{RAW_CAMERA}")
+
+    assert capture.messages == [
+        "...cdef (32 chars): device record (model LK.IPC.A001064) not logged"
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{DEVICE_ID}:connect device: 192.0.2.44",
+        f"{DEVICE_ID}:connect device error: [Errno 113] Connect call failed",
+        f"{DEVICE_ID}:login result: {{'ack': {{'code': 200}}}}",
+        f"{DEVICE_ID}:reveive_data : {{'method': 'getDevAttrResp'}}",
+        f"{DEVICE_ID} send_ping {{'service': 'device'}}",
+        "refresh token: {'expiresIn': 3600}",
+        "{'modelId': 'LK.IPC.A001064'}",
+    ],
+)
+def test_only_the_record_line_is_cut_down(text):
+    """Every other upstream line has words after its colon and is kept."""
+    from aidot_cameras._log_redaction import condense_device_record
+
+    assert condense_device_record(text) == text
+
+
+def test_a_record_with_no_model_still_names_no_device():
+    from aidot_cameras._log_redaction import condense_device_record
+
+    out = condense_device_record(f"{DEVICE_ID}:{{'name': '{DEVICE_NAME}'}}")
+    assert out == "...cdef (32 chars): device record (model unknown) not logged"
 
 
 # --------------------------------------------------------------------------- #

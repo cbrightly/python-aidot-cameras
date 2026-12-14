@@ -4,6 +4,21 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+### Fixed
+- **A command-line run on python-aidot 0.3.56 no longer prints a device's
+  cloud record.** That upstream version, the oldest this package supports,
+  logs the whole record at WARNING each time it builds a device client, so
+  `aidot-go2rtc --diag`, `--list` and a stream's log carried the device's
+  name, id and address - and `--diag` is the output a bug report asks for and
+  says lists cameras by model and index, never by name. The two secret values
+  in the record were already masked; the line is now replaced by one naming
+  only the model. Found 2026-12-14 running `--diag` against a real account on
+  0.3.56 (six cameras listed, login and signalling broker reachable, exit 0).
+  python-aidot 0.3.58 and later do not log the record, and Home Assistant
+  installs were already covered by the integration's own log filter.
+
 ## [1.5.11]
 
 No change in behaviour is intended. The serve loops' record of who is

@@ -16,6 +16,14 @@ works on the fully formatted message and masks the VALUE of a known secret key
 wherever it appears, leaving every other field - which is what makes the line
 useful for debugging - untouched.
 
+One upstream line is not left to that rule. 0.3.56, the oldest upstream this
+package supports, logs the WHOLE cloud record of a device at WARNING each time
+a ``DeviceClient`` is built (0.3.58 commented the call out). Masking its two
+secret values still leaves the device's name, id and address in the output of
+every command-line run - including ``aidot-go2rtc --diag``, whose output is
+meant to be pasted into a bug report and promises cameras by model and index,
+never by name. So that one line is cut down to its model.
+
 The filter is attached to upstream's loggers by name, because a filter on a
 parent logger does not see records created on its children.
 ``tests/test_upstream_secrets_redacted.py`` pins the names and drives upstream's
@@ -77,6 +85,30 @@ def mask_identifier(value: object) -> str:
     return f"...{s[-4:]} ({len(s)} chars)"
 
 
+#: Upstream 0.3.56's ``f"{device_id}:{device}"``: an id, a colon and a dict
+#: repr with nothing between them. Every other upstream line puts words after
+#: the colon (``:connect device: ...``, ``:login result: ...``), so this shape
+#: is the record dump and nothing else.
+_DEVICE_RECORD = re.compile(r"^(?P<tag>[^\s:{}]*):\{['\"]")
+_MODEL_FIELD = re.compile(r"['\"]modelId['\"]\s*:\s*['\"](?P<model>[^'\"]*)['\"]")
+
+
+def condense_device_record(text: str) -> str:
+    """``text``, or a one-line stand-in when it is a whole device record.
+
+    The stand-in keeps what a reader of the log can use - that a device client
+    was built, and for which model - and nothing that identifies the device.
+    """
+    m = _DEVICE_RECORD.match(text)
+    if m is None:
+        return text
+    model = _MODEL_FIELD.search(text)
+    return (
+        f"{mask_identifier(m.group('tag'))}: device record"
+        f" (model {model.group('model') if model else 'unknown'}) not logged"
+    )
+
+
 def redact_secrets(text: str) -> str:
     """``text`` with the value of every known secret key replaced."""
     return _SECRET_FIELD.sub(lambda m: m.group("key") + REDACTED, text)
@@ -93,14 +125,17 @@ def redact_sdp_secrets(text: str) -> str:
 
 
 class RedactSecretsFilter(logging.Filter):
-    """Masks secret values in a record's message; never drops the record."""
+    """Masks secret values in a record's message; never drops the record.
+
+    A whole device record is replaced by one line naming its model.
+    """
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             message = record.getMessage()
         except Exception:  # a malformed record is not ours to fix
             return True
-        redacted = redact_secrets(message)
+        redacted = redact_secrets(condense_device_record(message))
         if redacted != message:
             record.msg = redacted
             record.args = ()
