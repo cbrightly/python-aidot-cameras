@@ -60,6 +60,12 @@ from aidot_cameras.credentials import load_credentials
 #: The camera holds a viewer slot ~120 s after a session ends (CAMERAS.md).
 SLOT_HOLD_S = 125.0
 ARMS = ("ffmpeg", "direct")
+#: How far either side of the idle window a release may be timed and still be
+#: on time. Early: the clock here starts once the reader has closed, a moment
+#: after the library last saw it. Late: go2rtc takes a few seconds to stop
+#: counting a reader that left, and both sides poll.
+IDLE_EARLY_SLACK_S = 10.0
+IDLE_LATE_SLACK_S = 60.0
 
 
 def _model(dc) -> str:
@@ -287,6 +293,26 @@ def _publish_counters(session) -> dict:
     return {k: s.get(k) for k in keys if k in s}
 
 
+def _idle_verdict(released_after_s: "float | None", window_s: float) -> str:
+    """How a timed idle release compares with the camera's idle window.
+
+    ``never``: still up when the budget ran out, the battery-drain failure.
+    ``early``: let go well before the window, which would cut a viewer that
+    is slow to come back. ``late``: held well past it. ``on_time`` otherwise.
+    ``no_window``: the camera is set never to release (window <= 0), so there
+    is nothing to time.
+    """
+    if window_s <= 0:
+        return "no_window"
+    if released_after_s is None:
+        return "never"
+    if released_after_s < window_s - IDLE_EARLY_SLACK_S:
+        return "early"
+    if released_after_s > window_s + IDLE_LATE_SLACK_S:
+        return "late"
+    return "on_time"
+
+
 async def _idle_release(dc, g2, http, name, args) -> dict:
     """With the viewer gone and the session NOT stopped, time how long the
     library takes to release it on its own - the idle release that decides how
@@ -294,19 +320,32 @@ async def _idle_release(dc, g2, http, name, args) -> dict:
 
     Released = go2rtc no longer lists a pushed producer AND the client reports
     no live stream URL. Expected: the idle window (AIDOT_STREAM_IDLE_S, default
-    120 s) plus the watchdog's polling tick.
+    120 s) plus the watchdog's polling tick; see _idle_verdict.
     """
+    window_s = float(dc._resolve_idle_secs())
+    if window_s <= 0:
+        return {
+            "released_after_s": None,
+            "window_s": window_s,
+            "verdict": _idle_verdict(None, window_s),
+        }
     t0 = time.monotonic()
     deadline = t0 + args.idle_budget_s
+    released = None
     while time.monotonic() < deadline:
         attached = await _publisher_attached(g2, http, name)
         if not attached and getattr(dc, "stream_rtsp_url", None) is None:
-            return {"released_after_s": round(time.monotonic() - t0, 1)}
+            released = round(time.monotonic() - t0, 1)
+            break
         await asyncio.sleep(2)
-    return {
-        "released_after_s": None,
-        "note": f"still up after {args.idle_budget_s:.0f}s",
+    res = {
+        "released_after_s": released,
+        "window_s": window_s,
+        "verdict": _idle_verdict(released, window_s),
     }
+    if released is None:
+        res["note"] = f"still up after {args.idle_budget_s:.0f}s"
+    return res
 
 
 async def _soak(g2, http, name, soak_s) -> dict:
@@ -342,8 +381,9 @@ async def _soak(g2, http, name, soak_s) -> dict:
 def _passes(res: dict, min_frames: int) -> bool:
     ok = "attach_s" in res and "error" not in res and res.get("frames", 0) >= min_frames
     if "idle_release" in res:
-        # A session the library never lets go of is the battery-drain failure.
-        ok = ok and res["idle_release"].get("released_after_s") is not None
+        # A session the library never lets go of is the battery-drain failure;
+        # one let go early or held long is the window being miscounted.
+        ok = ok and res["idle_release"].get("verdict") in ("on_time", "no_window")
     if res.get("arm") == "direct":
         # The point of the arm: no ffmpeg anywhere in a live view.
         ok = (
@@ -437,6 +477,8 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                     )
                     + (
                         f" idle_release={res['idle_release'].get('released_after_s')}s"
+                        f" of {res['idle_release'].get('window_s')}s"
+                        f" ({res['idle_release'].get('verdict')})"
                         if "idle_release" in res
                         else ""
                     )
@@ -569,7 +611,9 @@ def main() -> int:
         "--idle-budget-s",
         type=float,
         default=240.0,
-        help="give up waiting for the idle release after this long (a FAIL)",
+        help="give up waiting for the idle release after this long (a FAIL); a"
+        " release more than 10 s before the camera's idle window or 60 s after"
+        " it fails too",
     )
     p.add_argument(
         "--show-names",
