@@ -427,3 +427,104 @@ def test_prefer_go2rtc_goes_through_the_locked_call():
         ("PUT", "a"),
         ("PUT", "b"),
     ]
+
+
+# --------------------------------------------------------------------------- #
+# A go2rtc whose API asks for a user name and password
+# --------------------------------------------------------------------------- #
+
+
+class _AuthSession(_FakeSession):
+    """Also keeps the headers each request was given."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.auths = []
+
+    def get(self, url, **kw):
+        self.auths.append(kw.get("headers"))
+        return super().get(url, **kw)
+
+    def put(self, url, **kw):
+        self.auths.append(kw.get("headers"))
+        return super().put(url, **kw)
+
+    def delete(self, url, **kw):
+        self.auths.append(kw.get("headers"))
+        return super().delete(url, **kw)
+
+
+_WITH_CREDENTIALS = "http://someone:s3cret@127.0.0.1:41984"
+
+
+def test_credentials_in_the_url_go_with_every_request_and_nowhere_else():
+    import base64
+
+    s = _AuthSession()
+    c = Go2rtcClient(s, _WITH_CREDENTIALS)
+
+    async def run():
+        await c.available()
+        await c.list_streams()
+        await async_ensure_stream(c, "cam", "rtsp://x/cam", recreate=True)
+        await async_remove_stream(c, "cam")
+
+    asyncio.run(run())
+    assert len(s.auths) >= 5
+    basic = "Basic " + base64.b64encode(b"someone:s3cret").decode()
+    assert all(a == {"Authorization": basic} for a in s.auths)
+    assert all(url.startswith("http://127.0.0.1:41984/") for _, url, _ in s.calls)
+    assert c.base_url == "http://127.0.0.1:41984"
+    assert c.rtsp_url("cam", 8554) == "rtsp://127.0.0.1:8554/cam"
+
+
+def test_a_url_without_credentials_sends_none():
+    s = _AuthSession()
+    asyncio.run(Go2rtcClient(s, _API).list_streams())
+    assert s.auths == [None]
+
+
+def test_one_write_lock_for_a_server_named_with_and_without_credentials():
+    async def run():
+        with_them = Go2rtcClient(_FakeSession(), _WITH_CREDENTIALS)._write_lock()
+        without = Go2rtcClient(_FakeSession(), "http://127.0.0.1:41984")._write_lock()
+        return with_them is without
+
+    assert asyncio.run(run())
+
+
+def test_the_password_is_not_logged_when_the_server_does_not_answer(caplog):
+    import logging
+
+    caplog.set_level(logging.DEBUG, logger="aidot_cameras.camera.go2rtc")
+    s = _AuthSession(raise_on={"get", "put"}, put_status=500)
+
+    async def run():
+        c = Go2rtcClient(s, _WITH_CREDENTIALS)
+        await c.available()
+        await c.list_streams()
+        await async_ensure_stream(c, "cam", "rtsp://x/cam")
+
+    asyncio.run(run())
+    assert caplog.records, "the failures are logged"
+    assert "s3cret" not in caplog.text and "someone" not in caplog.text
+
+
+def test_credentials_with_characters_a_url_must_escape():
+    import base64
+
+    from aidot_cameras.camera.go2rtc import _split_credentials
+
+    url, headers = _split_credentials("http://a%40b:p%3Aw%2Fd@[::1]:41984")
+    assert url == "http://[::1]:41984"
+    assert headers == {
+        "Authorization": "Basic " + base64.b64encode(b"a@b:p:w/d").decode()
+    }
+    # A user name with no password, and an address that only looks like one.
+    assert _split_credentials("http://only@127.0.0.1:1")[1] == {
+        "Authorization": "Basic " + base64.b64encode(b"only:").decode()
+    }
+    assert _split_credentials("http://127.0.0.1:1/a@b") == (
+        "http://127.0.0.1:1/a@b",
+        None,
+    )

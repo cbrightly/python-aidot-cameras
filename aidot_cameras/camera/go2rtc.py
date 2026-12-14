@@ -21,11 +21,13 @@ a registration, settle what a rejected PUT means.
 """
 
 import asyncio
+import base64
 import enum
 import logging
 import weakref
 from dataclasses import dataclass
 from typing import Dict, Optional
+from urllib.parse import unquote, urlsplit
 
 import aiohttp
 
@@ -56,8 +58,37 @@ def _server_lock(base_url: str) -> asyncio.Lock:
     return lock
 
 
+def _split_credentials(base_url: str) -> "tuple[str, Optional[Dict[str, str]]]":
+    """``base_url`` without its ``user:password@`` part, and the request
+    headers that carry that part (None when there is none).
+
+    A go2rtc whose API asks for a user name and password is given as
+    ``http://user:password@host:port``. The address alone is what is logged,
+    what names the server's write lock and what the RTSP host is read from,
+    so the credentials are taken off it here, once.
+    """
+    if "@" not in base_url:
+        return base_url, None
+    try:
+        parts = urlsplit(base_url)
+        user, password = parts.username, parts.password
+    except ValueError:
+        return base_url, None
+    if user is None:
+        return base_url, None
+    pair = f"{unquote(user)}:{unquote(password or '')}"
+    headers = {"Authorization": "Basic " + base64.b64encode(pair.encode()).decode()}
+    bare = parts._replace(netloc=parts.netloc.rpartition("@")[2])
+    return bare.geturl().rstrip("/"), headers
+
+
 class Go2rtcClient:
-    """Thin async wrapper over the go2rtc REST API (best-effort, never raises)."""
+    """Thin async wrapper over the go2rtc REST API (best-effort, never raises).
+
+    ``base_url`` may carry credentials (``http://user:password@host:port``)
+    for a go2rtc that asks for them; they are sent with every request and
+    kept out of ``base_url`` and the log.
+    """
 
     def __init__(
         self,
@@ -66,7 +97,7 @@ class Go2rtcClient:
         timeout: float = 5.0,
     ) -> None:
         self._session = session
-        self._base = base_url.rstrip("/")
+        self._base, self._headers = _split_credentials(base_url.rstrip("/"))
         self._timeout = aiohttp.ClientTimeout(total=timeout)
 
     @property
@@ -95,7 +126,7 @@ class Go2rtcClient:
         """True if the go2rtc API answers ``GET /api`` with 200."""
         try:
             async with self._session.get(
-                f"{self._base}/api", timeout=self._timeout
+                f"{self._base}/api", timeout=self._timeout, headers=self._headers
             ) as resp:
                 return resp.status == 200
         except Exception as exc:
@@ -106,7 +137,9 @@ class Go2rtcClient:
         """``GET /api/streams``: the current streams dict (empty on error)."""
         try:
             async with self._session.get(
-                f"{self._base}/api/streams", timeout=self._timeout
+                f"{self._base}/api/streams",
+                timeout=self._timeout,
+                headers=self._headers,
             ) as resp:
                 if resp.status == 200:
                     return await resp.json()
@@ -185,6 +218,7 @@ class Go2rtcClient:
                 f"{self._base}/api/streams",
                 params=[("name", name), *(("src", s) for s in sources)],
                 timeout=self._timeout,
+                headers=self._headers,
             ) as resp:
                 if resp.status == 200:
                     _LOGGER.info("go2rtc: registered stream %r -> %s", name, sources)
@@ -208,6 +242,7 @@ class Go2rtcClient:
                 f"{self._base}/api/streams",
                 params={"src": name},
                 timeout=self._timeout,
+                headers=self._headers,
             ) as resp:
                 return resp.status == 200
         except Exception as exc:

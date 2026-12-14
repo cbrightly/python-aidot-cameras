@@ -6,6 +6,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Added
+- **A go2rtc whose API asks for a user name and password.** `Go2rtcClient`,
+  and so `go2rtc_url` on a stream, takes the address as
+  `http://user:password@host:port`. The credentials are sent with every
+  request as HTTP Basic and taken off the address first, so `base_url`, the
+  log, the RTSP host and the server's write lock all see the address alone.
+  Home Assistant's integration uses this for the private go2rtc it runs,
+  whose API it now locks.
+
 ### Fixed
 - **A view that starts as the idle window runs out is no longer released
   under the viewer.** Both serve loops ask go2rtc who is watching at most
