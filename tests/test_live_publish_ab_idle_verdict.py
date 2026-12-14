@@ -66,7 +66,7 @@ def test_an_open_that_was_not_asked_to_time_the_release_is_unaffected(ab):
     assert ab._passes({"attach_s": 5.0, "frames": 300}, 60) is True
 
 
-def _timed(ab, monkeypatch, *, window, attached, url):
+def _timed(ab, monkeypatch, *, window, attached, url, state=None):
     """Run _idle_release against a fake go2rtc/client; no real waiting."""
     clock = [1000.0]
 
@@ -88,6 +88,11 @@ def _timed(ab, monkeypatch, *, window, attached, url):
         def stream_rtsp_url(self):
             return url(clock[0] - 1000.0)
 
+        @property
+        def stream_health(self):
+            what = (state or (lambda t: ("streaming", None)))(clock[0] - 1000.0)
+            return SimpleNamespace(state=what[0], last_end_reason=what[1])
+
     return asyncio.run(
         ab._idle_release(_Dc(), None, None, "cam", SimpleNamespace(idle_budget_s=240.0))
     )
@@ -101,7 +106,57 @@ def test_the_release_is_timed_and_reported_with_its_window(ab, monkeypatch):
         attached=lambda t: t < 122.0,
         url=lambda t: "rtsp://x" if t < 122.0 else None,
     )
-    assert res == {"released_after_s": 122.0, "window_s": 120.0, "verdict": "on_time"}
+    assert res == {
+        "released_after_s": 122.0,
+        "window_s": 120.0,
+        "verdict": "on_time",
+        "states": [[0.0, "streaming", None]],
+        "reopens": 0,
+    }
+
+
+def test_a_session_reopened_during_the_wait_is_on_the_record(ab, monkeypatch):
+    """What tells a window that restarted at a reopen from one miscounted."""
+
+    def state(t):
+        if t < 40.0:
+            return "streaming", None
+        if t < 60.0:
+            return "retrying", "stalled"
+        return "streaming", "stalled"
+
+    res = _timed(
+        ab,
+        monkeypatch,
+        window=120.0,
+        attached=lambda t: t < 170.0,
+        url=lambda t: "rtsp://x" if t < 170.0 else None,
+        state=state,
+    )
+    assert res["released_after_s"] == 170.0
+    assert res["states"] == [
+        [0.0, "streaming", None],
+        [40.0, "retrying", "stalled"],
+        [60.0, "streaming", "stalled"],
+    ]
+    assert res["reopens"] == 1
+
+
+def test_a_client_that_cannot_say_its_state_is_still_timed(ab, monkeypatch):
+    def state(_t):
+        raise RuntimeError("no health here")
+
+    res = _timed(
+        ab,
+        monkeypatch,
+        window=120.0,
+        attached=lambda t: t < 122.0,
+        url=lambda t: "rtsp://x" if t < 122.0 else None,
+        state=state,
+    )
+    assert res["verdict"] == "on_time"
+    assert res["states"] == [[0.0, None, None]]
+    assert res["reopens"] == 0
 
 
 def test_a_session_that_outlasts_the_budget_is_reported_as_never(ab, monkeypatch):

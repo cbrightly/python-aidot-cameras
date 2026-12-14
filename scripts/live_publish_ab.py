@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import os
 import sys
@@ -313,6 +314,15 @@ def _idle_verdict(released_after_s: "float | None", window_s: float) -> str:
     return "on_time"
 
 
+def _stream_state(dc) -> "tuple[str | None, str | None]":
+    """The camera's stream state and why its last session ended, or Nones."""
+    try:
+        health = dc.stream_health
+        return health.state, health.last_end_reason
+    except Exception:  # a diagnostic must never fail the timing
+        return None, None
+
+
 async def _idle_release(dc, g2, http, name, args) -> dict:
     """With the viewer gone and the session NOT stopped, time how long the
     library takes to release it on its own - the idle release that decides how
@@ -321,6 +331,13 @@ async def _idle_release(dc, g2, http, name, args) -> dict:
     Released = go2rtc no longer lists a pushed producer AND the client reports
     no live stream URL. Expected: the idle window (AIDOT_STREAM_IDLE_S, default
     120 s) plus the watchdog's polling tick; see _idle_verdict.
+
+    ``states`` is the camera's stream state each time it changed during the
+    wait, as ``[seconds, state, last end reason]``. The window is only
+    counted while a session is being served, and restarts at a reopen when
+    the viewer may have dropped with the stream, so a session that ended and
+    was reopened in the wait explains a release later than the window;
+    ``reopens`` counts those.
     """
     window_s = float(dc._resolve_idle_secs())
     if window_s <= 0:
@@ -332,7 +349,11 @@ async def _idle_release(dc, g2, http, name, args) -> dict:
     t0 = time.monotonic()
     deadline = t0 + args.idle_budget_s
     released = None
+    states: list = []
     while time.monotonic() < deadline:
+        seen = _stream_state(dc)
+        if not states or tuple(states[-1][1:]) != seen:
+            states.append([round(time.monotonic() - t0, 1), *seen])
         attached = await _publisher_attached(g2, http, name)
         if not attached and getattr(dc, "stream_rtsp_url", None) is None:
             released = round(time.monotonic() - t0, 1)
@@ -342,6 +363,13 @@ async def _idle_release(dc, g2, http, name, args) -> dict:
         "released_after_s": released,
         "window_s": window_s,
         "verdict": _idle_verdict(released, window_s),
+        "states": states,
+        # Each return to streaming after the first sample is a reopen.
+        "reopens": sum(
+            1
+            for before, after in itertools.pairwise(states)
+            if after[1] == "streaming" and before[1] != "streaming"
+        ),
     }
     if released is None:
         res["note"] = f"still up after {args.idle_budget_s:.0f}s"
@@ -478,7 +506,8 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                     + (
                         f" idle_release={res['idle_release'].get('released_after_s')}s"
                         f" of {res['idle_release'].get('window_s')}s"
-                        f" ({res['idle_release'].get('verdict')})"
+                        f" ({res['idle_release'].get('verdict')},"
+                        f" {res['idle_release'].get('reopens', 0)} reopens)"
                         if "idle_release" in res
                         else ""
                     )
