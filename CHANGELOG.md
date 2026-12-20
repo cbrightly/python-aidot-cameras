@@ -6,6 +6,27 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **Talk through an SDES camera plays in one piece, and its echo is
+  cancelled every time.** The talk pump sent packets only while a talk had
+  audio: nothing for a provider's empty frames and nothing between talks.
+  The vendor's app never does that - it keeps one audio track for the whole
+  view, switches it on and off around `SPEAKERSTART` and `SPEAKERSTOP`, and a
+  track that is off still sends silence - so the camera had only ever met
+  talk audio as a stream without holes. From a session's first talk packet
+  on, the pump now sends a packet every 20 ms until the session ends: the
+  talk's audio while there is some, A-law silence otherwise. A session nobody
+  talks through sends nothing, as before. `AIDOT_SDES_TALK_FILL=0` restores
+  the old stream.
+  Measured 2026-12-20 on one battery A001513, with a second camera's
+  microphone in earshot as the listener and three 2 s tones 3 s apart in one
+  view. Before: every tone was played, each as about 1.2 s of tone, a hole of
+  0.2 to 0.5 s, and then its last half second; and the camera's own
+  microphone sent two of the three back to the viewer. With the unbroken
+  stream: each tone in one piece of 1.7 to 1.9 s, and none sent back. Either
+  way a tone was first heard about 2.5 s after it began. Not measured on an
+  A001064, which is fed by the same pump.
+
 ## [1.5.12]
 
 Three fixes found by running against real cameras and a real account, and

@@ -641,7 +641,15 @@ A-law (PCMA, PT=8) - the codec the camera negotiates.
   library opens the speaker with AVIO `SPEAKERSTART`/`SPEAKERSTOP` over the SCTP
   control channel and pumps PCMA as SRTP to the camera's media address. Validated
   audibly on an A001513 (the camera ACKs `SPEAKERSTART` with `851`). Pure-streaming
-  opens stay `recvonly` and are unaffected.
+  opens stay `recvonly` and are unaffected. From a session's first talk packet
+  on, the pump sends a packet every 20 ms until the session ends - A-law
+  silence when nothing is being said - because that is what the vendor's app
+  sends: one audio track for the whole view, which still sends silence while
+  it is switched off. Fed packets only while a talk had audio, an A001513
+  played each talk with a hole before its last half second and sent some
+  talks back through its own microphone (measured 2026-12-20 with a second
+  camera listening; see the changelog). `AIDOT_SDES_TALK_FILL=0` restores the
+  old stream.
 
 **Releasing the speaker on teardown:** when a session that used talk is stopped,
 the library sends `SPEAKERSTOP(849)` and gives the transport a brief flush window
