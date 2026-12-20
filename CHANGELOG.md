@@ -6,6 +6,11 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.5.13]
+
+One fix to talk on the SDES cameras, found by listening with a second
+camera while a first one was talked through.
+
 ### Fixed
 - **Talk through an SDES camera plays in one piece, and its echo is
   cancelled every time.** The talk pump sent packets only while a talk had
