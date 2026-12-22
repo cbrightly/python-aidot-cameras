@@ -2,7 +2,7 @@
 
 ``test_model_decisions_pinned.py`` holds the camera client to the answers it
 gave before this table existed. This file is about the table itself: each
-known model's row, that the resolver answers as the four separate lists did
+known model's row, that the resolver answers as four separate lists would
 for any id at all, and - by walking the package source - that no model id is
 spelled anywhere else, which is how a new per-model branch would start.
 """
@@ -34,12 +34,14 @@ PKG = os.path.join(
 REPO = os.path.dirname(PKG)
 TABLE_MODULE = os.path.join("aidot_cameras", "camera", "model_profiles.py")
 
-# The rules as they were written before the table, each asked of the id on its
-# own: two lists matched by substring, two by the whole id.
+# The rules as four separate lists, each asked of the id on its own, the way
+# they were written before the table - except that all four now match the
+# family by substring. The last two used to match the whole id
+# "LK.IPC.A001064", which left a revision suffix without them.
 _WAS_BATTERY = ("A001513", "A001108", "A001360")
 _WAS_PLAIN_RTP = ("A001064", "A001513")
-_WAS_NO_DATACHANNEL = ("LK.IPC.A001064",)
-_WAS_NO_FAST_LIVEPLAY = ("LK.IPC.A001064",)
+_WAS_NO_DATACHANNEL = ("A001064",)
+_WAS_NO_FAST_LIVEPLAY = ("A001064",)
 
 
 def _as_it_was(model_id) -> dict[str, bool]:
@@ -47,8 +49,8 @@ def _as_it_was(model_id) -> dict[str, bool]:
     return {
         "battery": any(m in model for m in _WAS_BATTERY),
         "plain_rtp": any(m in model for m in _WAS_PLAIN_RTP),
-        "offer_datachannel": model_id not in _WAS_NO_DATACHANNEL,
-        "sdes_fast_liveplay": model_id not in _WAS_NO_FAST_LIVEPLAY,
+        "offer_datachannel": not any(m in model for m in _WAS_NO_DATACHANNEL),
+        "sdes_fast_liveplay": not any(m in model for m in _WAS_NO_FAST_LIVEPLAY),
     }
 
 
@@ -80,8 +82,10 @@ PINNED = {
     "LK.IPC.A001064": _d(
         plain_rtp=True, offer_datachannel=False, sdes_fast_liveplay=False
     ),
-    # The whole-id rules do not reach a suffixed A001064; the framing does.
-    "LK.IPC.A001064-1": _d(plain_rtp=True),
+    # A revision suffix gets every A001064 rule, as it does in each family.
+    "LK.IPC.A001064-1": _d(
+        plain_rtp=True, offer_datachannel=False, sdes_fast_liveplay=False
+    ),
     "LK.IPC.A001108": _d(battery=True),
     "LK.IPC.A001108-1": _d(battery=True),
     "LK.IPC.A001360": _d(battery=True),
@@ -176,25 +180,31 @@ def test_the_resolver_answers_as_the_separate_lists_did():
 def test_the_old_rules_named_here_are_the_table():
     # Each list this file keeps for comparison, read back out of the table, so
     # a row added or changed has to be a decision someone made on purpose.
-    families = [p for p in MODEL_PROFILES if p.exact_id is None]
-    exact = [p for p in MODEL_PROFILES if p.exact_id is not None]
-    assert {p.family for p in families if p.battery} == set(_WAS_BATTERY)
-    assert {p.family for p in families if p.plain_rtp} == set(_WAS_PLAIN_RTP)
-    assert {p.exact_id for p in exact if not p.offer_datachannel} == set(
+    rows = MODEL_PROFILES
+    assert {p.family for p in rows if p.battery} == set(_WAS_BATTERY)
+    assert {p.family for p in rows if p.plain_rtp} == set(_WAS_PLAIN_RTP)
+    assert {p.family for p in rows if not p.offer_datachannel} == set(
         _WAS_NO_DATACHANNEL
     )
-    assert {p.exact_id for p in exact if not p.sdes_fast_liveplay} == set(
+    assert {p.family for p in rows if not p.sdes_fast_liveplay} == set(
         _WAS_NO_FAST_LIVEPLAY
     )
-    # No family row carries a whole-id rule, and no whole-id row drops a
-    # family rule of its own family.
-    assert all(p.offer_datachannel and p.sdes_fast_liveplay for p in families)
-    by_family = {p.family: p for p in families}
-    for p in exact:
-        assert (p.battery, p.plain_rtp) == (
-            by_family[p.family].battery,
-            by_family[p.family].plain_rtp,
-        )
+
+
+@pytest.mark.parametrize("suffix", ["", "-1", "-12", "B"])
+def test_a_revision_of_the_ptz_gets_every_ptz_rule(suffix):
+    # Two of them used to match the whole id only, so a suffixed A001064 was
+    # offered a data channel and allowed fast-liveplay.
+    profile = resolve_model_profile("LK.IPC.A001064" + suffix)
+    assert _decisions(profile) == _d(
+        plain_rtp=True, offer_datachannel=False, sdes_fast_liveplay=False
+    )
+
+
+def test_no_row_is_for_one_whole_id():
+    # A rule written against a whole id is how the PTZ's revisions were left
+    # out; the table has no way to say it.
+    assert "exact_id" not in {f.name for f in dataclasses.fields(ModelProfile)}
 
 
 # --- the shape of the table --------------------------------------------------- #
@@ -208,7 +218,7 @@ def test_profiles_are_frozen():
 
 def test_every_field_is_a_bool_decision_or_part_of_the_match():
     names = {f.name for f in dataclasses.fields(ModelProfile)}
-    assert names == {"family", "exact_id", *_d()}
+    assert names == {"family", *_d()}
     for row in MODEL_PROFILES:
         for name in _d():
             assert isinstance(getattr(row, name), bool), (row.family, name)
@@ -219,14 +229,9 @@ def test_rows_are_well_formed():
     seen = set()
     for row in MODEL_PROFILES:
         assert token.fullmatch(row.family), row
-        if row.exact_id is not None:
-            assert row.family in row.exact_id, row
-        key = (row.family, row.exact_id)
-        assert key not in seen, key
-        seen.add(key)
-    # A whole-id row is a narrowing of a family, never a family of its own.
-    families = {p.family for p in MODEL_PROFILES if p.exact_id is None}
-    assert {p.family for p in MODEL_PROFILES} == families
+        assert row.family not in seen, row.family
+        seen.add(row.family)
+    families = {p.family for p in MODEL_PROFILES}
     # No family token contains another, so a real id selects one row.
     for a, b in itertools.permutations(sorted(families), 2):
         assert a not in b
@@ -313,9 +318,7 @@ def test_the_walk_sees_the_table_and_would_see_a_stray_id():
     modules = dict(_package_modules())
     assert len(modules) > 30
     in_table = {v for _line, v in _bare_model_ids(ast.parse(modules[TABLE_MODULE]))}
-    assert in_table == {p.family for p in MODEL_PROFILES} | {
-        p.exact_id for p in MODEL_PROFILES if p.exact_id
-    }
+    assert in_table == {p.family for p in MODEL_PROFILES}
     # ...and it catches each way the old code spelled a branch, and not prose.
     stray = (
         "S = frozenset({'LK.IPC.A001064'})\n"

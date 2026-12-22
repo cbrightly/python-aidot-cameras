@@ -6,6 +6,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **A revision of the PTZ (an `LK.IPC.A001064` id with a suffix) gets every
+  A001064 rule.** Two of the three were written against the whole id, so
+  such a camera kept the TUTK framing but would have been offered a data
+  channel and allowed SDES fast-liveplay, the two things the A001064 is known
+  to break on. Every per-model rule now matches the family, the way a
+  revision of each other family already got its family's handling. No such
+  camera has been seen, so this changes nothing for a camera known today.
+
 ### Internal
 - **What the library does differently per model is one table.** Four lists on
   the camera client decided it - which models are battery, which send

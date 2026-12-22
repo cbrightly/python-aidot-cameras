@@ -1,16 +1,19 @@
 """What the camera client decides from a model id, pinned per model.
 
-Every answer below was read off the code as it stood before the per-model
+The answers below were read off the code as it stood before the per-model
 table (``aidot_cameras.camera.model_profiles``) existed, when four class-level
 sets on ``CameraMixin`` held it, and this file passed unchanged on that code.
 It asks the client's own methods rather than the table, so it holds the
-refactor to the behaviour it replaced; the table's own tests are in
+table to the behaviour it replaced; the table's own tests are in
 ``test_model_profiles.py``.
 
-Two of the four decisions matched the whole id and two matched a substring,
-so a revision suffix of the A001064 (``LK.IPC.A001064-1``) keeps the TUTK
-framing and loses the other two A001064 rules. That is pinned here as found,
-not endorsed: no such camera has been measured.
+One thing has changed since, on purpose. Two of the four decisions matched
+the whole id and two matched a substring, so a revision suffix of the A001064
+(``LK.IPC.A001064-1``) kept the TUTK framing and lost the other two A001064
+rules: it was offered a data channel and allowed fast-liveplay, the two
+things the A001064 is known to break on. Every rule now matches the family,
+and the four ids that names (marked below) get all three A001064 rules. No
+such camera has been measured; a revision is taken to behave as its family.
 """
 
 from __future__ import annotations
@@ -38,7 +41,7 @@ EXPECTED: dict[object, tuple[bool, bool, bool, bool]] = {
     # a revision suffix
     "LK.IPC.A000088-1": (True, False, False, True),
     "LK.IPC.A001513-1": (True, True, True, True),
-    "LK.IPC.A001064-1": (True, False, True, True),
+    "LK.IPC.A001064-1": (False, False, True, False),  # was (True, .., True)
     "LK.IPC.A001108-1": (True, True, False, True),
     "LK.IPC.A001360-2": (True, True, False, True),
     # an unknown camera, and no id at all
@@ -46,14 +49,14 @@ EXPECTED: dict[object, tuple[bool, bool, bool, bool]] = {
     "": (True, False, False, True),
     None: (True, False, False, True),
     # the bare family token, without the LK.IPC. prefix
-    "A001064": (True, False, True, True),
+    "A001064": (False, False, True, False),  # was (True, .., True)
     "A001513": (True, True, True, True),
     # the match is case-sensitive
     "lk.ipc.a001513": (True, False, False, True),
     "lk.ipc.a001064": (True, False, False, True),
-    # an id naming two families gets each one's substring rules
-    "LK.IPC.A001064LK.IPC.A001108": (True, True, True, True),
-    "A001513A001064": (True, True, True, True),
+    # an id naming two families gets each one's rules
+    "LK.IPC.A001064LK.IPC.A001108": (False, True, True, False),  # was as above
+    "A001513A001064": (False, True, True, False),  # was as above
     "A001108A001360": (True, True, False, True),
 }
 
