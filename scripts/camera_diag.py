@@ -8,6 +8,11 @@ and reports:
   * handshake time and time-to-first-frame (cold-start latency),
   * a per-second decoded-frame-rate timeline + the largest inter-frame gaps
     (the signature of a jittery link: zero-second stalls then catch-up bursts),
+  * for an SDES camera (the battery and PTZ models), which decodes nothing in
+    this process and so never calls ``on_frame``: the bridge's own count of
+    media forwarded (``SdesSession.media_stats``), sampled once a second - the
+    packets-per-second timeline, the seconds with none, the media path
+    (direct or relay), and what was lost, late or dropped as a duplicate,
   * the nominated ICE candidate pair - host/srflx/relay/prflx - which tells
     relay-vs-direct routing apart,
   * inbound RTP packet loss / jitter from ``session.get_stats()`` (audio is
@@ -38,7 +43,8 @@ Examples::
     python scripts/camera_diag.py --list
 
 Requires the ``[webrtc]`` extra (aiortc/av/...).  Exit code is non-zero if any
-selected camera produced no media.
+selected camera produced no media: no decoded frame and, for a session that
+counts its own media, no packet forwarded.
 """
 
 from __future__ import annotations
@@ -67,6 +73,89 @@ def _fmt_timeline(rel: list[float], dur: float) -> str:
     return " ".join(f"{buckets.get(s, 0):2d}" for s in range(int(dur) + 1))
 
 
+#: How often a session that counts its own media is asked for the count (s).
+_SAMPLE_S = 1.0
+
+
+def _media_stats(session) -> dict | None:
+    """The session's own media count, or None when it keeps none.
+
+    An SDES session decodes nothing in this process (ffmpeg or the publisher
+    owns the media), so ``on_frame`` is never called for it and frames cannot
+    be counted here; ``media_stats`` is what it offers in their place. A DTLS
+    session has no such method.
+    """
+    fn = getattr(session, "media_stats", None)
+    if not callable(fn):
+        return None
+    try:
+        stats = fn()
+    except Exception:
+        return None
+    return stats if isinstance(stats, dict) else None
+
+
+async def _hold(session, hold: float) -> list[tuple[float, int]]:
+    """Hold the stream for ``hold`` seconds.
+
+    Returns ``(seconds since the hold began, packets forwarded so far)`` for
+    each sample of a session that counts its own media, and nothing for one
+    that does not.
+    """
+    samples: list[tuple[float, int]] = []
+    if _media_stats(session) is None:
+        await asyncio.sleep(hold)
+        return samples
+    begun = time.monotonic()
+    while True:
+        left = hold - (time.monotonic() - begun)
+        if left <= 0:
+            break
+        await asyncio.sleep(min(_SAMPLE_S, left))
+        stats = _media_stats(session)
+        if stats is not None:
+            samples.append((time.monotonic() - begun, int(stats.get("packets") or 0)))
+    return samples
+
+
+def _report_counted(
+    samples: list[tuple[float, int]], stats: dict, since_open: float
+) -> None:
+    """Print what a session's own media count says (see ``_media_stats``)."""
+    print(
+        f"    packets={int(stats.get('packets') or 0)}"
+        f" bytes={int(stats.get('bytes') or 0)}"
+        " (counted by the bridge: this transport decodes nothing here,"
+        " so there are no frames to count)"
+    )
+    first = next((at for at, n in samples if n > 0), None)
+    if first is not None:
+        # A sample is taken every _SAMPLE_S, so this is an upper bound.
+        print(f"    first media: within +{since_open + first:.1f}s of the open")
+    per_sample = [
+        n - before
+        for (_, n), (_, before) in zip(samples, [(0.0, 0), *samples], strict=False)
+    ]
+    if per_sample:
+        print("    pkts/sample: " + " ".join(f"{max(d, 0):3d}" for d in per_sample))
+        empty = [
+            f"t={at:.0f}s"
+            for (at, _), d in zip(samples, per_sample, strict=False)
+            if d <= 0 and first is not None and at > first
+        ]
+        if empty:
+            print("    samples with no media after the first: " + ", ".join(empty))
+    print(
+        f"    media path: {stats.get('media_path') or 'unknown'}"
+        f"  video_pt={stats.get('video_pt')} audio_pt={stats.get('audio_pt')}"
+    )
+    extra = [
+        f"{key}={stats[key]}" for key in ("lost", "late", "duplicate") if key in stats
+    ]
+    if extra:
+        print("    " + " ".join(extra))
+
+
 async def _diag_one(client, device, hold: float) -> bool:
     name = device.get(CONF_NAME)
     dc = client.get_device_client(device)
@@ -91,7 +180,8 @@ async def _diag_one(client, device, hold: float) -> bool:
         )
         established = time.time() - t0
         print(f"    handshake: {established:.1f}s via {type(session).__name__}")
-        await asyncio.sleep(hold)
+        samples = await _hold(session, hold)
+        counted = _media_stats(session)
 
         # Connection health (best-effort; SDES sessions have no .get_stats).
         stats = None
@@ -118,6 +208,8 @@ async def _diag_one(client, device, hold: float) -> bool:
                     "    largest gaps: "
                     + ", ".join(f"{g:.2f}s@t={at:.1f}s" for g, at in gaps)
                 )
+        elif counted is not None and int(counted.get("packets") or 0) > 0:
+            _report_counted(samples, counted, established)
         else:
             print("    frames=0 (NO MEDIA)")
 
@@ -142,7 +234,11 @@ async def _diag_one(client, device, hold: float) -> bool:
             if stats.get("error"):
                 print(f"    stats error: {stats['error']}")
 
-        ok = len(ts) > 0
+        # Frames where the transport decodes here, the bridge's own count
+        # where it does not: either is media that reached this host.
+        ok = len(ts) > 0 or (
+            counted is not None and int(counted.get("packets") or 0) > 0
+        )
         print(f"    => {'PASS' if ok else 'NO MEDIA'}")
         return ok
     except Exception as exc:
