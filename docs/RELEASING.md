@@ -36,8 +36,19 @@ are marked.
     `Supported-devices`, `Known-limitations`, `Resolution`, `Services`,
     `Troubleshooting` and whichever page covers the feature; it is a separate
     git repository, so it is pushed on its own;
-  - the `CHANGELOG.md` entry itself: the version heading, and a classification
-    line saying what the release changes on a default path.
+  - the `CHANGELOG.md` entry itself, in both projects: the version heading;
+    directly under it, before anything else, a **What you will notice:**
+    paragraph of two to three lines; then, in the library, the classification
+    line saying what the release changes on a default path, and in the
+    integration its `Requires python-aidot-cameras ...` line. The summary is
+    for someone deciding whether to update: what changes in use and on which
+    cameras, in the words of an option or an entity rather than of the code,
+    and "nothing" said plainly when that is the answer. It adds no fact the
+    entry below it does not give. It goes first because both release texts
+    are cut from the changelog section as it stands (`--notes-file` in step 3
+    of section 1; `scripts/publish-public.sh` copies the integration's section
+    under one line of its own), so the lines under the heading are the first
+    lines of the GitHub release, and of what HACS shows before an update.
 
 ## 1. Library
 

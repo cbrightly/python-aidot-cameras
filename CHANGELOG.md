@@ -8,6 +8,10 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [1.5.13]
 
+**What you will notice:** talk through an SDES camera (battery, PTZ) plays in
+one piece instead of with a hole in it, and is no longer sent back as an echo.
+A session nobody talks through is unchanged.
+
 One fix to talk on the SDES cameras, found by listening with a second
 camera while a first one was talked through.
 
@@ -33,6 +37,10 @@ camera while a first one was talked through.
   A001064, which is fed by the same pump.
 
 ## [1.5.12]
+
+**What you will notice:** a view opened as the idle window runs out no longer
+stops a few seconds in, a talk ends when its session closes, and the CLI on
+python-aidot 0.3.56 no longer prints a device's cloud record.
 
 Three fixes found by running against real cameras and a real account, and
 two additions the Home Assistant integration's private go2rtc needs.

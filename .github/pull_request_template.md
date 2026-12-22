@@ -32,6 +32,7 @@ Camera models tested on:
 
 - [ ] The title is a conventional commit (`fix(camera): ...`, `feat(publish): ...`, `docs: ...`)
 - [ ] `CHANGELOG.md` has an entry under `[Unreleased]` for anything a user can notice
+- [ ] If this names a release section in `CHANGELOG.md`, the section opens with a two-to-three-line **What you will notice:** paragraph, before anything else (`docs/RELEASING.md`, docs review)
 - [ ] README and `docs/` cover any new or changed env var, stat key or log line
 - [ ] Defaults keep today's behaviour, or the change of default is called out above
 - [ ] Code, tests, logs and this description contain no credentials, tokens, account emails, device ids, MAC or IP addresses, or camera names
