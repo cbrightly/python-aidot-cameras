@@ -6,6 +6,25 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Changed
+- **The SDES bridge decides and sends its two speaker commands in functions
+  of their own, with no behaviour change.** The block of the bridge loop
+  that opens and closes the camera's speaker around a talk - `SPEAKERSTART`
+  0.6 s after the first pass that finds one wanted with the command channel
+  up, `SPEAKERSTOP` as soon as one is not - read nothing of the loop but the
+  talk state, the command channel and the clock. It is two module functions
+  now, `_talk_speaker_command_due` and `_send_talk_speaker_command`, called
+  from where the block stood, on the bridge thread, and the loop keeps the
+  `try` around the send: a command the channel refuses is logged by the same
+  line and sent again on the next pass. This is the first piece of the
+  2,400-line bridge loop to be testable without a camera: the decision is
+  tested with a clock handed in, the send with a channel that records what
+  it is given, and both through the real bridge thread over loopback. The
+  old block and the new were also run side by side over 20,000 random
+  sequences of talk-state changes, clock steps and failing sends, and made
+  the same reads, writes, sends, status lines and log calls in the same
+  order every time. Not run against a camera.
+
 ## [1.5.13]
 
 One fix to talk on the SDES cameras, found by listening with a second

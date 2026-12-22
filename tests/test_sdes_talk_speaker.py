@@ -6,12 +6,15 @@ sends the two commands around it, SPEAKERSTART (848) and SPEAKERSTOP (849),
 because they are SCTP DATA and only that thread may advance the association's
 TSN. The session and the pump only flip ``want_speaker``.
 
-These tests drive the real bridge thread over loopback UDP with a command
-channel that records what it is handed.
+The decision (``_talk_speaker_command_due``) and the send
+(``_send_talk_speaker_command``) are tested on their own, with the clock and
+the command channel handed in; the last tests drive the real bridge thread
+over loopback UDP with a command channel that records what it is handed.
 """
 
 from __future__ import annotations
 
+import ast
 import logging
 import socket
 import threading
@@ -21,8 +24,18 @@ import types
 import pytest
 
 from aidot_cameras.camera import sdes_open
-from aidot_cameras.camera.sdes_open import make_sdes_bridge
+from aidot_cameras.camera.constants import (
+    IOTYPE_USER_IPCAM_SPEAKERSTART,
+    IOTYPE_USER_IPCAM_SPEAKERSTOP,
+    SDES_SPEAKERSTART_DELAY,
+)
+from aidot_cameras.camera.sdes_open import (
+    _send_talk_speaker_command,
+    _talk_speaker_command_due,
+    make_sdes_bridge,
+)
 
+from tests.ast_guards import calls_to, package_modules, sdes_bridge
 from tests.test_sdes_dedup import _bridge_kwargs, _udp
 
 _START, _STOP = 848, 849
@@ -36,6 +49,213 @@ def _talk_state(**over):
     state = {"want_speaker": False, "speaker_on": False, "spk_eligible_ts": None}
     state.update(over)
     return state
+
+
+class _Clock:
+    """The time handed to the decision; counts how often it was asked."""
+
+    def __init__(self, now=1000.0):
+        self.now = now
+        self.reads = 0
+
+    def __call__(self):
+        self.reads += 1
+        return self.now
+
+
+def _up(*_a):
+    raise AssertionError("the decision does not send")
+
+
+# --- which command is owed, and when ---------------------------------------- #
+
+
+def test_the_commands_are_848_and_849():
+    assert (IOTYPE_USER_IPCAM_SPEAKERSTART, IOTYPE_USER_IPCAM_SPEAKERSTOP) == (
+        _START,
+        _STOP,
+    )
+
+
+def test_an_open_that_cannot_talk_owes_nothing():
+    clock = _Clock()
+    assert _talk_speaker_command_due(None, [_up], clock) is None
+    # None for the channel list too: an open without talk never reads it.
+    assert _talk_speaker_command_due(None, None, clock) is None
+    assert clock.reads == 0
+
+
+def test_nothing_is_owed_and_no_delay_runs_before_the_command_channel_is_up():
+    state, clock = _talk_state(want_speaker=True), _Clock()
+    assert _talk_speaker_command_due(state, [None], clock) is None
+    assert state["spk_eligible_ts"] is None
+    assert clock.reads == 0
+
+
+def test_a_start_waits_the_delay_from_the_first_pass_that_wanted_it():
+    state, clock = _talk_state(want_speaker=True), _Clock(1000.0)
+    assert _talk_speaker_command_due(state, [_up], clock) is None
+    assert state["spk_eligible_ts"] == 1000.0
+
+    clock.now = 1000.0 + SDES_SPEAKERSTART_DELAY - 0.01
+    assert _talk_speaker_command_due(state, [_up], clock) is None
+    assert state["spk_eligible_ts"] == 1000.0  # the wait is not restarted
+
+    clock.now = 1000.0 + SDES_SPEAKERSTART_DELAY + 0.01
+    assert _talk_speaker_command_due(state, [_up], clock) == _START
+    # Deciding changes nothing but the eligibility time.
+    assert state == _talk_state(want_speaker=True, spk_eligible_ts=1000.0)
+
+
+def test_a_start_is_due_at_the_delay_exactly():
+    state = _talk_state(want_speaker=True, spk_eligible_ts=0.0)
+    early = _Clock(SDES_SPEAKERSTART_DELAY / 2)
+    assert _talk_speaker_command_due(state, [_up], early) is None
+    on_time = _Clock(SDES_SPEAKERSTART_DELAY)
+    assert _talk_speaker_command_due(state, [_up], on_time) == _START
+
+
+def test_a_start_stays_due_until_the_speaker_is_marked_open():
+    # A send that failed leaves speaker_on unset: the next pass asks again,
+    # without waiting again.
+    state = _talk_state(want_speaker=True, spk_eligible_ts=1000.0)
+    clock = _Clock(1001.0)
+    assert [_talk_speaker_command_due(state, [_up], clock) for _ in range(3)] == [
+        _START
+    ] * 3
+    state["speaker_on"] = True
+    assert _talk_speaker_command_due(state, [_up], clock) is None
+
+
+def test_a_stop_is_due_at_once_and_reads_no_clock():
+    state, clock = _talk_state(speaker_on=True, spk_eligible_ts=1000.0), _Clock()
+    assert _talk_speaker_command_due(state, [_up], clock) == _STOP
+    assert clock.reads == 0
+    # Not before the command channel is up, though.
+    assert _talk_speaker_command_due(state, [None], clock) is None
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_nothing_is_owed_while_the_speaker_is_as_wanted(both):
+    state, clock = _talk_state(want_speaker=both, speaker_on=both), _Clock()
+    assert _talk_speaker_command_due(state, [_up], clock) is None
+    assert state["spk_eligible_ts"] is None and clock.reads == 0
+
+
+def test_a_second_talk_waits_the_delay_again_once_the_first_was_cleared():
+    # async_stop_talk, the pump at the end of a clip and stop() all clear
+    # spk_eligible_ts; this is what that buys.
+    state = _talk_state(want_speaker=True, spk_eligible_ts=None)
+    clock = _Clock(2000.0)
+    assert _talk_speaker_command_due(state, [_up], clock) is None
+    assert state["spk_eligible_ts"] == 2000.0
+    clock.now = 2000.0 + SDES_SPEAKERSTART_DELAY + 0.01
+    assert _talk_speaker_command_due(state, [_up], clock) == _START
+
+
+def test_a_time_left_from_an_earlier_talk_makes_the_start_due_at_once():
+    # ... and this is what not clearing it costs: no wait at all.
+    state = _talk_state(want_speaker=True, spk_eligible_ts=1000.0)
+    assert _talk_speaker_command_due(state, [_up], _Clock(2000.0)) == _START
+
+
+# --- the send --------------------------------------------------------------- #
+
+
+class _Sender:
+    """A command channel: keeps what it was handed, and what the talk state
+    and the status lines said when it was."""
+
+    def __init__(self, state, statuses, error=None):
+        self._state, self._statuses, self._error = state, statuses, error
+        self.calls = []
+
+    def __call__(self, cmd, payload):
+        self.calls.append(
+            (cmd, payload, self._state["speaker_on"], list(self._statuses))
+        )
+        if self._error is not None:
+            raise self._error
+
+
+def test_a_start_is_sent_then_the_speaker_marked_open_then_reported():
+    state, statuses = _talk_state(want_speaker=True, spk_eligible_ts=1.0), []
+    send = _Sender(state, statuses)
+    _send_talk_speaker_command(state, send, _START, statuses.append)
+    # Channel 0, eight zero bytes; the state and the log follow the send.
+    assert send.calls == [(_START, _CHANNEL_0, False, [])]
+    assert state == _talk_state(want_speaker=True, speaker_on=True, spk_eligible_ts=1.0)
+    assert statuses == [_STARTED]
+
+
+def test_a_stop_is_sent_then_the_speaker_marked_closed_then_reported():
+    state, statuses = _talk_state(speaker_on=True), []
+    send = _Sender(state, statuses)
+    _send_talk_speaker_command(state, send, _STOP, statuses.append)
+    assert send.calls == [(_STOP, _CHANNEL_0, True, [])]
+    assert state == _talk_state(speaker_on=False)
+    assert statuses == [_STOPPED]
+
+
+@pytest.mark.parametrize("cmd, on", [(_START, False), (_STOP, True)])
+def test_a_send_that_raises_changes_nothing_and_says_nothing(cmd, on):
+    state = _talk_state(want_speaker=not on, speaker_on=on, spk_eligible_ts=1.0)
+    before, statuses = dict(state), []
+    send = _Sender(state, statuses, error=OSError("no route"))
+    with pytest.raises(OSError, match="no route"):
+        _send_talk_speaker_command(state, send, cmd, statuses.append)
+    assert state == before and statuses == []
+    # So the command is still owed on the next pass.
+    assert _talk_speaker_command_due(state, [send], _Clock(1000.0)) == cmd
+
+
+def test_deciding_and_sending_take_a_talk_from_start_to_stop():
+    """The two together, the way the bridge loop joins them."""
+    state, statuses, clock = _talk_state(), [], _Clock(50.0)
+    send = _Sender(state, statuses)
+    chan = [send]
+
+    def a_pass():
+        cmd = _talk_speaker_command_due(state, chan, clock)
+        if cmd is not None:
+            _send_talk_speaker_command(state, chan[0], cmd, statuses.append)
+
+    a_pass()
+    assert send.calls == []  # nobody has asked to talk
+    state["want_speaker"] = True  # async_start_talk
+    for clock.now in (50.0, 50.3, 50.5):
+        a_pass()
+    assert send.calls == []
+    clock.now = 50.7
+    a_pass()
+    a_pass()
+    assert [c[0] for c in send.calls] == [_START]
+    state["want_speaker"] = False  # async_stop_talk
+    state["spk_eligible_ts"] = None
+    a_pass()
+    a_pass()
+    assert [c[0] for c in send.calls] == [_START, _STOP]
+    assert statuses == [_STARTED, _STOPPED]
+    assert state == _talk_state()
+
+
+# --- only the bridge thread sends them -------------------------------------- #
+
+
+def test_only_the_bridge_loop_decides_and_sends():
+    """The commands are SCTP DATA: sent from a second thread they race the
+    heartbeat's TSN and the camera drops them. Both helpers are plain
+    functions now, callable from anywhere, so this holds them to the one
+    caller that runs on the bridge thread."""
+    for name in ("_talk_speaker_command_due", "_send_talk_speaker_command"):
+        everywhere = [
+            call
+            for path in package_modules()
+            for call in calls_to(ast.parse(path.read_text(encoding="utf-8")), name)
+        ]
+        # One call in the package, and the bridge's body holds one.
+        assert len(everywhere) == 1, f"{name}: {len(everywhere)} callers"
+        assert len(calls_to(sdes_bridge(), name)) == 1, name
 
 
 # --- the real bridge thread ------------------------------------------------- #
@@ -192,6 +412,9 @@ def test_the_bridge_thread_opens_the_speaker_after_the_delay_and_closes_it(bridg
 def test_a_command_the_channel_refuses_is_sent_again_and_the_bridge_lives(
     bridge, caplog
 ):
+    # The loop's own guard around the send. The sender the bridge publishes
+    # today catches its socket errors itself and returns False, which the
+    # loop does not read; this is the channel raising all the same.
     caplog.set_level(logging.DEBUG, logger=sdes_open.__name__)
     state = bridge.state
     chan = _Channel(state, fail_first=2)

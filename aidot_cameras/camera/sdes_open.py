@@ -4121,6 +4121,63 @@ def _ensure_srtp_rx_session(holder, key, build, *, on_built=None, on_error=None)
     return new_sess
 
 
+def _talk_speaker_command_due(talk_state, cmd_chan, clock) -> "Optional[int]":
+    """The speaker command the bridge owes the camera on this pass, or None.
+
+    Called once per pass of the bridge loop, on the bridge thread.
+    ``talk_state`` is the open's shared talk state (None when the open was
+    not talk-capable); the session and the talk pump only flip
+    ``want_speaker`` in it, and this turns the difference between that and
+    ``speaker_on`` into SPEAKERSTART (848) or SPEAKERSTOP (849).  ``cmd_chan``
+    is the one-slot list the bridge publishes its command sender in once
+    LIVING has gone out; nothing is owed, and no delay runs, before then.
+    ``clock`` returns the time in seconds and is read only while a start is
+    pending.
+
+    A start is not due at once: the first pass that finds one wanted records
+    the time in ``spk_eligible_ts``, and the command is due from
+    SDES_SPEAKERSTART_DELAY after that, on every pass until ``speaker_on``
+    is set - so a send that failed is tried again.  ``async_stop_talk``, the
+    pump at a clip's end and ``stop()`` clear ``spk_eligible_ts``, which is
+    what makes the next talk wait again; left set, it makes the next start
+    due at once.  A stop is due as soon as it is wanted.
+    """
+    if talk_state is None or cmd_chan[0] is None:
+        return None
+    if talk_state.get("want_speaker") and not talk_state.get("speaker_on"):
+        # Defer SPEAKERSTART ~0.6 s after the command channel comes
+        # up.  The camera ignores it if sent immediately after LIVING
+        # (validated: the working spike sent it on first-audio,
+        # ~0.58 s post-LIVING and got the 851 ACK; sending at +22 ms
+        # gets no ACK - the camera's media/audio pipeline isn't ready).
+        now = clock()
+        if talk_state.get("spk_eligible_ts") is None:
+            talk_state["spk_eligible_ts"] = now
+        elif now - talk_state["spk_eligible_ts"] >= SDES_SPEAKERSTART_DELAY:
+            return IOTYPE_USER_IPCAM_SPEAKERSTART
+    elif talk_state.get("speaker_on") and not talk_state.get("want_speaker"):
+        return IOTYPE_USER_IPCAM_SPEAKERSTOP
+    return None
+
+
+def _send_talk_speaker_command(talk_state, send, cmd, status) -> None:
+    """Send the speaker command ``_talk_speaker_command_due`` returned.
+
+    ``send(cmd, payload)`` is the bridge's command sender.  ``speaker_on``
+    follows the command, and the status line is written, only once ``send``
+    has returned: when it raises, so does this, the state is as it was and
+    the command stays due.  Bridge thread only - the command is SCTP DATA,
+    and sending it advances the association's TSN.
+    """
+    send(cmd, b"\x00" * 8)
+    if cmd == IOTYPE_USER_IPCAM_SPEAKERSTART:
+        talk_state["speaker_on"] = True
+        status("SDES talk: sent SPEAKERSTART(848) (bridge thread)")
+    else:
+        talk_state["speaker_on"] = False
+        status("SDES talk: sent SPEAKERSTOP(849) (bridge thread)")
+
+
 def make_sdes_bridge(
     *,
     self,
@@ -4443,51 +4500,23 @@ def make_sdes_bridge(
                 # (no 851 ACK).  async_start_talk/async_stop_talk only flip the
                 # want_speaker flag; the actual command is sent from here once the
                 # command channel (_cmd_chan[0], set after LIVING) is up.
-                if _talk_state is not None and _cmd_chan[0] is not None:
-                    if _talk_state.get("want_speaker") and not _talk_state.get(
-                        "speaker_on"
-                    ):
-                        # Defer SPEAKERSTART ~0.6 s after the command channel comes
-                        # up.  The camera ignores it if sent immediately after LIVING
-                        # (validated: the working spike sent it on first-audio,
-                        # ~0.58 s post-LIVING and got the 851 ACK; sending at +22 ms
-                        # gets no ACK - the camera's media/audio pipeline isn't ready).
-                        _now_spk = _time_br.time()
-                        if _talk_state.get("spk_eligible_ts") is None:
-                            _talk_state["spk_eligible_ts"] = _now_spk
-                        elif (
-                            _now_spk - _talk_state["spk_eligible_ts"]
-                            >= SDES_SPEAKERSTART_DELAY
-                        ):
-                            try:
-                                _cmd_chan[0](
-                                    IOTYPE_USER_IPCAM_SPEAKERSTART, b"\x00" * 8
-                                )
-                                _talk_state["speaker_on"] = True
-                                _status(
-                                    "SDES talk: sent SPEAKERSTART(848) (bridge thread)"
-                                )
-                            except Exception:
-                                _LOGGER.debug(
-                                    "camera %s: swallowed exception in %s",
-                                    self.device_id,
-                                    "_bridge_fn",
-                                    exc_info=True,
-                                )
-                    elif _talk_state.get("speaker_on") and not _talk_state.get(
-                        "want_speaker"
-                    ):
-                        try:
-                            _cmd_chan[0](IOTYPE_USER_IPCAM_SPEAKERSTOP, b"\x00" * 8)
-                            _talk_state["speaker_on"] = False
-                            _status("SDES talk: sent SPEAKERSTOP(849) (bridge thread)")
-                        except Exception:
-                            _LOGGER.debug(
-                                "camera %s: swallowed exception in %s",
-                                self.device_id,
-                                "_bridge_fn",
-                                exc_info=True,
-                            )
+                # Which command is owed, and when, is _talk_speaker_command_due;
+                # the send is _send_talk_speaker_command.
+                _spk_cmd = _talk_speaker_command_due(
+                    _talk_state, _cmd_chan, _time_br.time
+                )
+                if _spk_cmd is not None:
+                    try:
+                        _send_talk_speaker_command(
+                            _talk_state, _cmd_chan[0], _spk_cmd, _status
+                        )
+                    except Exception:
+                        _LOGGER.debug(
+                            "camera %s: swallowed exception in %s",
+                            self.device_id,
+                            "_bridge_fn",
+                            exc_info=True,
+                        )
 
                 # RTCP PLI (Picture Loss Indication) - asks the camera for a
                 # keyframe.  Live sessions send none by default since 1.5.9:
