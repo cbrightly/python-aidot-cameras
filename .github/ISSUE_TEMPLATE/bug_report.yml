@@ -1,0 +1,114 @@
+name: Bug report
+description: Something is not working with the python-aidot-cameras library or the aidot-go2rtc command
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Most camera problems come down to three things: which model, which
+        transport, and which versions. Without them a report usually cannot be
+        acted on at all, so they are asked for first.
+
+        If you run Home Assistant, report it at the integration instead:
+        https://github.com/cbrightly/hass-aidot-cameras/issues
+
+        Please do NOT paste raw output without reading it. `aidot-go2rtc --list`
+        prints device ids and builds stream names from camera names, `--diag`
+        prints this host's addresses and its public one, and each health line
+        in a stream's log starts with the camera's device id. Replace them
+        before posting (for example with `<id>` and `<address>`), and never
+        post a password, a token or the contents of `AIDOT_TOKEN_FILE`.
+
+  - type: input
+    id: model
+    attributes:
+      label: Camera model
+      description: The model id, e.g. LK.IPC.A000088. `aidot-go2rtc --list` prints it in the model column.
+      placeholder: LK.IPC.A000088
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport
+      description: A000088 is DTLS. A001513 and A001064 are SDES. `aidot-go2rtc --list` prints it for each camera. If unsure, say so.
+      options:
+        - DTLS (A000088)
+        - SDES (A001513, A001064)
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Library versions
+      description: |
+        python-aidot-cameras and the upstream python-aidot it resolved:
+        `python -c "from importlib.metadata import version; print(version('python-aidot-cameras'), version('python-aidot'))"`
+      placeholder: python-aidot-cameras 1.5.13, python-aidot 0.3.58
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Python, operating system, ffmpeg and go2rtc
+      description: Python version, operating system, `ffmpeg -version` (first line), and the go2rtc version if you use one.
+      placeholder: Python 3.13, Debian 13, ffmpeg 7.1, go2rtc 1.9.14
+    validations:
+      required: true
+
+  - type: dropdown
+    id: usage
+    attributes:
+      label: How you run it
+      options:
+        - aidot-go2rtc started by go2rtc as an exec source, with {output}
+        - aidot-go2rtc started by go2rtc as an exec source, with - (stdout)
+        - aidot-go2rtc run by hand with an rtsp:// URL
+        - aidot-go2rtc with an http:// output
+        - The Python API (say which calls below)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you got instead. Say how many attempts you made; a single failed open proves little on these cameras.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diag
+    attributes:
+      label: Output of aidot-go2rtc --diag
+      description: |
+        Run `aidot-go2rtc --diag` with the same `AIDOT_*` variables set. It
+        checks this host's networks, STUN, the cloud login and the camera
+        signalling broker, and lists the cameras by model and index. It streams
+        nothing and wakes no camera. The output contains this host's addresses
+        and its public address: replace them before pasting.
+      render: text
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: |
+        `aidot-go2rtc` logs to stderr; add `-v` for debug logging. Paste the
+        lines around the failure, and a `health` line if the session got that
+        far. Replace the device id after `camera` and anything that looks like
+        an address, a key, a token or a password.
+      render: text
+
+  - type: checkboxes
+    id: scrubbed
+    attributes:
+      label: Before posting
+      options:
+        - label: I have removed addresses (IP and MAC), device ids, camera names and account details (email, password, tokens) from everything above.
+          required: true
