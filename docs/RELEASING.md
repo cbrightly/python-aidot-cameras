@@ -105,3 +105,46 @@ are marked.
   `ROAD-TO-1.0.md` only when it changes what that file says.
 - Record the outcome where the next person will look (the CHANGELOG is the
   record; a release that needed a follow-up says so in the follow-up's entry).
+
+## Retiring settings
+
+Every `AIDOT_*` variable has a tier in `aidot_cameras/settings.py`
+([ENVIRONMENT.md](ENVIRONMENT.md#tiers) describes them). One tier is on a
+clock: the escape hatch, a variable that only turns a fix or a default-on
+behaviour off, or restores one the library has moved on from. Without a rule
+for taking these away, each fix leaves one behind and none ever goes.
+
+- **The rule.** An escape hatch is reviewed `REVIEW_AFTER_MINORS` (2) minor
+  versions after the one it first shipped in: one from any 1.5.x release comes
+  up when the version becomes 1.7.0. Anything from before 1.0.0 counts from
+  1.0, since every earlier release was a pre-release of it.
+- **Where it bites.** `tests/test_settings_retirement.py` fails on the commit
+  that moves `pyproject.toml` to that minor version (section 1, step 1) and
+  names each variable due. A patch release never trips it.
+- **What settles it**, for each variable named, one of:
+  - *deprecate it*: give its `Knob` a `deprecated=` that says what replaced
+    it, take out its read sites and the behaviour only it could reach, and
+    list it under "Deprecated now" in [API-STABILITY.md](API-STABILITY.md).
+    It is then accepted and ignored, with one warning, until the next major;
+  - *keep it*: give its `Knob` a `keep=Keep(reason=..., review="X.Y")`. The
+    reason is one somebody can check later (who sets it, what failed without
+    it), and the review is at most two minor versions on, when the suite asks
+    again.
+  Either way, update its row under "Escape hatches and their reviews" in
+  `ENVIRONMENT.md` (a test holds the two together) and say so in the
+  CHANGELOG.
+- **A new escape hatch** is registered with `tier=ESCAPE_HATCH` and `since=`
+  the release it will ship in. A setting that becomes one later, because its
+  default moved to "off" and only the old value is left to restore, changes
+  tier then; its first review can say when that was.
+- **Why two.** 1.0.0 to 1.5.0 were six minor releases in eleven days
+  (2026-11-09 to 11-20), and the 1.5 line then had thirteen patch releases in
+  the month after; nine of the fifteen live escape hatches date from the 1.5
+  line, eight of them from its patch releases. A clock in patch releases or
+  in days would trip on most releases. One minor version would put a hatch
+  from 1.5.13 up for review at 1.6.0 with no release line behind it, and in
+  November would have done so the day after it shipped. Three would wait
+  through two whole lines, when the 1.5 line alone has run a month so far.
+  With two, a hatch has been through the whole of one minor line after its
+  own, which is one full range of the integration's `>=X.Y.Z,<X.(Y+1)` pin,
+  before anybody has to decide.

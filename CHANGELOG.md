@@ -16,6 +16,34 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   none, the media path (direct or relay), the payload types, and what was
   lost, late or dropped as a duplicate. A DTLS camera is reported as before.
   Not run against a camera.
+### Changed
+- **Every `AIDOT_*` setting has a tier, and an escape hatch has a review
+  date.** No setting reads differently: none was deprecated, removed or given
+  a new default. The registry (`aidot_cameras/settings.py`) had an inventory
+  of the 96 variables and one parser for them, and no rule for taking one
+  away, so the count only grew. Each now records why it exists: 31 are
+  deployment settings, 45 tuning values, 4 experiments and 16 escape hatches,
+  a variable that only turns a fix or a default-on behaviour off, or restores
+  one the library has moved on from. An escape hatch also records the release
+  it first shipped in, taken from the tags, and is reviewed two minor
+  versions later: the suite fails, naming it, on the commit that moves
+  `pyproject.toml` to that version, until it is deprecated or kept with a
+  written reason and a version to look again at. A patch release never trips
+  it. One of the 16 is already deprecated. Of the other 15, nine were past
+  their review when the rule arrived and each has such an entry. Four are
+  decided and go in 1.6.0, where the suite will ask for it:
+  `AIDOT_SDES_FAST_LIVEPLAY` (the choice stays per camera),
+  `AIDOT_DTLS_FAST_LIVEPLAY`, `AIDOT_SDES_STALL_NUDGE` and
+  `AIDOT_SERVE_ARRIVAL_TS`; nothing recorded shows any of them was ever
+  needed. They work as before until then, since taking a setting away belongs
+  in a minor release. `AIDOT_SDES_NACK` is kept to 1.7 as the way to tell
+  whether the retransmission requests have a part in a camera's packet loss.
+  One is in use (the Home Assistant integration sets `AIDOT_SERVE_RELAY=0`)
+  and three became escape hatches only when their defaults went to off in
+  1.5.6 to 1.5.9; those five come up at 1.7 with the six that shipped during
+  1.5.
+  `docs/ENVIRONMENT.md` shows each variable's tier and each escape hatch's
+  review; the rule is in `docs/RELEASING.md` under "Retiring settings".
 
 ## [1.5.13]
 
