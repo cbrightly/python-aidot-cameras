@@ -4151,31 +4151,43 @@ def _talk_speaker_command_due(talk_state, cmd_chan, clock) -> "Optional[int]":
         # ~0.58 s post-LIVING and got the 851 ACK; sending at +22 ms
         # gets no ACK - the camera's media/audio pipeline isn't ready).
         now = clock()
-        if talk_state.get("spk_eligible_ts") is None:
+        # Read once: async_stop_talk, the pump and stop() clear it from other
+        # threads, and a second read that found None where the first found a
+        # time raised here, outside any guard, and ended the bridge thread.
+        eligible = talk_state.get("spk_eligible_ts")
+        if eligible is None:
             talk_state["spk_eligible_ts"] = now
-        elif now - talk_state["spk_eligible_ts"] >= SDES_SPEAKERSTART_DELAY:
+        elif now - eligible >= SDES_SPEAKERSTART_DELAY:
             return IOTYPE_USER_IPCAM_SPEAKERSTART
     elif talk_state.get("speaker_on") and not talk_state.get("want_speaker"):
         return IOTYPE_USER_IPCAM_SPEAKERSTOP
     return None
 
 
-def _send_talk_speaker_command(talk_state, send, cmd, status) -> None:
-    """Send the speaker command ``_talk_speaker_command_due`` returned.
+def _send_talk_speaker_command(talk_state, send, cmd, status) -> bool:
+    """Send the speaker command ``_talk_speaker_command_due`` returned, and
+    say whether it went out.
 
     ``send(cmd, payload)`` is the bridge's command sender.  ``speaker_on``
-    follows the command, and the status line is written, only once ``send``
-    has returned: when it raises, so does this, the state is as it was and
-    the command stays due.  Bridge thread only - the command is SCTP DATA,
-    and sending it advances the association's TSN.
+    follows the command, and the status line is written, only once the
+    command has been handed to the socket.  The sender the bridge publishes
+    catches its own socket errors and answers False; that is a command that
+    did not go, so the state is left as it was and the command stays due,
+    the same as when ``send`` raises (and then so does this).  ``speaker_on``
+    set after a send that failed made the pump stream a talk at a speaker
+    that was never opened, and ``async_start_talk`` report that talk as
+    started.  Bridge thread only - the command is SCTP DATA, and sending it
+    advances the association's TSN.
     """
-    send(cmd, b"\x00" * 8)
+    if send(cmd, b"\x00" * 8) is False:
+        return False
     if cmd == IOTYPE_USER_IPCAM_SPEAKERSTART:
         talk_state["speaker_on"] = True
         status("SDES talk: sent SPEAKERSTART(848) (bridge thread)")
     else:
         talk_state["speaker_on"] = False
         status("SDES talk: sent SPEAKERSTOP(849) (bridge thread)")
+    return True
 
 
 def make_sdes_bridge(

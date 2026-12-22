@@ -6,6 +6,20 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **A talk on a battery or PTZ camera was reported as started when the
+  command that opens the speaker had not gone out.** The bridge's command
+  sender catches its own socket errors and answers False, and the bridge did
+  not read the answer: the speaker was marked open, the talk's audio was
+  streamed at a speaker that never opened, and the talk came back as
+  started. A command that did not go is now sent again on the next pass,
+  and a talk whose command never goes is reported as failed. Two smaller
+  things in the same place: the start delay was read twice, and a talk
+  ending on another thread between the two reads raised outside any guard
+  and ended the bridge thread; and a start that failed left the delay
+  armed, so the next talk's command was sent at once, which the camera
+  ignores. Found by reading and tested on loopback; not seen on a camera.
+
 ### Changed
 - **The SDES bridge decides and sends its two speaker commands in functions
   of their own, with no behaviour change.** The block of the bridge loop

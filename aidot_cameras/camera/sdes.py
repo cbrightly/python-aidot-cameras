@@ -247,9 +247,13 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             return True
         # Either the camera refused, or the speaker command never left this
         # process.  Stop the microphone rather than stream viewer audio at a
-        # speaker that never opened.
+        # speaker that never opened.  The SPEAKERSTART delay is re-armed as
+        # the other three ways out of a talk re-arm it: left set, the next
+        # talk's command is due at once, and the camera ignores one sent
+        # before its audio path is ready.
         self._talk_state["want_speaker"] = False
         self._talk_state["provider"] = None
+        self._talk_state["spk_eligible_ts"] = None
         return False
 
     async def async_stop_talk(self) -> bool:

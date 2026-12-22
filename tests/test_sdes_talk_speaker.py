@@ -209,6 +209,51 @@ def test_a_send_that_raises_changes_nothing_and_says_nothing(cmd, on):
     assert _talk_speaker_command_due(state, [send], _Clock(1000.0)) == cmd
 
 
+@pytest.mark.parametrize("cmd, on", [(_START, False), (_STOP, True)])
+def test_a_send_that_answers_false_did_not_go(cmd, on):
+    # The sender the bridge publishes catches its own socket errors and
+    # answers False. That used to be read as sent: the speaker was marked
+    # open, the pump streamed the talk at a speaker that never opened, and
+    # the talk was reported as started.
+    state = _talk_state(want_speaker=not on, speaker_on=on, spk_eligible_ts=1.0)
+    before, statuses, calls = dict(state), [], []
+
+    def refused(got, payload):
+        calls.append((got, payload))
+        return False
+
+    assert _send_talk_speaker_command(state, refused, cmd, statuses.append) is False
+    assert calls == [(cmd, _CHANNEL_0)]
+    assert state == before and statuses == []
+    # So the command is still owed on the next pass.
+    assert _talk_speaker_command_due(state, [refused], _Clock(1000.0)) == cmd
+
+
+@pytest.mark.parametrize("answer", [True, None])
+def test_a_send_that_does_not_answer_false_went(answer):
+    state, statuses = _talk_state(want_speaker=True, spk_eligible_ts=1.0), []
+    sent = _send_talk_speaker_command(
+        state, lambda *_a: answer, _START, statuses.append
+    )
+    assert sent is True
+    assert state["speaker_on"] is True and statuses == [_STARTED]
+
+
+def test_the_delay_cleared_between_its_two_reads_does_not_raise():
+    # async_stop_talk, the pump and stop() clear spk_eligible_ts from other
+    # threads. The decision read it twice, and None on the second read raised
+    # outside any guard, which ended the bridge thread.
+    class _ClearedOnceRead(dict):
+        def get(self, key, default=None):
+            value = super().get(key, default)
+            if key == "spk_eligible_ts" and value is not None:
+                self[key] = None
+            return value
+
+    state = _ClearedOnceRead(_talk_state(want_speaker=True, spk_eligible_ts=1000.0))
+    assert _talk_speaker_command_due(state, [_up], _Clock(1001.0)) == _START
+
+
 def test_deciding_and_sending_take_a_talk_from_start_to_stop():
     """The two together, the way the bridge loop joins them."""
     state, statuses, clock = _talk_state(), [], _Clock(50.0)
@@ -280,9 +325,10 @@ class _Channel:
     """The command channel the bridge publishes after LIVING: keeps each call
     with the thread it came from and what the talk state said at that moment."""
 
-    def __init__(self, state, fail_first=0):
+    def __init__(self, state, fail_first=0, answer_false=False):
         self._state = state
         self._fail = fail_first
+        self._answer_false = answer_false
         self.calls = []
 
     def __call__(self, cmd, payload=b""):
@@ -296,6 +342,8 @@ class _Channel:
             }
         )
         if len(self.calls) <= self._fail:
+            if self._answer_false:
+                return False
             raise OSError("the socket would not take it")
         return True
 
@@ -413,8 +461,8 @@ def test_a_command_the_channel_refuses_is_sent_again_and_the_bridge_lives(
     bridge, caplog
 ):
     # The loop's own guard around the send. The sender the bridge publishes
-    # today catches its socket errors itself and returns False, which the
-    # loop does not read; this is the channel raising all the same.
+    # catches its socket errors itself and answers False (the next test);
+    # this is the channel raising all the same.
     caplog.set_level(logging.DEBUG, logger=sdes_open.__name__)
     state = bridge.state
     chan = _Channel(state, fail_first=2)
@@ -436,6 +484,26 @@ def test_a_command_the_channel_refuses_is_sent_again_and_the_bridge_lives(
 
     # The same for the close.
     stop = _Channel(state, fail_first=1)
+    bridge.chan[0] = stop
+    state["want_speaker"] = False
+    bridge.until(lambda: not state["speaker_on"])
+    assert stop.sent() == [(_STOP, _CHANNEL_0)] * 2
+    assert bridge.statuses.count(_STOPPED) == 1
+
+
+def test_a_command_the_channel_answers_false_for_is_sent_again(bridge):
+    # What the published sender does when its socket refuses the command:
+    # no exception, False. The speaker is not marked open until one goes.
+    state = bridge.state
+    chan = _Channel(state, fail_first=2, answer_false=True)
+    bridge.chan[0] = chan
+    state["want_speaker"] = True
+    bridge.until(lambda: state["speaker_on"])
+    assert chan.sent() == [(_START, _CHANNEL_0)] * 3
+    assert [c["speaker_on"] for c in chan.calls] == [False, False, False]
+    assert bridge.statuses.count(_STARTED) == 1
+
+    stop = _Channel(state, fail_first=1, answer_false=True)
     bridge.chan[0] = stop
     state["want_speaker"] = False
     bridge.until(lambda: not state["speaker_on"])
