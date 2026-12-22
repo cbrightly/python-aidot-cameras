@@ -22,11 +22,66 @@ camera into an ordinary RTSP or MPEG-TS stream for go2rtc, Frigate or an NVR.
   behind" upstream; that count means nothing, as no upstream file is edited.
   How a new upstream release is taken in: [`docs/UPSTREAM.md`](https://github.com/cbrightly/python-aidot-cameras/blob/main/docs/UPSTREAM.md).
 
-Requires Python 3.11 or later. The supported cameras are listed in
-[`docs/CAMERAS.md`](https://github.com/cbrightly/python-aidot-cameras/blob/main/docs/CAMERAS.md#supported-cameras):
-the M3 Pro (A000088, DTLS), the L2 battery camera (A001513, SDES) and the PTZ
-(A001064, SDES) are tested live; other `LK.IPC.*` models fall through to the
-generic SDES path.
+## At a glance
+
+**Which cameras.** The model table is kept in one place,
+[`docs/CAMERAS.md`](https://github.com/cbrightly/python-aidot-cameras/blob/main/docs/CAMERAS.md#supported-cameras),
+which also has each model's notes; this is its summary.
+
+| Camera | Model id | Power, transport | How well tested |
+| --- | --- | --- | --- |
+| M3 Pro | `LK.IPC.A000088` (and `A000088-1`) | mains, DTLS | Live, daily: three units, and every release is validated against them |
+| L2 battery camera | `LK.IPC.A001513` | battery, SDES | Live, daily: one unit, including wake and release |
+| PTZ | `LK.IPC.A001064` | mains, SDES | Live, daily: one unit |
+| Battery cameras | `LK.IPC.A001108`, `LK.IPC.A001360` | battery, SDES | Recognised only: handled as the A001513 is, with no unit to test on |
+| Any other camera | other `LK.IPC.*` | SDES | Untested: falls through to the generic SDES path |
+
+`aidot-go2rtc --list` prints the model id and transport of each camera on your
+account. If yours is not one of the first three rows, a
+[camera report](https://github.com/cbrightly/python-aidot-cameras/issues/new?template=camera_report.yml)
+saying what works and what does not is how the table gets filled in.
+
+**What you need.**
+
+- **Python 3.11 or later.**
+- **The `webrtc` extra** for live streaming, snapshots and two-way audio; the
+  plain install does lights and camera cloud and control only. See "Install"
+  below.
+- **ffmpeg on PATH** for recordings, snapshots, the CLI's `-` and `http://`
+  forms and any H.265 session. pip cannot install it. A live `rtsp://` push
+  does not use it.
+- **An AiDot account** with the cameras on it, and a connection to the AiDot
+  cloud: it brokers the handshake of every stream.
+- **For an RTSP URL, a go2rtc** (or any RTSP server) to push into; see
+  "Standalone use" below.
+
+**Known limits.**
+
+- **Nothing streams without the cloud.** The cameras have no RTSP, ONVIF or
+  local HTTP endpoint, and opening a stream needs the cloud's signalling. The
+  media itself comes straight from a camera on the same network.
+- **A camera serves a limited number of viewers** and holds a slot for about
+  120 s after one leaves, so do not run this beside the Home Assistant
+  integration on the same camera: the loser gets a clean handshake and no
+  media.
+- **`aidot-go2rtc` handles one camera per process.** Its `-` (stdout) output is
+  for DTLS cameras only.
+- **`on_frame` (decoded frames in-process) is DTLS-only.** It never fires for an
+  SDES camera, and no error is raised.
+- **A DTLS camera's connect is probabilistic per attempt**; rely on retries.
+- **A battery camera's first open after a long sleep** can stall; the attempt
+  is abandoned to a retry. See
+  [Battery cameras and the first open](https://github.com/cbrightly/python-aidot-cameras/blob/main/docs/CAMERAS.md#battery-cameras-and-the-first-open).
+- **Motion is polled from the cloud event list**; the cameras push none to a
+  passive subscriber.
+- **Firmware can be checked, not installed**: installing stays in the AiDot app.
+- **Local (LAN) control is accepted only for the account that owns the
+  devices.** Live video does not use that path.
+
+The rest are in
+[`docs/CAMERAS.md`](https://github.com/cbrightly/python-aidot-cameras/blob/main/docs/CAMERAS.md#known-limitations);
+what is public and stable is in
+[`docs/API-STABILITY.md`](https://github.com/cbrightly/python-aidot-cameras/blob/main/docs/API-STABILITY.md).
 
 ## Install
 

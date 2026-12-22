@@ -24,6 +24,9 @@ are marked.
     `settings.py`, but not the prose -, `API-STABILITY.md` for anything on
     the public surface, `APP-PARITY-STATUS.md` for anything measured against
     the app, `TESTING.md` and `CI-RUNNER.md` for the gate);
+  - the "At a glance" section at the top of each project's `README.md`,
+    which summarises the supported-camera table in `CAMERAS.md` and the
+    known limits: a change to that table changes both;
   - docstrings and comments on the code changed, including the dated
     measurements they cite;
   - the integration's `README.md`, `strings.json` / translations for new
