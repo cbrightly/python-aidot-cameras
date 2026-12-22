@@ -126,6 +126,7 @@ from .protocol import (  # noqa: F401 - re-exported for device_client / back-com
 from .. import settings
 from .._bg_tasks import _BG_TASKS, spawn_bg_for  # noqa: F401 - re-exported
 from ._seq import _ap_seq
+from .model_profiles import model_profile_of
 from ..mqtt_config2 import broker_url as _mqtt_broker_url
 from .health import HealthReporter, dtls_snapshot as _dtls_snapshot
 from . import stream_health as _sh
@@ -3587,55 +3588,18 @@ class CameraMixin(
     async def read_status(self):
         return self.status
 
-    # Camera models that report ``enableSdes: '1'`` but whose SDES-SRTP
-    # implementation is non-functional on the wire.  Forced to the DTLS path.
-    #
-    # Models for which we should NOT include an SCTP data channel in the
-    # WebRTC offer.  Most KVS-WebRTC firmware (LK.IPC.A000088, .A001513) sends
-    # SCTP control messages over DTLS application_data after handshake; if the
-    # client never set up an SCTP transport, the camera retransmits, then
-    # tears DTLS down with close_notify after ~22 s - observed via byte-tap.
-    # A001064 is the exception: across runs it answers our datachannel offer
-    # with (a) no m=application section, (b) a different kind, or (c) extra
-    # video sections - all of which break setRemoteDescription.  Keep it
-    # data-channel-less; it's parked on the SDES/TUTK side anyway.
-    _NO_DATACHANNEL_MODELS: frozenset = frozenset({"LK.IPC.A001064"})
-
-    # A001064 needs the camera armed BEFORE our webrtcReq.  sdes_fast_liveplay
-    # sends webrtcReq ~4.5 s earlier, which degrades A001064 media reliability
-    # (2/2 -> 1/2 media in a live A/B; the flag was soak-validated only on the
-    # A001513 battery cameras), so these models keep the full livePlay waits.
-    _NO_FAST_LIVEPLAY_MODELS: frozenset = frozenset({"LK.IPC.A001064"})
-
-    # Models confirmed (2026-05-02) to send TUTK-framed data instead of standard
-    # SRTP: the camera announces an ASCII-printable fake SDES key and sends
-    # packets with a TUTK SFrame header (0xC8 audio / 0xC9 video) and an SSRC
-    # that differs from the one advertised in the SDP.  For these the ffmpeg SDP
-    # uses plain RTP/AVP (no SRTP decryption attempt) and the bridge strips the
-    # TUTK header before forwarding.  Matched by SUBSTRING so a revision suffix
-    # is covered; the SDES open refuses any other SDES model.
-    _PLAIN_RTP_MODELS: frozenset = frozenset({"A001064", "A001513"})
+    # What the library does differently per model (data channel, fast-liveplay,
+    # TUTK framing, battery) is one table: model_profiles.MODEL_PROFILES.
 
     @property
     def _offer_should_include_datachannel(self) -> bool:
-        model = getattr(getattr(self, "info", None), "model_id", None)
-        return model not in self._NO_DATACHANNEL_MODELS
+        return model_profile_of(self).offer_datachannel
 
     @property
     def is_sdes_camera(self) -> bool:
         """True when ``properties.enableSdes == '1'`` in the device API response."""
         props = getattr(self, "_raw_device", {}).get("properties") or {}
         return str(props.get("enableSdes", "0")) == "1"
-
-    # Battery / low-power camera models.  ONE list, consumed by
-    # is_battery_camera and (through it) by every battery guard and by the
-    # livePlayReq/webrtcReq ``powerType`` field - it used to be re-typed inline in
-    # three files, which is how a guard drifts out of step with the wire payload.
-    # Source: IpcServiceImpl.java B() - powerType=2 for these models, 1 for wired.
-    # Substring-matched, so a firmware/hardware revision suffix
-    # ("LK.IPC.A001513-1") is covered the way A000088-1 already is on the DTLS
-    # side rather than silently reading as a different, mains-powered model.
-    _BATTERY_MODELS: frozenset = frozenset({"A001513", "A001108", "A001360"})
 
     def _battery_evidence(self) -> "Optional[bool]":
         """Does this camera's OWN cloud data say it runs on a battery?
@@ -3693,9 +3657,9 @@ class CameraMixin(
         """True for battery/low-power cameras (powerType=2 in the app's B()).
 
         Resolved from the camera's own cloud data FIRST (see
-        [[_battery_evidence]]), then from the known-model list
-        ([[_BATTERY_MODELS]]).  Evidence leads because a hardcoded list can only
-        ever name the revisions we have already seen, and a battery camera that
+        [[_battery_evidence]]), then from the known-model table
+        (``ModelProfile.battery``).  Evidence leads because a hardcoded list can
+        only ever name the revisions we have already seen, and a battery camera that
         is not recognized as one loses every battery protection at once: the SDES
         TURN relay pre-allocation (its ONLY return path - a camera woken through
         the cloud has no LAN host candidate), the cloud keep-alive renew, the
@@ -3708,8 +3672,7 @@ class CameraMixin(
         """
         if self._battery_evidence():
             return True
-        model = getattr(getattr(self, "info", None), "model_id", None) or ""
-        return any(m in model for m in self._BATTERY_MODELS)
+        return model_profile_of(self).battery
 
     @property
     def live_power_type(self) -> int:
@@ -7329,7 +7292,7 @@ class CameraMixin(
         Assistant keeps the URL it is given and a TS that nothing writes is no
         video at all. A DTLS camera always direct-publishes when the option is
         on. An SDES camera does only on a model whose media the bridge decrypts
-        (``_PLAIN_RTP_MODELS``) and with its offer pinned to H.264
+        (``ModelProfile.plain_rtp``) and with its offer pinned to H.264
         (``sdes_video_pt`` / ``AIDOT_SDES_VIDEO_PT`` 96): an H.265 session
         keeps the ffmpeg serve.
 
@@ -7344,8 +7307,7 @@ class CameraMixin(
             return False
         if not self.is_sdes_camera:
             return True
-        model = getattr(getattr(self, "info", None), "model_id", None) or ""
-        if not any(m in model for m in self._PLAIN_RTP_MODELS):
+        if not model_profile_of(self).plain_rtp:
             return False
         from .sdes_open import _DIRECT_PUBLISH_VIDEO_PT, _resolve_sdes_video_pt
 
@@ -8017,13 +7979,13 @@ class CameraMixin(
         ``AIDOT_SDES_FAST_LIVEPLAY`` in {0,false,no,off} or per-camera
         ``_sdes_fast_liveplay_opt=False`` (the explicit opt always wins).
 
-        ``_NO_FAST_LIVEPLAY_MODELS`` (e.g. A001064) are ALWAYS excluded
-        regardless of the flag - they need the camera armed before our
+        Models whose profile says no (``ModelProfile.sdes_fast_liveplay``, e.g.
+        A001064) are ALWAYS excluded regardless of the flag - they need the camera
+        armed before our
         webrtcReq, so the early webrtcReq degrades their media (a correctness
         exclusion, not a default choice). Only consulted for SDES
         cameras (the caller gates on is_sdes_camera)."""
-        model = getattr(getattr(self, "info", None), "model_id", None)
-        if model in self._NO_FAST_LIVEPLAY_MODELS:
+        if not model_profile_of(self).sdes_fast_liveplay:
             return False
         opt = getattr(self, "_sdes_fast_liveplay_opt", None)
         if opt is not None:

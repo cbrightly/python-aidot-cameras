@@ -3065,7 +3065,7 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
     # if it never receives INIT-ACK.  Adding the data channel here
     # creates an SCTP endpoint on our side that answers the INIT.
     # With no H265 transceiver, DC stays at mid:2 in aiortc's eyes.
-    # Skipped only for A001064 (see _NO_DATACHANNEL_MODELS).
+    # Skipped only for A001064 (see ModelProfile.offer_datachannel).
     # Helper: build the 36-byte AVIO LIVING TUTK frame and send via dc.
     # Extracted so it can be invoked from either dc.on("open") (we created
     # the channel) or pc.on("datachannel") (camera initiated DCEP).
@@ -3368,7 +3368,9 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
 
         ps.track_tasks.append(asyncio.ensure_future(_poll_dc_state()))
     else:
-        ps._status("offer: SCTP datachannel skipped (model in _NO_DATACHANNEL_MODELS)")
+        ps._status(
+            "offer: SCTP datachannel skipped (model profile: offer_datachannel off)"
+        )
 
     @ps.pc.on("track")
     def _on_track(track) -> None:

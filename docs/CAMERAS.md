@@ -22,6 +22,12 @@ Model ids are matched by **substring**, so a firmware/hardware revision suffix
 (`LK.IPC.A001513-1`, the way `A000088-1` exists on the DTLS side) resolves to the
 same handling as the base model rather than falling through to the generic path.
 
+In code, what the library does differently per model is one table:
+`MODEL_PROFILES` in `aidot_cameras/camera/model_profiles.py`, one `ModelProfile`
+per family above plus the generic fallback, matched to an id by
+`resolve_model_profile`. A new per-model rule is a field there, not a check at
+the place that needs it.
+
 Battery models sleep between events and are woken on demand; mains-powered models
 also expose the LAN-direct control path.
 
@@ -130,7 +136,7 @@ don't have to be re-discovered):
 - **A001064 PTZ keeps the livePlay waits:** it must be armed before our
   `webrtcReq` is sent. The `sdes_fast_liveplay` optimisation sends `webrtcReq`
   ~4.5 s earlier and dropped this model's media in a live A/B, so A001064 is
-  excluded from that flag (`_NO_FAST_LIVEPLAY_MODELS`). It was once thought to
+  excluded from that flag (`ModelProfile.sdes_fast_liveplay`). It was once thought to
   echo our offer back and need a `webrtcResp` from us; that was never seen in
   the field, the official app sends none, and the library no longer does.
 
@@ -336,7 +342,7 @@ the publish already carries as the camera's own. Design, measurements and rollou
   ports; what reads them is now `LoopbackRtpPublisher`, a `Popen`-compatible
   stand-in for the ffmpeg, so the open's lifecycle code (bind wait, key-change
   relaunch, reaping, `SdesSession`) is unchanged. It is used only when the
-  bridge itself decrypts (`_PLAIN_RTP_MODELS`); any other SDES model keeps
+  bridge itself decrypts (`ModelProfile.plain_rtp`); any other SDES model keeps
   ffmpeg, which decrypts SRTP from the SDP's `a=crypto` keys.
 - **DTLS.** The tapped access units are packetized (RFC 6184, FU-A) and the
   tapped A-law published as-is, in place of the MPEG-TS mux; the AAC track

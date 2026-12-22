@@ -19,8 +19,8 @@ climb: ``is_stalled`` never trips, ``_healthy`` stays True, the streak keeps
 resetting, and the abandon ceiling can never fire.  A session reports healthy
 forever.
 
-The bridge is the only decryptor: every SDES model the open accepts is in
-``_PLAIN_RTP_MODELS``, and the ffmpeg SDP is ``RTP/AVP`` with no ``a=crypto``.
+The bridge is the only decryptor: every SDES model the open accepts has
+``ModelProfile.plain_rtp``, and the ffmpeg SDP is ``RTP/AVP`` with no ``a=crypto``.
 So the gate is ``_decrypted`` alone.  (An ``RTP/SAVP`` branch, where ffmpeg
 owed the decryption and the bridge forwarded ciphertext as real media, needed a
 second term; that branch is gone and the open refuses any other SDES model.)

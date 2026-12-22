@@ -1,6 +1,6 @@
 """The bridge's SRTP receive session must follow the camera's key.
 
-For every SDES model this library supports (`_PLAIN_RTP_MODELS` = A001064,
+For every SDES model this library supports (`ModelProfile.plain_rtp`: A001064,
 A001513) the bridge is the ONLY decryptor: the ffmpeg SDP is RTP/AVP with no
 a=crypto, so a wrong key in the bridge means no media at all, not merely a
 degraded stream.
