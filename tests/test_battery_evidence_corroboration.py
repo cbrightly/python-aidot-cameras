@@ -43,7 +43,6 @@ class _Cam:
     attributes it reads are stubbed.
     """
 
-    _BATTERY_MODELS = CameraMixin._BATTERY_MODELS
     _battery_evidence = CameraMixin._battery_evidence
     is_battery_camera = CameraMixin.is_battery_camera
     live_power_type = CameraMixin.live_power_type

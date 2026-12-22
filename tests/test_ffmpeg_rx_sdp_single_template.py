@@ -6,9 +6,10 @@ reproduce it byte for byte, including the one real difference between the two
 sites: the first launch binds 0.0.0.0 while the rewrite binds 127.0.0.1.
 
 The bridge is the only decryptor, so the template is plain RTP/AVP with no
-a=crypto. An RTP/SAVP variant keyed from the offer served SDES models outside
-_PLAIN_RTP_MODELS; no supported camera used it, and the open now refuses such a
-model instead (see test_sdes_open_refuses_an_undecryptable_model).
+a=crypto. An RTP/SAVP variant keyed from the offer served SDES models without
+``ModelProfile.plain_rtp``; no supported camera used it, and the open now
+refuses such a model instead (see
+test_sdes_open_refuses_an_undecryptable_model).
 """
 
 import re

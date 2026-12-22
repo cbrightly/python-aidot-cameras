@@ -205,11 +205,12 @@ def test_plain_rtp_models_match_by_substring():
     # standard-SRTP camera: ffmpeg then tried to decrypt TUTK frames with the
     # announced fake key and the bridge never stripped the TUTK header - a
     # session that negotiates and delivers nothing decodable.
-    _models = _CAM._PLAIN_RTP_MODELS
+    from aidot_cameras.camera.model_profiles import resolve_model_profile
+
     for _m in ("LK.IPC.A001064", "LK.IPC.A001513", "LK.IPC.A001513-1"):
-        assert any(k in _m for k in _models), _m
+        assert resolve_model_profile(_m).plain_rtp is True, _m
     for _m in ("LK.IPC.A000088", "LK.IPC.A001108"):
-        assert not any(k in _m for k in _models), _m
+        assert resolve_model_profile(_m).plain_rtp is False, _m
 
 
 def test_evidence_detected_battery_keeps_the_turn_relay(monkeypatch):

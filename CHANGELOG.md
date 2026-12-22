@@ -6,6 +6,23 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Internal
+- **What the library does differently per model is one table.** Four lists on
+  the camera client decided it - which models are battery, which send
+  TUTK-framed media, which get no data channel, which are kept off SDES
+  fast-liveplay - and each place that needed an answer matched the model id
+  for itself, two by substring and two by the whole id. They are now the rows
+  of `MODEL_PROFILES` in `aidot_cameras/camera/model_profiles.py`, one frozen
+  `ModelProfile` per family and a generic fallback, and one resolver matches
+  an id to its row. No model is handled differently: every answer was pinned
+  from the old code first, for each known model, a revision suffix and an
+  unknown `LK.IPC.*` id, and a test now fails if a model id is spelled
+  anywhere else in the package. One thing the table makes visible and leaves
+  as it was: a revision suffix of the A001064 keeps the TUTK framing but not
+  the other two A001064 rules, which were written against the whole id. The
+  SDES open's refusal of a model it cannot decrypt names the table in place
+  of the old list; the models it lists are the same.
+
 ## [1.5.13]
 
 One fix to talk on the SDES cameras, found by listening with a second

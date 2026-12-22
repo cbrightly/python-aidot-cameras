@@ -83,6 +83,7 @@ from .protocol import (
 from .. import settings
 from .._bg_tasks import spawn_bg_for
 from ._seq import _ap_seq
+from .model_profiles import model_profile_of, plain_rtp_families
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1133,7 +1134,7 @@ def _should_direct_publish(
     ``-f null`` decode drain keep ffmpeg. See docs/DESIGN-direct-publish.md.
 
     Precondition: the bridge itself decrypts, so the loopback ports carry
-    plain RTP. The SDES open refuses any model outside ``_PLAIN_RTP_MODELS``
+    plain RTP. The SDES open refuses any model without ``ModelProfile.plain_rtp``
     before the offer is built, so every caller meets it; were the ports to
     carry SRTP, the publisher would forward it still encrypted - a stream
     go2rtc accepts and nobody can decode.
@@ -3372,7 +3373,7 @@ def _ffmpeg_rx_sdp(
     """The SDP ffmpeg reads to receive the bridge's audio and video.
 
     Plain RTP/AVP with no ``a=crypto``: the bridge is the only decryptor (every
-    SDES model the open accepts is in ``_PLAIN_RTP_MODELS``) and forwards
+    SDES model the open accepts has ``ModelProfile.plain_rtp``) and forwards
     plaintext RTP to the loopback ports named here.  An RTP/SAVP variant keyed
     from our offer existed for any other SDES camera; no supported one used it,
     and the open now refuses such a model up front instead.
@@ -4076,7 +4077,7 @@ def _first_media_stall_report(
 def _ensure_srtp_rx_session(holder, key, build, *, on_built=None, on_error=None):
     """Return the bridge's SRTP receive session, rebuilt when ``key`` changes.
 
-    For every model in ``_PLAIN_RTP_MODELS`` -- which is every SDES camera this
+    For every ``ModelProfile.plain_rtp`` model -- which is every SDES camera this
     library supports -- the bridge is the only decryptor: the ffmpeg SDP is
     RTP/AVP with no ``a=crypto``, so a receive session holding the wrong key
     means no media at all, not a degraded stream.  The camera can hand us a
@@ -6835,13 +6836,13 @@ async def _sdes_open_head(self, ps: _SdesOpenState) -> None:
     # the only decryptor this path has.  An SDES camera outside the list (a
     # cloud profile flags enableSdes, not the model) is refused here, before
     # the offer is built, rather than opened into a session nothing decrypts.
-    _model_id = getattr(getattr(self, "info", None), "model_id", None) or ""
-    if not any(m in _model_id for m in self._PLAIN_RTP_MODELS):
+    if not model_profile_of(self).plain_rtp:
+        _model_id = getattr(getattr(self, "info", None), "model_id", None) or ""
         raise AidotStreamOpenError(
             f"camera {ps.device_id}: SDES model {_model_id or '?'} is not one"
             " whose media this library can decrypt (supported: "
-            + ", ".join(sorted(self._PLAIN_RTP_MODELS))
-            + "); add it to _PLAIN_RTP_MODELS once its framing is confirmed"
+            + ", ".join(plain_rtp_families())
+            + "); give it plain_rtp in MODEL_PROFILES once its framing is confirmed"
         )
     # powerType/p2pCache - IpcServiceImpl.java:B() returns 2 for battery
     # models; 1 for wired.  Derived from is_battery_camera (see live_power_type)
@@ -7322,7 +7323,7 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
     # SDES: use_sdes is True there).  VALIDATED in a 3 h live soak (15 SDES
     # opens across battery cameras, 0 churn / 0 fail, ~4.5 s signaling saved)
     # and shipped default-on across 0.8/0.9.x.  Role-reversal models
-    # (_NO_FAST_LIVEPLAY_MODELS, e.g. A001064) are always excluded; disable
+    # (ModelProfile.sdes_fast_liveplay off, e.g. A001064) are always excluded; disable
     # elsewhere via AIDOT_SDES_FAST_LIVEPLAY={0,false,no,off}.
     ps._skip_lp = self._resolve_sdes_fast_liveplay()
     _echo_timeout = _sdes_liveplay_echo_timeout()
