@@ -1,0 +1,178 @@
+name: Camera report
+description: How a camera model behaves with this library - what works and what does not
+title: "Camera report: "
+labels: [camera-report]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is how the table of supported cameras gets filled in:
+        https://github.com/cbrightly/python-aidot-cameras/blob/main/docs/CAMERAS.md#supported-cameras
+
+        A report is useful for any model the table lists as recognised only or
+        untested, and for a tested model that behaves differently for you. It
+        does not have to be a fault: "everything I tried works" is a report.
+        For one thing that broke, use the bug report instead. If you run Home
+        Assistant, report at the integration, whose diagnostics download
+        answers most of this for you:
+        https://github.com/cbrightly/hass-aidot-cameras/issues
+
+        **Remove addresses, device ids and account details before posting.**
+        `aidot-go2rtc --list` prints device ids and builds stream names from
+        camera names, `--diag` prints this host's addresses and its public
+        one, and each health line in a stream's log starts with the camera's
+        device id. Refer to a camera by its model, never by its name.
+
+  - type: input
+    id: model
+    attributes:
+      label: Camera model
+      description: The model id, e.g. LK.IPC.A001108. `aidot-go2rtc --list` prints it in the model column. Put it in the title too.
+      placeholder: LK.IPC.A001108
+    validations:
+      required: true
+
+  - type: input
+    id: product
+    attributes:
+      label: What the camera is
+      description: The name it is sold under, and anything that sets it apart (pan and tilt, a floodlight).
+    validations:
+      required: false
+
+  - type: dropdown
+    id: power
+    attributes:
+      label: Power
+      description: "`aidot-go2rtc --diag` shows `battery=` for a camera that reports one."
+      options:
+        - Mains
+        - Battery
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport, if known
+      description: "`aidot-go2rtc --list` prints it for each camera: `DTLS (stdout)` or `SDES (rtsp-push)`."
+      options:
+        - DTLS
+        - SDES
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Library versions
+      description: |
+        python-aidot-cameras and the upstream python-aidot it resolved:
+        `python -c "from importlib.metadata import version; print(version('python-aidot-cameras'), version('python-aidot'))"`
+      placeholder: python-aidot-cameras 1.5.13, python-aidot 0.3.58
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Python, operating system, ffmpeg and go2rtc
+      description: Python version, operating system, `ffmpeg -version` (first line), and the go2rtc version if you use one.
+      placeholder: Python 3.13, Debian 13, ffmpeg 7.1, go2rtc 1.9.14
+    validations:
+      required: true
+
+  - type: dropdown
+    id: usage
+    attributes:
+      label: How you run it
+      options:
+        - aidot-go2rtc started by go2rtc as an exec source, with {output}
+        - aidot-go2rtc started by go2rtc as an exec source, with - (stdout)
+        - aidot-go2rtc run by hand with an rtsp:// URL
+        - aidot-go2rtc with an http:// output
+        - The Python API
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works
+      description: Tick what you tried and saw working. Leave the rest unticked and say below which of those failed and which you did not try.
+      options:
+        - label: The camera is listed by `aidot-go2rtc --list`
+        - label: Live video
+        - label: Sound with the live video
+        - label: Recording to a file (`output_path`)
+        - label: Snapshots
+        - label: Two-way audio (talk)
+        - label: Motion events (`async_start_motion_polling`)
+        - label: Cloud recordings
+        - label: SD card recordings, listed
+        - label: SD card recordings, played
+        - label: PTZ
+        - label: Camera controls (say which below)
+
+  - type: textarea
+    id: does_not_work
+    attributes:
+      label: What does not work, and what you did not try
+      description: For each thing that failed - what you ran, what you got, and out of how many attempts. A single failed open proves little on these cameras.
+    validations:
+      required: true
+
+  - type: textarea
+    id: stream
+    attributes:
+      label: What the stream carries
+      description: |
+        If the camera streams into go2rtc, the `Stream #...` lines of
+        `ffprobe rtsp://127.0.0.1:8554/<stream name>` (codec, resolution, frame
+        rate, audio). Leave out the stream name if it is the camera's name.
+      render: text
+
+  - type: textarea
+    id: diag
+    attributes:
+      label: Output of aidot-go2rtc --diag
+      description: |
+        Run `aidot-go2rtc --diag` with the same `AIDOT_*` variables set. It
+        checks this host's networks, STUN, the cloud login and the camera
+        signalling broker, and lists the cameras by model and index with what
+        the cloud reports (online, Wi-Fi signal, battery). It streams nothing
+        and wakes no camera. The output contains this host's addresses and its
+        public address: replace them before pasting.
+      render: text
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Health lines and other log lines
+      description: |
+        A live session logs one `health` line a minute to stderr (`-v` adds
+        debug logging). One or two of them say how much arrived and whether it
+        came direct or by the relay. Replace the device id after `camera` and
+        anything that looks like an address.
+
+        On a DTLS camera, `python scripts/camera_diag.py --name <part of the camera's name> --hold 45`
+        adds handshake time, time to first frame and a per-second frame count.
+        It is in a clone of this repository, not in the pip package, and needs
+        the library installed with the `webrtc` extra. It prints the name of
+        every camera on the account and the addresses of the connection it
+        used: replace both. Leave about 3 minutes between runs on one camera.
+        It counts decoded frames, which an SDES camera never delivers
+        in-process, so on an SDES camera it reports no media whatever the
+        camera sent; do not run it there.
+      render: text
+
+  - type: checkboxes
+    id: scrubbed
+    attributes:
+      label: Before posting
+      options:
+        - label: I have removed addresses (IP and MAC), device ids, camera names and account details (email, password, tokens) from everything above.
+          required: true

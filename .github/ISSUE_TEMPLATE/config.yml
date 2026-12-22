@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: I use Home Assistant
+    url: https://github.com/cbrightly/hass-aidot-cameras/issues
+    about: Report it at the integration, which installs this library for you. Its diagnostics download answers most of what is asked here.
+  - name: Is my camera supported?
+    url: https://github.com/cbrightly/python-aidot-cameras/blob/main/docs/CAMERAS.md#supported-cameras
+    about: The table of camera models, their transports and how well each is tested.
