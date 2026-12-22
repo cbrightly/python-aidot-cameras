@@ -6,7 +6,69 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.5.14]
+
+**What you will notice:** nothing on a camera that streams and talks today.
+A talk on a battery or PTZ camera whose speaker command did not go out now
+has it sent again, and a talk reaches a camera whose media comes through the
+library's own relay; `scripts/camera_diag.py` no longer calls a streaming
+battery or PTZ camera "NO MEDIA".
+
+Fixes found by reading the SDES bridge and by sending it malformed packets,
+none of them seen on a camera here, and two internal reorganisations with no
+behaviour change. No setting reads differently and no default moved. Tested
+on loopback and in the suite; the live gate streams every model and does not
+talk.
+
 ### Fixed
+- **A talk on a battery or PTZ camera was reported as started when the
+  command that opens the speaker had not gone out.** The bridge's command
+  sender catches its own socket errors and answers False, and the bridge did
+  not read the answer: the speaker was marked open, the talk's audio was
+  streamed at a speaker that never opened, and the talk came back as
+  started. A command that did not go is now sent again on the next pass,
+  and a talk whose command never goes is reported as failed. Two smaller
+  things in the same place: the start delay was read twice, and a talk
+  ending on another thread between the two reads raised outside any guard
+  and ended the bridge thread; and a start that failed left the delay
+  armed, so the next talk's command was sent at once, which the camera
+  ignores. Found by reading and tested on loopback; not seen on a camera.
+- **Talk audio and the keyframe request reach a camera that came to us
+  through our relay.** When a camera's media arrives through the library's
+  own TURN allocation, the address it arrives from is the TURN server, and
+  what is sent back has to be wrapped in a Send Indication for the camera's
+  real address; a raw write is dropped by the server while the send reports
+  success. The retransmission request, the receiver report and the bitrate
+  report already went out that way. The talk pump and the PLI did not: on
+  such a session a talk was sent and never heard, and a PLI never arrived.
+  Both now go out through the bridge's relay-aware sender, and a camera that
+  is direct is written to byte for byte as before.
+  `scripts/sdes_keyframe_probe.py`, which stands in for the socket the PLI
+  goes out on, follows: it sees the PLI inside the wrapper and sends its own
+  requests the same way. That session shape has not been observed on a
+  camera here and no talk was played to check it; the evidence is the real
+  bridge thread driven over loopback with a stand-in TURN server.
+- **A datagram the SDES bridge could not parse ended the camera's stream.**
+  The bridge thread reads whatever arrives on the camera-facing media port,
+  from any sender that can reach it, and two of its reads went past the end
+  of a short packet: a TURN Data Indication whose peer-address attribute
+  claimed 8 bytes and carried fewer, and a 12-byte datagram with bytes 4-7
+  zero, which was taken for a possible SCTP INIT and asked for a thirteenth
+  byte. Either raised outside any guard, the thread logged "SDES bridge ended
+  by an unexpected error" and the stream died until it was reopened. Both
+  lengths are now tested against what the packet carries, and such a packet
+  is dropped. Found by sending malformed packets at the real bridge thread
+  over loopback, and a seeded batch of them (2,400 packets across the six
+  connection states, half of them Data Indications) is now part of the
+  suite. Never seen from a camera; it needs a sender on the network that
+  can reach the port.
+- **A revision of the PTZ (an `LK.IPC.A001064` id with a suffix) gets every
+  A001064 rule.** Two of the three were written against the whole id, so
+  such a camera kept the TUTK framing but would have been offered a data
+  channel and allowed SDES fast-liveplay, the two things the A001064 is known
+  to break on. Every per-model rule now matches the family, the way a
+  revision of each other family already got its family's handling. No such
+  camera has been seen, so this changes nothing for a camera known today.
 - **`scripts/camera_diag.py` reported every battery and PTZ camera as "NO
   MEDIA".** It counted media through `on_frame`, and an SDES session decodes
   nothing in-process and never calls it, so a camera that was streaming
@@ -16,6 +78,7 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   none, the media path (direct or relay), the payload types, and what was
   lost, late or dropped as a duplicate. A DTLS camera is reported as before.
   Not run against a camera.
+
 ### Changed
 - **Every `AIDOT_*` setting has a tier, and an escape hatch has a review
   date.** No setting reads differently: none was deprecated, removed or given
@@ -44,27 +107,6 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   1.5.
   `docs/ENVIRONMENT.md` shows each variable's tier and each escape hatch's
   review; the rule is in `docs/RELEASING.md` under "Retiring settings".
-- **A datagram the SDES bridge could not parse ended the camera's stream.**
-  The bridge thread reads whatever arrives on the camera-facing media port,
-  from any sender that can reach it, and two of its reads went past the end
-  of a short packet: a TURN Data Indication whose peer-address attribute
-  claimed 8 bytes and carried fewer, and a 12-byte datagram with bytes 4-7
-  zero, which was taken for a possible SCTP INIT and asked for a thirteenth
-  byte. Either raised outside any guard, the thread logged "SDES bridge ended
-  by an unexpected error" and the stream died until it was reopened. Both
-  lengths are now tested against what the packet carries, and such a packet
-  is dropped. Found by sending malformed packets at the real bridge thread
-  over loopback, and a seeded batch of them (2,400 packets across the six
-  connection states, half of them Data Indications) is now part of the
-  suite. Never seen from a camera; it needs a sender on the network that
-  can reach the port.
-- **A revision of the PTZ (an `LK.IPC.A001064` id with a suffix) gets every
-  A001064 rule.** Two of the three were written against the whole id, so
-  such a camera kept the TUTK framing but would have been offered a data
-  channel and allowed SDES fast-liveplay, the two things the A001064 is known
-  to break on. Every per-model rule now matches the family, the way a
-  revision of each other family already got its family's handling. No such
-  camera has been seen, so this changes nothing for a camera known today.
 
 ### Internal
 - **What the library does differently per model is one table.** Four lists on
@@ -77,40 +119,10 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   an id to its row. No model is handled differently: every answer was pinned
   from the old code first, for each known model, a revision suffix and an
   unknown `LK.IPC.*` id, and a test now fails if a model id is spelled
-  anywhere else in the package. One thing the table makes visible and leaves
-  as it was: a revision suffix of the A001064 keeps the TUTK framing but not
-  the other two A001064 rules, which were written against the whole id. The
-  SDES open's refusal of a model it cannot decrypt names the table in place
-  of the old list; the models it lists are the same.
-- **A talk on a battery or PTZ camera was reported as started when the
-  command that opens the speaker had not gone out.** The bridge's command
-  sender catches its own socket errors and answers False, and the bridge did
-  not read the answer: the speaker was marked open, the talk's audio was
-  streamed at a speaker that never opened, and the talk came back as
-  started. A command that did not go is now sent again on the next pass,
-  and a talk whose command never goes is reported as failed. Two smaller
-  things in the same place: the start delay was read twice, and a talk
-  ending on another thread between the two reads raised outside any guard
-  and ended the bridge thread; and a start that failed left the delay
-  armed, so the next talk's command was sent at once, which the camera
-  ignores. Found by reading and tested on loopback; not seen on a camera.
-- **Talk audio and the keyframe request reach a camera that came to us
-  through our relay.** When a camera's media arrives through the library's
-  own TURN allocation, the address it arrives from is the TURN server, and
-  what is sent back has to be wrapped in a Send Indication for the camera's
-  real address; a raw write is dropped by the server while the send reports
-  success. The retransmission request, the receiver report and the bitrate
-  report already went out that way. The talk pump and the PLI did not: on
-  such a session a talk was sent and never heard, and a PLI never arrived.
-  Both now go out through the bridge's relay-aware sender, and a camera that
-  is direct is written to byte for byte as before.
-  `scripts/sdes_keyframe_probe.py`, which stands in for the socket the PLI
-  goes out on, follows: it sees the PLI inside the wrapper and sends its own
-  requests the same way. That session shape has not been observed on a
-  camera here and no talk was played to check it; the evidence is the real
-  bridge thread driven over loopback with a stand-in TURN server.
-
-### Changed
+  anywhere else in the package. The one thing the table made visible, a
+  revision suffix of the A001064 getting one of its three rules, is the fix
+  above. The SDES open's refusal of a model it cannot decrypt names the table
+  in place of the old list; the models it lists are the same.
 - **The SDES bridge decides and sends its two speaker commands in functions
   of their own, with no behaviour change.** The block of the bridge loop
   that opens and closes the camera's speaker around a talk - `SPEAKERSTART`

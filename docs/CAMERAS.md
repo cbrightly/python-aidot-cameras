@@ -208,7 +208,11 @@ the ~2 s `iceConfig` fetch on a re-open after the warm session lapses.
   surfaced by HA as a diagnostic sensor; the fastest way to spot a marginal link.
 - `scripts/camera_diag.py` - maintained on-hardware probe: handshake time,
   time-to-first-frame, per-second fps timeline + gaps, nominated ICE path, RTP
-  health, RSSI. `python scripts/camera_diag.py --name <substr>`.
+  health, RSSI. `python scripts/camera_diag.py --name <substr>`. An SDES
+  camera (battery, PTZ) hands the script no frames, so from 1.5.14 it is
+  judged by the session's own count instead: packets and bytes forwarded, a
+  packets-per-second timeline with the seconds that had none, the media path
+  and what was lost, late or dropped as a duplicate.
 
 ### The TURN relay pre-allocation, and connection mode `lan`
 
@@ -655,7 +659,12 @@ A-law (PCMA, PT=8) - the codec the camera negotiates.
   played each talk with a hole before its last half second and sent some
   talks back through its own microphone (measured 2026-12-20 with a second
   camera listening; see the changelog). `AIDOT_SDES_TALK_FILL=0` restores the
-  old stream.
+  old stream. From 1.5.14 a `SPEAKERSTART` the command channel refused is
+  sent again on the bridge's next pass instead of being counted as sent, and
+  the talk packets go out through the bridge's relay-aware sender, so they
+  reach a camera whose media arrives through the library's own TURN
+  allocation. Both were found by reading and are tested on loopback only: no
+  camera here has refused the command or streamed through that allocation.
 
 **Releasing the speaker on teardown:** when a session that used talk is stopped,
 the library sends `SPEAKERSTOP(849)` and gives the transport a brief flush window
