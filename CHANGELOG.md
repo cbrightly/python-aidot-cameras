@@ -44,6 +44,20 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   1.5.
   `docs/ENVIRONMENT.md` shows each variable's tier and each escape hatch's
   review; the rule is in `docs/RELEASING.md` under "Retiring settings".
+- **A datagram the SDES bridge could not parse ended the camera's stream.**
+  The bridge thread reads whatever arrives on the camera-facing media port,
+  from any sender that can reach it, and two of its reads went past the end
+  of a short packet: a TURN Data Indication whose peer-address attribute
+  claimed 8 bytes and carried fewer, and a 12-byte datagram with bytes 4-7
+  zero, which was taken for a possible SCTP INIT and asked for a thirteenth
+  byte. Either raised outside any guard, the thread logged "SDES bridge ended
+  by an unexpected error" and the stream died until it was reopened. Both
+  lengths are now tested against what the packet carries, and such a packet
+  is dropped. Found by sending malformed packets at the real bridge thread
+  over loopback, and a seeded batch of them (2,400 packets across the six
+  connection states, half of them Data Indications) is now part of the
+  suite. Never seen from a camera; it needs a sender on the network that
+  can reach the port.
 
 ## [1.5.13]
 
