@@ -20,11 +20,18 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   `pyproject.toml` to that version, until it is deprecated or kept with a
   written reason and a version to look again at. A patch release never trips
   it. One of the 16 is already deprecated. Of the other 15, nine were past
-  their review when the rule arrived and each has such an entry: five have
-  had no decision and are asked about again at 1.6, one is in use (the Home
-  Assistant integration sets `AIDOT_SERVE_RELAY=0`) and three became escape
-  hatches only when their defaults went to off in 1.5.6 to 1.5.9, and those
-  four come up at 1.7 with the six that shipped during 1.5.
+  their review when the rule arrived and each has such an entry. Four are
+  decided and go in 1.6.0, where the suite will ask for it:
+  `AIDOT_SDES_FAST_LIVEPLAY` (the choice stays per camera),
+  `AIDOT_DTLS_FAST_LIVEPLAY`, `AIDOT_SDES_STALL_NUDGE` and
+  `AIDOT_SERVE_ARRIVAL_TS`; nothing recorded shows any of them was ever
+  needed. They work as before until then, since taking a setting away belongs
+  in a minor release. `AIDOT_SDES_NACK` is kept to 1.7 as the way to tell
+  whether the retransmission requests have a part in a camera's packet loss.
+  One is in use (the Home Assistant integration sets `AIDOT_SERVE_RELAY=0`)
+  and three became escape hatches only when their defaults went to off in
+  1.5.6 to 1.5.9; those five come up at 1.7 with the six that shipped during
+  1.5.
   `docs/ENVIRONMENT.md` shows each variable's tier and each escape hatch's
   review; the rule is in `docs/RELEASING.md` under "Retiring settings".
 

@@ -45,9 +45,9 @@ its full reason beside the variable in `settings.py`.
 | --- | --- | --- | --- |
 | `AIDOT_PERSISTENT_MQTT` | 0.10.0 | deprecated | Deprecated: accepted and ignored. `0` used to select a connection per operation. |
 | `AIDOT_DTLS_PIN_LEARN` | 1.5.0 | 1.7 | First review. `0` accepts DTLS certificates unverified, as before 1.5.0. |
-| `AIDOT_SDES_FAST_LIVEPLAY` | 0.10.0 | 1.6 | Past its first review (1.2) when the rule arrived; not yet decided. `0` restores the blocking `livePlayResp` wait. |
-| `AIDOT_DTLS_FAST_LIVEPLAY` | 0.10.0 | 1.6 | Past its first review (1.2) when the rule arrived; not yet decided. `0` restores the `livePlayReq`-echo and `livePlayResp` waits. |
-| `AIDOT_SDES_NACK` | 1.0.0b23 | 1.6 | Past its first review (1.2) when the rule arrived; not yet decided. `0` stops the retransmission requests. |
+| `AIDOT_SDES_FAST_LIVEPLAY` | 0.10.0 | 1.6 | Decided: deprecated in 1.6.0. The choice stays per camera; only the process-wide variable goes. `0` restores the blocking `livePlayResp` wait. |
+| `AIDOT_DTLS_FAST_LIVEPLAY` | 0.10.0 | 1.6 | Decided: deprecated in 1.6.0, and the waits go with it. `0` restores the `livePlayReq`-echo and `livePlayResp` waits. |
+| `AIDOT_SDES_NACK` | 1.0.0b23 | 1.7 | Kept: the one way to tell on an installed release whether the requests have a part in a camera's packet loss, while one camera's is unexplained. `0` stops the retransmission requests. |
 | `AIDOT_SDES_DEDUP` | 1.5.8 | 1.7 | First review. `0` forwards a packet that arrives twice. |
 | `AIDOT_SDES_TALK_FILL` | 1.5.13 | 1.7 | First review. `0` sends talk packets only while a talk has audio. |
 | `AIDOT_SERVE_RELAY` | 0.10.0 | 1.7 | Kept: the Home Assistant integration sets it to `0` as it loads. |
@@ -57,8 +57,8 @@ its full reason beside the variable in `settings.py`.
 | `AIDOT_SDES_PLI_GAPS` | 0.10.0 | 1.7 | Kept: a tuning value until its default went to empty in 1.5.9, so reviewed as a 1.5 escape hatch. `0,1.5,2,3` restores the start-up burst. |
 | `AIDOT_SDES_PLI_S` | 1.5.9 | 1.7 | First review. `30` restores the periodic request. |
 | `AIDOT_SDES_STALL_PLI` | 1.5.9 | 1.7 | First review. `1` restores the request as media resumes after a stall. |
-| `AIDOT_SDES_STALL_NUDGE` | 1.0.0b32 | 1.6 | Past its first review (1.2) when the rule arrived; not yet decided. `0` stops the mid-session nudge. |
-| `AIDOT_SERVE_ARRIVAL_TS` | 1.0.0rc19 | 1.6 | Past its first review (1.2) when the rule arrived; not yet decided. `0` trusts the camera's RTP clock again. |
+| `AIDOT_SDES_STALL_NUDGE` | 1.0.0b32 | 1.6 | Decided: deprecated in 1.6.0. `AIDOT_SDES_STALL_NUDGE_AFTER_S` stays. `0` stops the mid-session nudge. |
+| `AIDOT_SERVE_ARRIVAL_TS` | 1.0.0rc19 | 1.6 | Decided: deprecated in 1.6.0. `0` trusts the camera's RTP clock again. |
 
 ## Settings given to the client
 

@@ -385,16 +385,20 @@ _DTLS_SLOW_PROBE_REPLACEMENT = (
 )
 
 
-def _undecided(what: str) -> Keep:
-    """The ``Keep`` of an escape hatch that was already past its review point
-    when the review rule arrived, and that nobody has ruled on yet. ``what``
-    says what the knob restores and what is known of its use; the rest says
-    why it is still here, and asks again at the next minor version."""
+def _retire_in_1_6(what: str, instead: str) -> Keep:
+    """The ``Keep`` of an escape hatch that was past its review point when the
+    review rule arrived and has been ruled on since: it goes in 1.6.0.
+
+    ``what`` says what the knob restores and what is known of its use;
+    ``instead`` is what somebody who set it is left with, and becomes its
+    ``deprecated=`` then. It is kept until 1.6.0 because taking a setting away
+    belongs in a minor release: the review stays at 1.6, so the suite fails on
+    the commit that moves the version there until this is carried out."""
     return Keep(
         reason=(
-            f"{what}. It was past its review point when the review rule was"
-            " introduced (1.5), and retiring a setting is a decision of its"
-            " own: decide by 1.6"
+            f"{what}. Decided 2026-12-22: deprecate it in 1.6.0 ({instead})."
+            " Kept until then because taking a setting away belongs in a minor"
+            " release, not a patch"
         ),
         review="1.6",
     )
@@ -521,13 +525,17 @@ KNOBS: "dict[str, Knob]" = _registry(
         "bool_on",
         tier=ESCAPE_HATCH,
         since="0.10.0",
-        keep=_undecided(
+        keep=_retire_in_1_6(
             "0 restores the blocking livePlayResp wait, about 4.5 s of a cold"
             " start. On by default since 0.7.32. The Home Assistant"
             " integration keeps the same choice as an option of its own, for"
             " a camera whose live view drops to a snapshot, and passes it per"
             " camera, so it does not read this variable; nothing recorded"
-            " shows the variable itself was needed"
+            " shows the variable itself was needed",
+            instead=(
+                "the choice stays per camera, which is how the integration"
+                " makes it; only the process-wide variable goes"
+            ),
         ),
     ),
     Knob(
@@ -536,10 +544,11 @@ KNOBS: "dict[str, Knob]" = _registry(
         "bool_on",
         tier=ESCAPE_HATCH,
         since="0.10.0",
-        keep=_undecided(
+        keep=_retire_in_1_6(
             "0 restores the livePlayReq-echo and livePlayResp waits, about 2 s"
             " of a cold LAN open. On by default since it shipped, and nothing"
-            " recorded shows 0 was ever needed"
+            " recorded shows 0 was ever needed",
+            instead="the waits go with it; nothing replaces them",
         ),
     ),
     Knob(
@@ -599,9 +608,18 @@ KNOBS: "dict[str, Knob]" = _registry(
         note="an empty value turns it off",
         tier=ESCAPE_HATCH,
         since="1.0.0b23",
-        keep=_undecided(
-            "0, or an empty value, stops the retransmission requests. Nothing"
-            " recorded shows off was ever needed"
+        keep=Keep(
+            reason=(
+                "0, or an empty value, stops the retransmission requests."
+                " Nothing recorded shows off was ever needed, and nobody sets"
+                " it. Kept (decided 2026-12-22) as the one way to tell on an"
+                " installed release whether the requests have a part in a"
+                " camera's loss: one battery A001513 on the fleet loses"
+                " packets for a reason not yet found. Deprecate it once that"
+                " is explained, or at 1.7 if the switch has still not been"
+                " used to answer it"
+            ),
+            review="1.7",
         ),
     ),
     Knob("AIDOT_SDES_DEDUP", True, "bool_on", tier=ESCAPE_HATCH, since="1.5.8"),
@@ -733,9 +751,13 @@ KNOBS: "dict[str, Knob]" = _registry(
         "bool_zero",
         tier=ESCAPE_HATCH,
         since="1.0.0b32",
-        keep=_undecided(
+        keep=_retire_in_1_6(
             "0 stops the mid-session LIVING nudge. Nothing recorded shows off"
-            " was ever needed"
+            " was ever needed",
+            instead=(
+                "AIDOT_SDES_STALL_NUDGE_AFTER_S stays, and a large value puts"
+                " the nudge out of reach"
+            ),
         ),
     ),
     Knob("AIDOT_SDES_STALL_NUDGE_AFTER_S", 2.5, "float", tier=TUNING),
@@ -789,9 +811,10 @@ KNOBS: "dict[str, Knob]" = _registry(
         "bool_on",
         tier=ESCAPE_HATCH,
         since="1.0.0rc19",
-        keep=_undecided(
+        keep=_retire_in_1_6(
             "0 has the ffmpeg serve trust the camera's RTP clock again."
-            " Nothing recorded shows 0 was ever needed"
+            " Nothing recorded shows 0 was ever needed",
+            instead="the serve stamps by arrival; nothing replaces the old stamps",
         ),
     ),
     Knob(
