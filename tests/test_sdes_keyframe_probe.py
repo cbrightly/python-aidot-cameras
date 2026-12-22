@@ -371,7 +371,10 @@ def test_the_bridge_still_calls_what_the_probe_hooks():
         "_ensure_srtp_rx_session(",
         "_video_nack_seqs(",
         "_send_video_nack(",
-        "_bridge_fn._cam_srtp_sock.sendto(",
+        # Read from the attribute at each send (the probe swaps it), and
+        # handed to the relay-aware sender, not written to directly.
+        "_bridge_fn._cam_srtp_sock,",
+        "_br_send_to_cam(",
         '"_pli_tx_sess"',
         "_rtcp_tx_session(_bridge_fn,",
     ):
@@ -382,3 +385,60 @@ def test_the_bridge_still_calls_what_the_probe_hooks():
         sdes_open._rtcp_tx_session
     )
     assert sdes_open._CAM_RTCP_SENDER_SSRC == skp.SENDER_SSRC
+
+
+# --- a session that reaches the camera through our relay ------------------- #
+
+
+def test_the_proxy_is_found_as_the_socket_it_stands_in_for():
+    # turn_send_indication looks the allocation up by the socket it is given.
+    from aidot_cameras.camera.sdes_open import turn_send_indication
+
+    sock = _Sock()
+    rec = skp.SdesRecorder()
+    proxy = skp._SockProxy(sock, skp.ProbeState(rec, "lib"))
+    relay_addrs = {sock: ("192.0.2.50", 50000, "realm", "nonce", "198.51.100.9", 3478)}
+    assert relay_addrs.get(proxy) is relay_addrs[sock]
+    raw = skp.build_pli(skp.SENDER_SSRC, VIDEO_SSRC)
+    assert turn_send_indication(relay_addrs, proxy, "203.0.113.7", 40000, raw) is True
+    # It went to the TURN server, wrapped, and was counted as the PLI it is.
+    ((wire, addr),) = sock.sent
+    assert addr == ("198.51.100.9", 3478)
+    assert skp.send_indication_payload(wire) == raw
+    assert rec.lib_rtcp[-1][1:] == ("pli", False)
+
+
+def test_a_wrapped_library_pli_is_held_like_a_bare_one():
+    from aidot_cameras.camera.sdes_open import turn_send_indication
+
+    sock = _Sock()
+    rec = skp.SdesRecorder()
+    proxy = skp._SockProxy(sock, skp.ProbeState(rec, "none"))
+    relay_addrs = {sock: ("192.0.2.50", 50000, "realm", "nonce", "198.51.100.9", 3478)}
+    raw = skp.build_pli(skp.SENDER_SSRC, VIDEO_SSRC)
+    turn_send_indication(relay_addrs, proxy, "203.0.113.7", 40000, raw)
+    assert sock.sent == []
+    assert rec.lib_rtcp[-1][1:] == ("pli", True)
+
+
+def test_what_is_not_a_send_indication_is_classified_as_it_was():
+    assert skp.send_indication_payload(b"") is None
+    assert skp.send_indication_payload(skp.build_pli(1, 2)) is None
+    assert skp.send_indication_payload(b"\x00\x16" + b"\x00" * 30) is None
+
+
+def test_the_probes_own_request_goes_out_the_bridges_relay_aware_sender():
+    rec = skp.SdesRecorder()
+    state = skp.ProbeState(rec, "lib")
+    sock = _Sock()
+    b = _bridge(sock)
+    handed = []
+    b._send_to_cam = handed.append
+    state.bridge, state.real_sock = b, sock
+    assert state._send("pli") is True
+    assert len(handed) == 1 and skp.rtcp_kind(handed[0]) == "pli"
+    assert sock.sent == []
+    # Without one (a bridge that has not seen video), the socket as before.
+    del b._send_to_cam
+    assert state._send("pli") is True
+    assert len(sock.sent) == 1

@@ -82,6 +82,52 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   the other two A001064 rules, which were written against the whole id. The
   SDES open's refusal of a model it cannot decrypt names the table in place
   of the old list; the models it lists are the same.
+- **A talk on a battery or PTZ camera was reported as started when the
+  command that opens the speaker had not gone out.** The bridge's command
+  sender catches its own socket errors and answers False, and the bridge did
+  not read the answer: the speaker was marked open, the talk's audio was
+  streamed at a speaker that never opened, and the talk came back as
+  started. A command that did not go is now sent again on the next pass,
+  and a talk whose command never goes is reported as failed. Two smaller
+  things in the same place: the start delay was read twice, and a talk
+  ending on another thread between the two reads raised outside any guard
+  and ended the bridge thread; and a start that failed left the delay
+  armed, so the next talk's command was sent at once, which the camera
+  ignores. Found by reading and tested on loopback; not seen on a camera.
+- **Talk audio and the keyframe request reach a camera that came to us
+  through our relay.** When a camera's media arrives through the library's
+  own TURN allocation, the address it arrives from is the TURN server, and
+  what is sent back has to be wrapped in a Send Indication for the camera's
+  real address; a raw write is dropped by the server while the send reports
+  success. The retransmission request, the receiver report and the bitrate
+  report already went out that way. The talk pump and the PLI did not: on
+  such a session a talk was sent and never heard, and a PLI never arrived.
+  Both now go out through the bridge's relay-aware sender, and a camera that
+  is direct is written to byte for byte as before.
+  `scripts/sdes_keyframe_probe.py`, which stands in for the socket the PLI
+  goes out on, follows: it sees the PLI inside the wrapper and sends its own
+  requests the same way. That session shape has not been observed on a
+  camera here and no talk was played to check it; the evidence is the real
+  bridge thread driven over loopback with a stand-in TURN server.
+
+### Changed
+- **The SDES bridge decides and sends its two speaker commands in functions
+  of their own, with no behaviour change.** The block of the bridge loop
+  that opens and closes the camera's speaker around a talk - `SPEAKERSTART`
+  0.6 s after the first pass that finds one wanted with the command channel
+  up, `SPEAKERSTOP` as soon as one is not - read nothing of the loop but the
+  talk state, the command channel and the clock. It is two module functions
+  now, `_talk_speaker_command_due` and `_send_talk_speaker_command`, called
+  from where the block stood, on the bridge thread, and the loop keeps the
+  `try` around the send: a command the channel refuses is logged by the same
+  line and sent again on the next pass. This is the first piece of the
+  2,400-line bridge loop to be testable without a camera: the decision is
+  tested with a clock handed in, the send with a channel that records what
+  it is given, and both through the real bridge thread over loopback. The
+  old block and the new were also run side by side over 20,000 random
+  sequences of talk-state changes, clock steps and failing sends, and made
+  the same reads, writes, sends, status lines and log calls in the same
+  order every time. Not run against a camera.
 
 ## [1.5.13]
 

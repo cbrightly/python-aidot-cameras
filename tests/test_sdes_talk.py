@@ -227,3 +227,29 @@ if __name__ == "__main__":
             print(f"FAIL {_fn.__name__}")
             traceback.print_exc()
     raise SystemExit(1 if _fail else 0)
+
+
+def test_a_start_that_fails_rearms_the_delay(monkeypatch):
+    # The fourth way out of a talk. async_stop_talk, the pump at a clip's end
+    # and stop() cleared spk_eligible_ts; a start whose speaker never opened
+    # did not, so the next talk's SPEAKERSTART was due at once - and the
+    # camera ignores one sent before its audio path is ready.
+    from aidot_cameras.camera import sdes as sdes_mod
+
+    monkeypatch.setattr(sdes_mod, "SDES_SPEAKER_ACK_TIMEOUT_S", 0.2)
+    ts = _fresh_talk_state()
+    s = _make_sdes(ts)
+
+    def _bridge_that_arms_and_never_sends():
+        for _ in range(400):
+            if ts.get("want_speaker"):
+                ts["spk_eligible_ts"] = 100.0
+                return
+            time.sleep(0.005)
+
+    threading.Thread(target=_bridge_that_arms_and_never_sends, daemon=True).start()
+    assert asyncio.run(s.async_start_talk(lambda: b"")) is False
+    assert ts["want_speaker"] is False
+    assert ts["provider"] is None
+    assert ts["spk_eligible_ts"] is None
+    _stop_pump(s)

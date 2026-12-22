@@ -198,6 +198,7 @@ not the index, and reports the worktree's files as if they were tracked.
   extracting a pure helper over reaching into a 4000-line coroutine - that is
   how `_sdes_await_answer_or_terminal` and `_is_self_referential_source` became
   testable.
+  For a piece of the SDES bridge loop, follow `tests/test_sdes_talk_speaker.py`.
 - Does it depend on the *order* of network calls, on another component's view
   (go2rtc), on more than two cameras, or on a restart? **e2e.**
 - Does it depend on real firmware timing, real ICE, or the real cloud's

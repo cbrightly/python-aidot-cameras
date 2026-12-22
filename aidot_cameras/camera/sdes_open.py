@@ -4122,6 +4122,101 @@ def _ensure_srtp_rx_session(holder, key, build, *, on_built=None, on_error=None)
     return new_sess
 
 
+def _talk_speaker_command_due(talk_state, cmd_chan, clock) -> "Optional[int]":
+    """The speaker command the bridge owes the camera on this pass, or None.
+
+    Called once per pass of the bridge loop, on the bridge thread.
+    ``talk_state`` is the open's shared talk state (None when the open was
+    not talk-capable); the session and the talk pump only flip
+    ``want_speaker`` in it, and this turns the difference between that and
+    ``speaker_on`` into SPEAKERSTART (848) or SPEAKERSTOP (849).  ``cmd_chan``
+    is the one-slot list the bridge publishes its command sender in once
+    LIVING has gone out; nothing is owed, and no delay runs, before then.
+    ``clock`` returns the time in seconds and is read only while a start is
+    pending.
+
+    A start is not due at once: the first pass that finds one wanted records
+    the time in ``spk_eligible_ts``, and the command is due from
+    SDES_SPEAKERSTART_DELAY after that, on every pass until ``speaker_on``
+    is set - so a send that failed is tried again.  ``async_stop_talk``, the
+    pump at a clip's end and ``stop()`` clear ``spk_eligible_ts``, which is
+    what makes the next talk wait again; left set, it makes the next start
+    due at once.  A stop is due as soon as it is wanted.
+    """
+    if talk_state is None or cmd_chan[0] is None:
+        return None
+    if talk_state.get("want_speaker") and not talk_state.get("speaker_on"):
+        # Defer SPEAKERSTART ~0.6 s after the command channel comes
+        # up.  The camera ignores it if sent immediately after LIVING
+        # (validated: the working spike sent it on first-audio,
+        # ~0.58 s post-LIVING and got the 851 ACK; sending at +22 ms
+        # gets no ACK - the camera's media/audio pipeline isn't ready).
+        now = clock()
+        # Read once: async_stop_talk, the pump and stop() clear it from other
+        # threads, and a second read that found None where the first found a
+        # time raised here, outside any guard, and ended the bridge thread.
+        eligible = talk_state.get("spk_eligible_ts")
+        if eligible is None:
+            talk_state["spk_eligible_ts"] = now
+        elif now - eligible >= SDES_SPEAKERSTART_DELAY:
+            return IOTYPE_USER_IPCAM_SPEAKERSTART
+    elif talk_state.get("speaker_on") and not talk_state.get("want_speaker"):
+        return IOTYPE_USER_IPCAM_SPEAKERSTOP
+    return None
+
+
+def _send_talk_speaker_command(talk_state, send, cmd, status) -> bool:
+    """Send the speaker command ``_talk_speaker_command_due`` returned, and
+    say whether it went out.
+
+    ``send(cmd, payload)`` is the bridge's command sender.  ``speaker_on``
+    follows the command, and the status line is written, only once the
+    command has been handed to the socket.  The sender the bridge publishes
+    catches its own socket errors and answers False; that is a command that
+    did not go, so the state is left as it was and the command stays due,
+    the same as when ``send`` raises (and then so does this).  ``speaker_on``
+    set after a send that failed made the pump stream a talk at a speaker
+    that was never opened, and ``async_start_talk`` report that talk as
+    started.  Bridge thread only - the command is SCTP DATA, and sending it
+    advances the association's TSN.
+    """
+    if send(cmd, b"\x00" * 8) is False:
+        return False
+    if cmd == IOTYPE_USER_IPCAM_SPEAKERSTART:
+        talk_state["speaker_on"] = True
+        status("SDES talk: sent SPEAKERSTART(848) (bridge thread)")
+    else:
+        talk_state["speaker_on"] = False
+        status("SDES talk: sent SPEAKERSTOP(849) (bridge thread)")
+    return True
+
+
+def _arm_talk_pump(talk_state, sock, src, send) -> bool:
+    """Tell the talk pump where the camera's media comes from; True when this
+    call is the one that did.
+
+    ``talk_state`` is None on an open that cannot talk, and the first media
+    packet wins: a later one does not move the address.  ``src`` is where
+    that packet arrived FROM, which is the TURN server when the camera
+    reached us through our relay, so the pump is also handed ``send``, the
+    bridge's relay-aware sender bound to that packet's route: it wraps the
+    audio in a Send Indication for the camera's real address when there is
+    one, and writes to ``src`` when the camera is direct.  The pump used to
+    write its SRTP straight to ``src``; on a relayed session that is the TURN
+    server, which drops it as a malformed STUN message while ``sendto``
+    reports success, so the talk was sent and never heard.
+
+    ``send`` is stored before ``src``: the pump waits for ``src``, and must
+    not find it without the sender.
+    """
+    if talk_state is None or talk_state.get("src") is not None:
+        return False
+    talk_state["send"] = send
+    talk_state["sock"] = sock
+    talk_state["src"] = src
+    return True
+
+
 def make_sdes_bridge(
     *,
     self,
@@ -4444,51 +4539,23 @@ def make_sdes_bridge(
                 # (no 851 ACK).  async_start_talk/async_stop_talk only flip the
                 # want_speaker flag; the actual command is sent from here once the
                 # command channel (_cmd_chan[0], set after LIVING) is up.
-                if _talk_state is not None and _cmd_chan[0] is not None:
-                    if _talk_state.get("want_speaker") and not _talk_state.get(
-                        "speaker_on"
-                    ):
-                        # Defer SPEAKERSTART ~0.6 s after the command channel comes
-                        # up.  The camera ignores it if sent immediately after LIVING
-                        # (validated: the working spike sent it on first-audio,
-                        # ~0.58 s post-LIVING and got the 851 ACK; sending at +22 ms
-                        # gets no ACK - the camera's media/audio pipeline isn't ready).
-                        _now_spk = _time_br.time()
-                        if _talk_state.get("spk_eligible_ts") is None:
-                            _talk_state["spk_eligible_ts"] = _now_spk
-                        elif (
-                            _now_spk - _talk_state["spk_eligible_ts"]
-                            >= SDES_SPEAKERSTART_DELAY
-                        ):
-                            try:
-                                _cmd_chan[0](
-                                    IOTYPE_USER_IPCAM_SPEAKERSTART, b"\x00" * 8
-                                )
-                                _talk_state["speaker_on"] = True
-                                _status(
-                                    "SDES talk: sent SPEAKERSTART(848) (bridge thread)"
-                                )
-                            except Exception:
-                                _LOGGER.debug(
-                                    "camera %s: swallowed exception in %s",
-                                    self.device_id,
-                                    "_bridge_fn",
-                                    exc_info=True,
-                                )
-                    elif _talk_state.get("speaker_on") and not _talk_state.get(
-                        "want_speaker"
-                    ):
-                        try:
-                            _cmd_chan[0](IOTYPE_USER_IPCAM_SPEAKERSTOP, b"\x00" * 8)
-                            _talk_state["speaker_on"] = False
-                            _status("SDES talk: sent SPEAKERSTOP(849) (bridge thread)")
-                        except Exception:
-                            _LOGGER.debug(
-                                "camera %s: swallowed exception in %s",
-                                self.device_id,
-                                "_bridge_fn",
-                                exc_info=True,
-                            )
+                # Which command is owed, and when, is _talk_speaker_command_due;
+                # the send is _send_talk_speaker_command.
+                _spk_cmd = _talk_speaker_command_due(
+                    _talk_state, _cmd_chan, _time_br.time
+                )
+                if _spk_cmd is not None:
+                    try:
+                        _send_talk_speaker_command(
+                            _talk_state, _cmd_chan[0], _spk_cmd, _status
+                        )
+                    except Exception:
+                        _LOGGER.debug(
+                            "camera %s: swallowed exception in %s",
+                            self.device_id,
+                            "_bridge_fn",
+                            exc_info=True,
+                        )
 
                 # RTCP PLI (Picture Loss Indication) - asks the camera for a
                 # keyframe.  Live sessions send none by default since 1.5.9:
@@ -4610,11 +4677,21 @@ def make_sdes_bridge(
                     )
                     _pli_sent = False
                     _pli_sess = getattr(_bridge_fn, "_pli_tx_sess", None)
+                    # Relayed or direct as the camera's route requires, like
+                    # the NACK and the REMB: via our relay the address media
+                    # arrived from is the TURN server, and a raw write there
+                    # is dropped while sendto reports success.  The socket
+                    # is read from the attribute at each send, not bound at
+                    # first video: scripts/sdes_keyframe_probe.py swaps it
+                    # to see and hold these.
+                    _pli_peer = getattr(_bridge_fn, "_cam_srtp_peer", None)
                     if _pli_sess is not None:
                         try:
-                            _bridge_fn._cam_srtp_sock.sendto(
+                            _br_send_to_cam(
+                                _bridge_fn._cam_srtp_sock,
                                 _pli_sess.protect_rtcp(_pli_raw),
                                 _bridge_fn._cam_srtp_src,
+                                _pli_peer,
                             )
                             _pli_sent = True
                         except Exception:
@@ -4626,8 +4703,11 @@ def make_sdes_bridge(
                             )
                     if not _pli_sent:
                         try:
-                            _bridge_fn._cam_srtp_sock.sendto(
-                                _pli_raw, _bridge_fn._cam_srtp_src
+                            _br_send_to_cam(
+                                _bridge_fn._cam_srtp_sock,
+                                _pli_raw,
+                                _bridge_fn._cam_srtp_src,
+                                _pli_peer,
                             )
                         except Exception:
                             _LOGGER.debug(
@@ -6226,15 +6306,18 @@ def make_sdes_bridge(
                             # PCMA there.  Only meaningful on a talk-capable open
                             # (offer advertised sendrecv + a=ssrc); harmless otherwise.
                             # Guarded so a video-first capture (BUNDLE) is not lost.
-                            if (
-                                _talk_state is not None
-                                and _talk_state.get("src") is None
+                            if _arm_talk_pump(
+                                _talk_state,
+                                _bs,
+                                _bsrc,
+                                lambda _d, _s=_bs, _a=_bsrc, _p=_br_cam_peer: (
+                                    _br_send_to_cam(_s, _d, _a, _p)
+                                ),
                             ):
-                                _talk_state["src"] = _bsrc
-                                _talk_state["sock"] = _bs
                                 _status(
                                     f"SDES talk: camera audio addr captured"
                                     f" {_bsrc[0]}:{_bsrc[1]} (talk pump armed)"
+                                    + (" via our relay" if _br_cam_peer else "")
                                 )
                         elif _kind == "video" and not _br_first_video_logged:
                             _br_first_video_logged = True
@@ -6264,15 +6347,18 @@ def make_sdes_bridge(
                             # video.  Capture it here too - the camera may send
                             # video first (or send no inbound audio at all), so
                             # gating talk on first-audio alone is unreliable.
-                            if (
-                                _talk_state is not None
-                                and _talk_state.get("src") is None
+                            if _arm_talk_pump(
+                                _talk_state,
+                                _bs,
+                                _bsrc,
+                                lambda _d, _s=_bs, _a=_bsrc, _p=_br_cam_peer: (
+                                    _br_send_to_cam(_s, _d, _a, _p)
+                                ),
                             ):
-                                _talk_state["src"] = _bsrc
-                                _talk_state["sock"] = _bs
                                 _status(
                                     f"SDES talk: camera media addr captured"
                                     f" {_bsrc[0]}:{_bsrc[1]} (talk pump armed)"
+                                    + (" via our relay" if _br_cam_peer else "")
                                 )
                             # Capture camera video SSRC for RTCP PLI.
                             if len(_bpkt) >= 12:
@@ -6285,6 +6371,10 @@ def make_sdes_bridge(
                                 )
                             _bridge_fn._cam_srtp_src = _bsrc
                             _bridge_fn._cam_srtp_sock = _bs
+                            # The camera's real address when this packet came
+                            # through our relay (None when direct): what the
+                            # PLI needs to be wrapped for.
+                            _bridge_fn._cam_srtp_peer = _br_cam_peer
                             if getattr(_bridge_fn, "_first_video_ts", None) is None:
                                 _bridge_fn._first_video_ts = _time_br.time()
                             # Publish the relay-aware sender so the RTCP
@@ -7165,6 +7255,7 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
             "provider": None,  # set by async_start_talk; cleared on stop/clip-end
             "src": None,  # camera media addr (bridge sets on first media)
             "sock": None,  # media socket (bridge)
+            "send": None,  # relay-aware sender to that address (bridge)
             "ssrc": _offer_audio_ssrc,
             "key": ps.srtp_key_audio,  # our offer key (immutable str; safe to hold)
             "want_speaker": False,  # async_start/stop_talk flips this
