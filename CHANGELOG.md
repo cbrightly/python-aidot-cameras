@@ -6,6 +6,17 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **`scripts/camera_diag.py` reported every battery and PTZ camera as "NO
+  MEDIA".** It counted media through `on_frame`, and an SDES session decodes
+  nothing in-process and never calls it, so a camera that was streaming
+  failed the run. Where there are no frames to count the probe now reads the
+  session's own count (`SdesSession.media_stats`) once a second: packets and
+  bytes forwarded, a packets-per-sample timeline with the samples that had
+  none, the media path (direct or relay), the payload types, and what was
+  lost, late or dropped as a duplicate. A DTLS camera is reported as before.
+  Not run against a camera.
+
 ## [1.5.13]
 
 One fix to talk on the SDES cameras, found by listening with a second
