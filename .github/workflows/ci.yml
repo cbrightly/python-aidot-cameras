@@ -264,10 +264,46 @@ jobs:
       - name: Install the integration's test deps + THIS library
         run: |
           set -euo pipefail
-          pip install -r integration/requirements_test.txt
+          # Under Home Assistant's own package_constraints.txt, the way Home
+          # Assistant installs an integration's requirements. The test plugin
+          # pins one exact Home Assistant and its fixtures are written against
+          # the versions that release pins; left to itself pip takes the newest
+          # release of everything Home Assistant only gives a range for, a
+          # combination no install has. habluetooth 10.0.0 (2026-12-20) removed
+          # a function the plugin's Bluetooth fixture patches, Home Assistant
+          # 2026.10.4 pins 7.1.2, pip installed 10.0.1, and every test errored
+          # at setup on every pull request.
+          #
+          # The file ships inside the homeassistant package: the plugin is
+          # unpacked alone to learn which Home Assistant it pins, that Home
+          # Assistant is unpacked alone for the file, and then everything is
+          # resolved under it.
+          PLUGIN=pytest-homeassistant-custom-component
+          pip install --no-deps "$PLUGIN"
+          HA=$(python - <<'PY'
+          from importlib.metadata import requires
+          import re
+
+          pins = [
+              m.group(1)
+              for r in requires("pytest-homeassistant-custom-component") or []
+              if (m := re.fullmatch(r"homeassistant==([0-9][0-9A-Za-z.]*)", r.split(";")[0].strip()))
+          ]
+          if len(pins) != 1:
+              raise SystemExit(f"the test plugin pins {len(pins)} Home Assistant versions, expected 1: {pins}")
+          print(pins[0])
+          PY
+          )
+          pip install --no-deps "homeassistant==${HA}"
+          CONSTRAINTS=$(python -c "import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec('homeassistant').origin).with_name('package_constraints.txt'))")
+          test -s "$CONSTRAINTS" || { echo "::error::homeassistant ${HA} has no package_constraints.txt"; exit 1; }
+          echo "Home Assistant ${HA}; installing under ${CONSTRAINTS} ($(grep -c '==' "$CONSTRAINTS") pins)"
+          pip install -c "$CONSTRAINTS" -r integration/requirements_test.txt
           # Installed last and from source, so it wins over whatever released
           # version the test deps dragged in - that substitution is the point.
-          pip install -e "./library[webrtc]"
+          # Under the same constraints: what this library's own requirements
+          # resolve to on that Home Assistant is what its users run.
+          pip install -c "$CONSTRAINTS" -e "./library[webrtc]"
           python -c "import aidot_cameras; print('library under test:', aidot_cameras.__file__)"
       - name: Check which Home Assistant is under test
         # Fails if pip resolved an older HA than the newest the test plugin
