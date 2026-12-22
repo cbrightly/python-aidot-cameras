@@ -19,6 +19,21 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   and ended the bridge thread; and a start that failed left the delay
   armed, so the next talk's command was sent at once, which the camera
   ignores. Found by reading and tested on loopback; not seen on a camera.
+- **Talk audio and the keyframe request reach a camera that came to us
+  through our relay.** When a camera's media arrives through the library's
+  own TURN allocation, the address it arrives from is the TURN server, and
+  what is sent back has to be wrapped in a Send Indication for the camera's
+  real address; a raw write is dropped by the server while the send reports
+  success. The retransmission request, the receiver report and the bitrate
+  report already went out that way. The talk pump and the PLI did not: on
+  such a session a talk was sent and never heard, and a PLI never arrived.
+  Both now go out through the bridge's relay-aware sender, and a camera that
+  is direct is written to byte for byte as before.
+  `scripts/sdes_keyframe_probe.py`, which stands in for the socket the PLI
+  goes out on, follows: it sees the PLI inside the wrapper and sends its own
+  requests the same way. That session shape has not been observed on a
+  camera here and no talk was played to check it; the evidence is the real
+  bridge thread driven over loopback with a stand-in TURN server.
 
 ### Changed
 - **The SDES bridge decides and sends its two speaker commands in functions

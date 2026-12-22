@@ -200,6 +200,24 @@ def rtcp_kind(data: bytes) -> str:
     return {200: "sr", 201: "rr", 202: "sdes", 203: "bye"}.get(pt, f"pt{pt}")
 
 
+def send_indication_payload(data: bytes) -> "bytes | None":
+    """The DATA of a TURN Send Indication, or None when ``data`` is not one.
+
+    On a session that reaches the camera through our relay the library wraps
+    what it sends in one of these, so that is the form the PLI socket is
+    handed; what the probe classifies is the RTCP inside.
+    """
+    if len(data) < 20 or data[:2] != b"\x00\x16" or data[4:8] != b"\x21\x12\xa4\x42":
+        return None
+    off = 20
+    while off + 4 <= len(data):
+        kind, length = struct.unpack_from("!HH", data, off)
+        if kind == 0x0013:
+            return bytes(data[off + 4 : off + 4 + length])
+        off += 4 + length + (-length % 4)
+    return None
+
+
 def guess_codec(payloads: list) -> str:
     """H.264 or H.265 from the first video payloads, when the session does
     not say. An H.265 NAL header's second byte is 0x01 (layer 0, tid 1)."""
@@ -296,7 +314,8 @@ class _SockProxy:
         self._state = state
 
     def sendto(self, data, addr):
-        kind = rtcp_kind(data)
+        # Via our relay the PLI arrives here already wrapped for the camera.
+        kind = rtcp_kind(send_indication_payload(data) or data)
         held = kind == "pli" and self._state.hold_library()
         self._state.rec.lib_rtcp.append((self._state.rec.now(), kind, held))
         if held:
@@ -305,6 +324,16 @@ class _SockProxy:
 
     def __getattr__(self, name):
         return getattr(self._real, name)
+
+    # The library looks its relay allocation up by the socket it sends on
+    # (turn_send_indication: relay_addrs.get(sock)). The proxy has to be
+    # found there as the socket it stands in for, or a relayed session's PLI
+    # would fall back to a raw write that the TURN server drops.
+    def __hash__(self):
+        return hash(self._real)
+
+    def __eq__(self, other):
+        return other is self or other is self._real
 
 
 class ProbeState:
@@ -365,7 +394,16 @@ class ProbeState:
                     self.errors.append(f"{kind}: no SRTCP session on the bridge")
                     return False
                 raw = sess.protect_rtcp(raw)
-            self.real_sock.sendto(raw, addr)
+            # The bridge's own relay-aware sender when it has published one:
+            # bound to the real socket (it is taken at the first video
+            # packet, before the proxy goes in), so the probe's requests are
+            # not counted as the library's, and wrapped for the camera when
+            # the session is relayed.
+            sender = getattr(b, "_send_to_cam", None)
+            if callable(sender):
+                sender(raw)
+            else:
+                self.real_sock.sendto(raw, addr)
             return True
         except Exception as exc:
             self.errors.append(f"{kind}: {type(exc).__name__}: {exc}"[:120])

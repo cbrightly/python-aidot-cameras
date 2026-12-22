@@ -666,8 +666,11 @@ def _run_sdes_talk_pump(state: dict) -> None:
 
     Reads the shared ``state`` dict (filled by the bridge + SdesSession): emits
     one SRTP PCMA (PT=8) packet per 20 ms from ``state['provider']`` to the
-    camera's audio address (``state['src']`` via ``state['sock']``), encrypted
-    with our offer key at our offer SSRC.  Waits until the camera audio address
+    camera, encrypted with our offer key at our offer SSRC.  It goes out
+    through ``state['send']``, the bridge's relay-aware sender (a Send
+    Indication when the camera reached us through our relay, a plain write
+    when it is direct); a state without one is written to ``state['src']``
+    via ``state['sock']``.  Waits until the camera audio address
     is known before emitting, idles cheaply (20 ms tick) when no provider is set,
     and exits when ``state['stop']`` is set.  This is the validated spike pump
     with a live provider in place of the test tone.
@@ -705,6 +708,8 @@ def _run_sdes_talk_pump(state: dict) -> None:
         _provider = state.get("provider")
         _src = state.get("src")
         _sock = state.get("sock")
+        # Read after src: the bridge stores the sender first.
+        _send = state.get("send")
         # A talk's audio goes out only after the bridge thread has opened the
         # camera speaker (speaker_on).  SPEAKERSTART/STOP are sent on the
         # bridge thread to keep all SCTP DATA on one thread; audio is plain
@@ -748,7 +753,11 @@ def _run_sdes_talk_pump(state: dict) -> None:
                     int(state["ssrc"]),
                 )
                 try:
-                    _sock.sendto(_tx.protect(_hdr + _alaw), _src)
+                    _wire = _tx.protect(_hdr + _alaw)
+                    if _send is not None:
+                        _send(_wire)
+                    else:
+                        _sock.sendto(_wire, _src)
                 except Exception:
                     _LOGGER.debug(
                         "swallowed exception in %s",
