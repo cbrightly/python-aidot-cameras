@@ -40,6 +40,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 
 import pytest
 
@@ -73,15 +74,19 @@ class _LossyRtpFeed:
         self._thread: threading.Thread | None = None
         self._tmp = tempfile.mkdtemp(prefix="aidot-e2e-serve-")
         self.sdp_path = os.path.join(self._tmp, "camera.sdp")
+        self._src_port = 0
+        self._feeder_sdp = ""
+        #: The port the serve reads, None until one is chosen. The relay
+        #: thread reads it for every packet, so a new choice takes at once.
+        self.dst_port: "int | None" = None
 
     async def start(self) -> "_LossyRtpFeed":
         # The relay's socket is bound here and handed to its thread, so the
         # port the feeder is pointed at is never free for something else.
         rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         rx.bind(("127.0.0.1", 0))
-        src_port = rx.getsockname()[1]
-        dst: list[int] = []
-        self._thread = threading.Thread(target=self._relay, args=(rx, dst), daemon=True)
+        src_port = self._src_port = rx.getsockname()[1]
+        self._thread = threading.Thread(target=self._relay, args=(rx,), daemon=True)
         self._thread.start()
         self._feeder = subprocess.Popen(
             [
@@ -115,22 +120,36 @@ class _LossyRtpFeed:
             await asyncio.sleep(0.1)
         else:  # pragma: no cover
             raise AssertionError("the RTP feeder never wrote its SDP")
-        # The port the serve reads is chosen the way the library chooses it,
-        # and only now, with the feeder up: ffmpeg binds it and the one above
-        # on every address, and a port picked as merely free on loopback - or
-        # picked seconds before the serve starts - can be one it cannot bind.
-        # Then the serve exits before it publishes anything, which is how
-        # these tests used to fail about once in a few hundred runs.
-        (dst_port,) = _alloc_ffmpeg_rx_ports(1)
-        dst.append(dst_port)
-        # Read fully before opening for write: the SDP ffmpeg wrote points at the
+        # Read before the port is chosen: the SDP ffmpeg wrote points at the
         # feeder's own port, and the serve has to read the relay's output port.
-        sdp = open(self.sdp_path).read()
-        with open(self.sdp_path, "w") as handle:
-            handle.write(sdp.replace(f"m=video {src_port}", f"m=video {dst_port}"))
+        with open(self.sdp_path) as handle:
+            self._feeder_sdp = handle.read()
+        self.repoint()
         return self
 
-    def _relay(self, rx: socket.socket, dst: "list[int]") -> None:
+    def repoint(self) -> int:
+        """Choose the port the serve reads, and point the relay and the SDP at it.
+
+        The port is chosen the way the library chooses it, and only with the
+        feeder up: ffmpeg binds it and the one above on every address, and a
+        port picked as merely free on loopback - or picked seconds before the
+        serve starts - can be one it cannot bind. Then the serve exits before
+        it publishes anything, which is how these tests used to fail about
+        once in a few hundred runs.
+
+        Chosen is not held. ffmpeg binds the port itself, a moment after it is
+        spawned, and anything on the machine can take it or its neighbour in
+        between: ``_start_serve`` calls this again for a serve that lost it.
+        """
+        (port,) = _alloc_ffmpeg_rx_ports(1)
+        with open(self.sdp_path, "w") as handle:
+            handle.write(
+                self._feeder_sdp.replace(f"m=video {self._src_port}", f"m=video {port}")
+            )
+        self.dst_port = port
+        return port
+
+    def _relay(self, rx: socket.socket) -> None:
         rx.settimeout(0.5)
         tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         seen = 0
@@ -141,11 +160,12 @@ class _LossyRtpFeed:
                 continue
             except OSError:  # pragma: no cover
                 break
-            if not dst:
+            dst_port = self.dst_port
+            if dst_port is None:
                 continue  # the serve's port is not chosen yet
             seen += 1
             if seen % 2:
-                tx.sendto(data, ("127.0.0.1", dst[0]))
+                tx.sendto(data, ("127.0.0.1", dst_port))
         rx.close()
         tx.close()
 
@@ -195,8 +215,87 @@ def _spawn_serve(feed: _LossyRtpFeed, sink: FakeRtspSink, *, drain: bool):
     return proc
 
 
+#: How many times a serve that lost its receive port is started again.
+_SERVE_TRIES = 4
+
+
+async def _start_serve(feed: _LossyRtpFeed, sink: FakeRtspSink, *, drain: bool):
+    """Spawn the serve, and return it once it has reached the sink or exited.
+
+    ffmpeg binds the port the SDP names by itself, after it is spawned. The
+    port was free when the feed chose it and is not held in between, and this
+    tier runs four workers on a machine where every socket bound without a
+    number gets one of the kernel's choosing. Taken first, the port or its
+    neighbour makes ffmpeg exit before it reads a packet: rc=183, no RTSP
+    request, and a few lines ending "bind failed: Address already in use".
+    That says nothing about the drain these tests are about.
+
+    ``test_an_undrained_serve_stalls_the_publisher`` failed once on CI on
+    2026-12-22 with that outline (rc=183, no request, "323 bytes of stderr
+    unread") and its words unread, so that it was the port is inferred, not
+    read. rc=183 is ffmpeg unable to open its SDP input. The file is written
+    before the spawn and is the same every run; with an unreadable file
+    ffmpeg writes three lines, about 220 bytes, and with a taken port one or
+    two "bind failed" lines more (280 and 339 bytes, ffmpeg 7.1). The same
+    commit passed in its other run.
+
+    The library's open cannot hold the port for ffmpeg either; it waits for
+    the bind and notices the exit. Here a serve that lost its port is started
+    again on a new one, up to ``_SERVE_TRIES`` times. A serve that exited for
+    any other reason is returned as it is, for the test to report in the
+    serve's own words (``_why_not``).
+    """
+    proc = None
+    for attempt in range(1, _SERVE_TRIES + 1):
+        proc = _spawn_serve(feed, sink, drain=drain)
+        deadline = time.monotonic() + 20
+        while proc.poll() is None and not sink.requests:
+            if time.monotonic() > deadline:
+                return proc
+            await asyncio.sleep(0.05)
+        if proc.poll() is None or sink.requests:
+            return proc
+        if attempt == _SERVE_TRIES or "bind failed" not in await _exit_words(proc):
+            return proc
+        proc.stderr.close()
+        feed.repoint()
+    return proc
+
+
+async def _exit_words(proc) -> str:
+    """What a serve that has exited wrote to stderr."""
+    if not hasattr(proc, "_aidot_stderr_tail"):
+        return (_unread_stderr(proc) or b"").decode("utf-8", "replace")
+    # The drain thread reads to end of file, which the exit has just made.
+    for _ in range(40):
+        if proc._aidot_stderr_tail:
+            break
+        await asyncio.sleep(0.05)
+    return "\n".join(str(line) for line in list(proc._aidot_stderr_tail))
+
+
+def _unread_stderr(proc) -> "bytes | None":
+    """Everything read here from an un-drained serve's stderr, or None if
+    unknowable.
+
+    Kept on the proc, so a second call still has what the first one read.
+    Reading unblocks ffmpeg, so only call it once a run is over.
+    """
+    read = getattr(proc, "_e2e_stderr_read", b"")
+    try:
+        import fcntl
+
+        flags = fcntl.fcntl(proc.stderr, fcntl.F_GETFL)
+        fcntl.fcntl(proc.stderr, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        read += proc.stderr.read() or b""
+    except Exception:  # pragma: no cover
+        return read or None
+    proc._e2e_stderr_read = read
+    return read
+
+
 def _buffered_stderr(proc) -> int:
-    """Bytes sitting unread in the serve's stderr pipe, or -1 if unknowable.
+    """Bytes an un-drained serve left in its stderr pipe, or -1 if unknowable.
 
     A full pipe is the stall condition itself, so this distinguishes "the
     publisher survived a condition it should not have" from "this run never
@@ -204,14 +303,8 @@ def _buffered_stderr(proc) -> int:
     cause and which says nothing about the code. Reading unblocks ffmpeg, so
     only call it once a run is over.
     """
-    try:
-        import fcntl
-
-        flags = fcntl.fcntl(proc.stderr, fcntl.F_GETFL)
-        fcntl.fcntl(proc.stderr, fcntl.F_SETFL, flags | os.O_NONBLOCK)
-        return len(proc.stderr.read() or b"")
-    except Exception:  # pragma: no cover
-        return -1
+    unread = _unread_stderr(proc)
+    return -1 if unread is None else len(unread)
 
 
 def _why_not(proc, sink: FakeRtspSink) -> str:
@@ -221,13 +314,22 @@ def _why_not(proc, sink: FakeRtspSink) -> str:
     False``: whether ffmpeg had exited (and with what words), was still
     probing its input, or was blocked on a full stderr pipe is the whole
     diagnosis.
+
+    An un-drained serve has no tail kept for it, so what it wrote is read
+    from the pipe here and its end is quoted. It used to be counted only, and
+    a serve that exited before publishing left its reason in the pipe.
     """
     rc = proc.poll()
-    tail = [
-        line.decode("utf-8", "replace") if isinstance(line, bytes) else str(line)
-        for line in list(getattr(proc, "_aidot_stderr_tail", []))[-6:]
-    ]
-    unread = _buffered_stderr(proc) if not hasattr(proc, "_aidot_stderr_tail") else 0
+    if hasattr(proc, "_aidot_stderr_tail"):
+        unread = 0
+        tail = [
+            line.decode("utf-8", "replace") if isinstance(line, bytes) else str(line)
+            for line in list(proc._aidot_stderr_tail)[-6:]
+        ]
+    else:
+        text = _unread_stderr(proc)
+        unread = -1 if text is None else len(text)
+        tail = (text or b"")[-1500:].decode("utf-8", "replace").splitlines()[-8:]
     return (
         f"serve rc={rc}, RTSP requests seen {sink.requests}, "
         f"{sink.bytes_recv} media bytes, {unread} bytes of stderr unread, "
@@ -242,7 +344,7 @@ async def _kill(proc) -> None:
 
 async def test_the_publisher_lands_in_the_rtsp_server(rtsp_sink, lossy_feed):
     """No producer means every viewer gets a 404, however healthy the camera is."""
-    proc = _spawn_serve(lossy_feed, rtsp_sink, drain=True)
+    proc = await _start_serve(lossy_feed, rtsp_sink, drain=True)
     try:
         assert await rtsp_sink.wait_for_recording(30), (
             "the serve never got to RECORD - go2rtc would hold only the "
@@ -265,7 +367,7 @@ async def test_the_publisher_keeps_feeding_while_ffmpeg_logs(rtsp_sink, lossy_fe
     Without the drain ffmpeg blocks on its stderr write once the pipe fills, and
     the RTSP publish dies with it. With the drain the same stream keeps flowing.
     """
-    proc = _spawn_serve(lossy_feed, rtsp_sink, drain=True)
+    proc = await _start_serve(lossy_feed, rtsp_sink, drain=True)
     try:
         assert await rtsp_sink.wait_for_recording(30), _why_not(proc, rtsp_sink)
         assert await rtsp_sink.wait_for_bytes(20_000, 30), _why_not(proc, rtsp_sink)
@@ -300,7 +402,7 @@ async def test_an_undrained_serve_stalls_the_publisher(rtsp_sink, lossy_feed):
     test above is passing for free and no longer covers the outage. Failing
     loudly at that point is the intent, not noise.
     """
-    proc = _spawn_serve(lossy_feed, rtsp_sink, drain=False)
+    proc = await _start_serve(lossy_feed, rtsp_sink, drain=False)
     try:
         assert await rtsp_sink.wait_for_recording(30), _why_not(proc, rtsp_sink)
         assert await rtsp_sink.wait_for_bytes(20_000, 30), _why_not(proc, rtsp_sink)
@@ -331,3 +433,41 @@ async def test_an_undrained_serve_stalls_the_publisher(rtsp_sink, lossy_feed):
         )
     finally:
         await _kill(proc)
+
+
+async def test_a_serve_that_lost_its_port_is_started_again(rtsp_sink, lossy_feed):
+    """The port the feed chose is taken before ffmpeg binds it: not a failure.
+
+    Without the second start this is the CI failure itself - the serve gone
+    with rc=183 before it sent a request.
+    """
+    first = lossy_feed.dst_port
+    taken = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    taken.bind(("0.0.0.0", first))  # noqa: S104  # as whatever took it would
+    proc = await _start_serve(lossy_feed, rtsp_sink, drain=False)
+    try:
+        assert lossy_feed.dst_port != first, _why_not(proc, rtsp_sink)
+        assert await rtsp_sink.wait_for_recording(30), _why_not(proc, rtsp_sink)
+        assert await rtsp_sink.wait_for_bytes(20_000, 30), _why_not(proc, rtsp_sink)
+    finally:
+        taken.close()
+        await _kill(proc)
+
+
+async def test_a_serve_that_exits_for_another_reason_says_so(rtsp_sink, lossy_feed):
+    """Only a lost port is started again; anything else is reported in the
+    serve's own words, drained or not."""
+    with open(lossy_feed.sdp_path, "w") as handle:
+        handle.write("this is not a session description\n")
+    for drain in (False, True):
+        port = lossy_feed.dst_port
+        proc = await _start_serve(lossy_feed, rtsp_sink, drain=drain)
+        try:
+            assert proc.poll() is not None
+            assert lossy_feed.dst_port == port, "started again on a new port"
+            assert "bind failed" not in await _exit_words(proc)
+            why = _why_not(proc, rtsp_sink)
+            assert f"serve rc={proc.returncode}" in why
+            assert "Invalid data found when processing input" in why
+        finally:
+            await _kill(proc)
