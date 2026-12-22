@@ -4903,7 +4903,10 @@ def make_sdes_bridge(
                             _br_at, _br_al = _st_br.unpack_from("!HH", _bpkt, _br_off)
                             _br_av = _bpkt[_br_off + 4 : _br_off + 4 + _br_al]
                             _br_off += 4 + _br_al + (-_br_al % 4)
-                            if _br_at == 0x0012 and _br_al >= 8:  # XOR-PEER-ADDRESS
+                            # XOR-PEER-ADDRESS. The length tested is what
+                            # the packet carries, not what the attribute
+                            # claims: a short one must not be read past.
+                            if _br_at == 0x0012 and len(_br_av) >= 8:
                                 _br_xp = _st_br.unpack_from("!H", _br_av, 2)[0] ^ 0x2112
                                 _br_xb = bytes(
                                     a ^ b
@@ -5341,7 +5344,8 @@ def make_sdes_bridge(
                         # candidates to catch non-standard port usage.
                         _possible_sctp = (
                             (
-                                len(_bpkt) >= 12
+                                # > 12, not >= 12: byte 12 is read below.
+                                len(_bpkt) > 12
                                 and _bpkt[4:8]
                                 == b"\x00\x00\x00\x00"  # vtag=0 means INIT
                                 and _bpkt[12] in (0x01, 0x02, 0x0A, 0x0B, 0x06)
