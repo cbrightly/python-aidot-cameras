@@ -211,7 +211,8 @@ def test_async_speak_closes_its_own_session_on_every_exit(
     except RuntimeError:
         assert ending in ("raises", "stop_talk_raises")
     assert session.stopped == 1, "its own session is closed whatever happened"
-    assert session.talk_stopped == (1 if ending in ("plays", "stop_talk_raises") else 0)
+    # A refused start has taken the talk back itself; one that raised has not.
+    assert session.talk_stopped == (0 if ending == "refused" else 1)
 
 
 @pytest.mark.parametrize(
