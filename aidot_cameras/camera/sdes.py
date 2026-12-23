@@ -13,6 +13,7 @@ from .constants import (
     IOTYPE_USER_IPCAM_SPEAKERSTART_WEB_RTC_RESP,
     SDES_SPEAKERSTART_DELAY,
     SDES_TALK_PUMP_IDLE_TICK,
+    TALK_PCM_FRAME_BYTES,
 )
 from .protocol import (
     SPEAKER_ACK_TIMEOUT_S,
@@ -36,8 +37,17 @@ _STOP_MQTT_WAIT_S = 5.0
 #: timeout for no verdict.
 SDES_SPEAKER_ACK_TIMEOUT_S = SDES_SPEAKERSTART_DELAY + SPEAKER_ACK_TIMEOUT_S
 
-#: Samples in one 20 ms frame of the talk pump's 8 kHz audio.
-_TALK_FRAME = 160
+
+def _end_talk(state: dict) -> None:
+    """Stop a talk's audio and ask the bridge to close the speaker.
+
+    The SPEAKERSTART delay is re-armed: left set, the next talk's command
+    would be due at once, and the camera ignores one sent before its audio
+    path is ready.
+    """
+    state["provider"] = None
+    state["want_speaker"] = False
+    state["spk_eligible_ts"] = None
 
 
 class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
@@ -247,26 +257,14 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             return True
         # Either the camera refused, or the speaker command never left this
         # process.  Stop the microphone rather than stream viewer audio at a
-        # speaker that never opened.  The SPEAKERSTART delay is re-armed as
-        # the other three ways out of a talk re-arm it: left set, the next
-        # talk's command is due at once, and the camera ignores one sent
-        # before its audio path is ready.
-        self._talk_state["want_speaker"] = False
-        self._talk_state["provider"] = None
-        self._talk_state["spk_eligible_ts"] = None
+        # speaker that never opened.
+        _end_talk(self._talk_state)
         return False
 
     async def async_stop_talk(self) -> bool:
         """End two-way audio: close the camera speaker and stop sending audio."""
         if self._talk_state is not None:
-            # The bridge thread sends SPEAKERSTOP(849) when want_speaker flips off;
-            # clearing the provider stops the pump from emitting audio.  Reset
-            # spk_eligible_ts so a later clip on this SAME session waits the full
-            # SPEAKERSTART delay again - a stale timestamp would make the next
-            # SPEAKERSTART fire immediately and the camera ignore it (no 851 ACK).
-            self._talk_state["want_speaker"] = False
-            self._talk_state["provider"] = None
-            self._talk_state["spk_eligible_ts"] = None
+            _end_talk(self._talk_state)
         return True
 
     @property
@@ -700,7 +698,7 @@ def _run_sdes_talk_pump(state: dict) -> None:
     _seq = 1
     _ts = 0
     _fill = settings.read("AIDOT_SDES_TALK_FILL")
-    _silence = pcm_to_alaw(b"\x00" * (2 * _TALK_FRAME))
+    _silence = pcm_to_alaw(b"\x00" * TALK_PCM_FRAME_BYTES)
     # True once a packet has gone out: from then on every tick sends one.
     _flowing = False
     _next = _t.time()
@@ -736,11 +734,7 @@ def _run_sdes_talk_pump(state: dict) -> None:
                 except Exception:
                     _pcm = None
                 if _pcm is None:
-                    # Clip finished - ask the bridge to SPEAKERSTOP; re-arm the
-                    # SPEAKERSTART delay for any later clip on this session.
-                    state["provider"] = None
-                    state["want_speaker"] = False
-                    state["spk_eligible_ts"] = None
+                    _end_talk(state)
                 else:
                     _alaw = pcm_to_alaw(_pcm) or _alaw
             if _alaw:

@@ -46,6 +46,51 @@ class _FakeSession:
         self.session_stopped = True
 
 
+class _SlowStart(_FakeSession):
+    """The speaker's answer never comes; ``fails`` raises in its place."""
+
+    def __init__(self, fails=False):
+        super().__init__()
+        self.waiting = asyncio.Event()
+        self.fails = fails
+
+    async def async_start_talk(self, provider):
+        self.waiting.set()
+        if self.fails:
+            raise OSError("the camera went away")
+        await asyncio.Event().wait()
+
+
+def test_a_talk_cancelled_while_it_starts_is_stopped():
+    """The start has already set the talk going: left there, the bridge opens
+    the speaker and the audio plays on with nobody holding ``max_seconds``."""
+
+    async def run():
+        fake = _SlowStart()
+        dc = types.SimpleNamespace(_stream_session=fake)
+        task = asyncio.create_task(
+            CameraDeviceClient.async_speak(dc, lambda: b"", max_seconds=5)
+        )
+        await fake.waiting.wait()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        return fake
+
+    assert asyncio.run(run()).stopped
+
+
+def test_a_start_that_raised_is_stopped():
+    async def run():
+        fake = _SlowStart(fails=True)
+        dc = types.SimpleNamespace(_stream_session=fake)
+        with contextlib.suppress(OSError):
+            await CameraDeviceClient.async_speak(dc, lambda: b"", max_seconds=5)
+        return fake
+
+    assert asyncio.run(run()).stopped
+
+
 def _run(dc, provider, **kw):
     return asyncio.run(CameraDeviceClient.async_speak(dc, provider, **kw))
 

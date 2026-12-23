@@ -6,6 +6,34 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **A talk, a PTZ move and the keep-alive reach a battery or PTZ camera whose
+  media comes through our relay.** 1.5.14 wrapped the talk's audio for such a
+  camera and not the command that opens its speaker: that command, and every
+  other one, was still written to the TURN server, which drops it while the
+  send reports success. So the talk was still not heard, whatever 1.5.14's
+  entry says. Every command now takes the route the camera's handshake came
+  in on. Found by review and tested on loopback; the session shape has not
+  been seen on a camera here.
+- **A command that could not be sent no longer blocks the ones after it.**
+  Each command carries a number, spent when it was built. One that failed to
+  leave this host was never sent under that number, so a camera following
+  SCTP's rules would hold back every later command of the session, the talk
+  command 1.5.14 sends again among them. The number is now given back. Found
+  by review and tested on loopback; not seen on a camera.
+- **A talk cancelled while it is starting is stopped.** On a session already
+  open for a view, the audio could go on playing after the caller had gone,
+  with nothing left to apply its time limit.
+
+### Changed
+- **1.5.13's note that a talk's echo "is cancelled every time" was wrong.**
+  In a second run (2026-12-23, one battery A001513, three 2 s tones, a second
+  camera as the listener) every tone played in one piece, and all three came
+  back through the camera's own microphone, one of them only as an overtone.
+  The first run had looked at each tone's own pitch alone. The PTZ A001064,
+  measured for the first time, played all three with one or two breaks of
+  about 0.1 s and sent none back.
+
 ## [1.5.14]
 
 **What you will notice:** nothing on a camera that streams and talks today.

@@ -7182,7 +7182,9 @@ class CameraMixin(
                 return None
             return frame
 
-        started = False
+        # None until the start has answered: one cancelled or raised part-way
+        # has set the talk going and not taken it back, as a refused one has.
+        started = None
         try:
             started = bool(await session.async_start_talk(_provider))
             if not started:
@@ -7215,7 +7217,7 @@ class CameraMixin(
             # Whatever happened above - a start that raised, a cancelled wait -
             # the talk is stopped and a session this call opened is closed.
             try:
-                if started:
+                if started is not False:
                     await session.async_stop_talk()
             finally:
                 if own_session:

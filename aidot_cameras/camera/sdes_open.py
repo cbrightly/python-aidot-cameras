@@ -4327,6 +4327,10 @@ def make_sdes_bridge(
                 return
             _s.sendto(_data, _addr)
 
+        def _br_sender(_s, _addr, _peer):
+            """``_br_send_to_cam`` bound to one packet's route."""
+            return lambda _data: _br_send_to_cam(_s, _data, _addr, _peer)
+
         _br_stun_resp_count = 0
         _tutk_trigger_sent = False
         # Instrumentation for the first-media stall report.  These four are
@@ -4378,6 +4382,31 @@ def make_sdes_bridge(
             else:
                 _media_hold.send(_sock, _pkt, _port, pace=_time_br.sleep, log=_status)
 
+        def _dcep_send_data(_payload):
+            """Send one encrypted SCTP DATA chunk (PPID 53) to the camera, by
+            the route its handshake came in on: wrapped for the camera when
+            that was our relay, since ``dcep_src`` is then the TURN server.
+
+            A chunk that did not go out gives its numbers back.  The chunks
+            are ordered and nothing here retransmits, so a number that is
+            never sent leaves the camera waiting for it, and holding back
+            every later command of the session.
+            """
+            _before = _sctp["local_tsn"], _sctp["stream_seq"]
+            _chunk = _sctp_data(53, _payload)
+            _after = _sctp["local_tsn"], _sctp["stream_seq"]
+            try:
+                _br_send_to_cam(
+                    _sctp["dcep_sock"],
+                    _enc_c8_sctp(_sctp_pkt(_sctp["peer_tag"], _chunk)),
+                    _sctp["dcep_src"],
+                    _sctp.get("dcep_peer"),
+                )
+            except Exception:
+                if (_sctp["local_tsn"], _sctp["stream_seq"]) == _after:
+                    _sctp["local_tsn"], _sctp["stream_seq"] = _before
+                raise
+
         def _sdes_send_avio(_seq, _cmd, _extra=b""):
             """The one AVIO sender on SDES: an encrypted SCTP DATA chunk (PPID 53).
 
@@ -4387,15 +4416,9 @@ def make_sdes_bridge(
             fails, and each caller decides what that means to it.  Bridge
             thread only: _sctp_data advances the shared TSN.
             """
-            _csock = _sctp.get("dcep_sock")
-            _csrc = _sctp.get("dcep_src")
-            if _csock is None or _csrc is None:
+            if _sctp.get("dcep_sock") is None or _sctp.get("dcep_src") is None:
                 return False
-            _chunk = _sctp_data(53, avio_frame(_seq, _cmd, _extra))
-            _csock.sendto(
-                _enc_c8_sctp(_sctp_pkt(_sctp["peer_tag"], _chunk)),
-                _csrc,
-            )
+            _dcep_send_data(avio_frame(_seq, _cmd, _extra))
             return True
 
         _open_number = _register_open(self.device_id, _media_progress)
@@ -4738,15 +4761,9 @@ def make_sdes_bridge(
                     _sctp.get("state") == "DCEP_WAIT"
                     and _time_br.time() - _sctp.get("dcep_sent_ts", 0.0) >= 0.3
                 ):
-                    _dw_sock = _sctp.get("dcep_sock")
-                    _dw_src = _sctp.get("dcep_src")
-                    if _dw_sock and _dw_src:
+                    if _sctp.get("dcep_sock") and _sctp.get("dcep_src"):
                         try:
-                            _lv_dw = _sctp_data(53, _session_mode_req_msg())
-                            _dw_sock.sendto(
-                                _enc_c8_sctp(_sctp_pkt(_sctp["peer_tag"], _lv_dw)),  # noqa: F821
-                                _dw_src,
-                            )
+                            _dcep_send_data(_session_mode_req_msg())
                             _sctp["state"] = "DONE"
                             _sdes_probe_received = True
                             _last_hb_ts = _time_br.time()
@@ -4816,13 +4833,15 @@ def make_sdes_bridge(
                                 _csrc = _sctp.get("dcep_src")
                                 if _csock is None or _csrc is None:
                                     return False
-                                _csock.sendto(
+                                _br_send_to_cam(
+                                    _csock,
                                     _enc_c8_sctp(
                                         _sctp_pkt(
                                             _sctp["peer_tag"], _sctp_abort_chunk()
                                         )
                                     ),
                                     _csrc,
+                                    _sctp.get("dcep_peer"),
                                 )
                                 return True
 
@@ -5495,7 +5514,9 @@ def make_sdes_bridge(
                                 _sctp["state"] = "ESTABLISHED"
                                 _status("SDES DC: SCTP COOKIE-ACK - DataChannel OPEN")
                                 try:
-                                    _sctp_send_living(_bs, _bsrc)
+                                    _sctp_send_living(
+                                        _br_sender(_bs, _bsrc, _br_cam_peer)
+                                    )
                                 except Exception as _sle:
                                     _LOGGER.warning(
                                         "SDES DC: send living failed: %s", _sle
@@ -5792,6 +5813,7 @@ def make_sdes_bridge(
                                         _sctp["dcep_sent_ts"] = _time_br.time()
                                         _sctp["dcep_sock"] = _bs
                                         _sctp["dcep_src"] = _bsrc
+                                        _sctp["dcep_peer"] = _br_cam_peer
                                         _status(
                                             "SDES DC: COOKIE-ECHO"
                                             " -> COOKIE-ACK + DCEP_OPEN(50),"
@@ -6310,9 +6332,7 @@ def make_sdes_bridge(
                                 _talk_state,
                                 _bs,
                                 _bsrc,
-                                lambda _d, _s=_bs, _a=_bsrc, _p=_br_cam_peer: (
-                                    _br_send_to_cam(_s, _d, _a, _p)
-                                ),
+                                _br_sender(_bs, _bsrc, _br_cam_peer),
                             ):
                                 _status(
                                     f"SDES talk: camera audio addr captured"
@@ -6351,9 +6371,7 @@ def make_sdes_bridge(
                                 _talk_state,
                                 _bs,
                                 _bsrc,
-                                lambda _d, _s=_bs, _a=_bsrc, _p=_br_cam_peer: (
-                                    _br_send_to_cam(_s, _d, _a, _p)
-                                ),
+                                _br_sender(_bs, _bsrc, _br_cam_peer),
                             ):
                                 _status(
                                     f"SDES talk: camera media addr captured"
@@ -6388,10 +6406,8 @@ def make_sdes_bridge(
                             # stale address after a mid-session address
                             # change just drops; the NACK path keeps its
                             # own per-event binding for exactly that case.
-                            _bridge_fn._send_to_cam = (
-                                lambda _d, _s=_bs, _a=_bsrc, _p=_br_cam_peer: (
-                                    _br_send_to_cam(_s, _d, _a, _p)
-                                )
+                            _bridge_fn._send_to_cam = _br_sender(
+                                _bs, _bsrc, _br_cam_peer
                             )
                             # The start-up burst, when there is one
                             # (AIDOT_SDES_PLI_GAPS), starts from here.
@@ -6558,12 +6574,7 @@ def make_sdes_bridge(
                                     enabled=getattr(_bridge_fn, "_nack_on", True),
                                 )
                                 if _nk_lost and _send_video_nack(
-                                    # bound now: called synchronously
-                                    # inside the helper, but the loop
-                                    # vars must not be late-bound.
-                                    lambda _d, _s=_bs, _a=_bsrc, _p=_br_cam_peer: (
-                                        _br_send_to_cam(_s, _d, _a, _p)
-                                    ),
+                                    _br_sender(_bs, _bsrc, _br_cam_peer),
                                     getattr(_bridge_fn, "_pli_tx_sess", None),
                                     _CAM_RTCP_SENDER_SSRC,
                                     _bridge_fn._cam_video_ssrc,
@@ -8307,11 +8318,11 @@ async def _sdes_open_sctp_helpers(self, ps: _SdesOpenState) -> None:
 
     ps._session_mode_req_msg = _session_mode_req_msg
 
-    def _sctp_send_living(sock, addr):
+    def _sctp_send_living(send):
         dcep = _sctp_data(50, _dcep_open_msg())
         living = _sctp_data(53, _session_mode_req_msg())
-        sock.sendto(_sctp_pkt(ps._sctp["peer_tag"], dcep), addr)
-        sock.sendto(_sctp_pkt(ps._sctp["peer_tag"], living), addr)
+        send(_sctp_pkt(ps._sctp["peer_tag"], dcep))
+        send(_sctp_pkt(ps._sctp["peer_tag"], living))
         ps._sctp["state"] = "DONE"
         ps._status("SDES DC: sent DATA_CHANNEL_OPEN + SESSION_MODE_REQ(5376) via SCTP")
 

@@ -17,9 +17,11 @@ import pytest
 
 pylibsrtp = pytest.importorskip("pylibsrtp")
 
-from aidot_cameras.camera.sdes import _TALK_FRAME, _run_sdes_talk_pump
+from aidot_cameras.camera.constants import TALK_PCM_FRAME_BYTES
+from aidot_cameras.camera.sdes import _run_sdes_talk_pump
 from aidot_cameras.g711 import pcm_to_alaw
 
+_TALK_FRAME = TALK_PCM_FRAME_BYTES // 2  # samples
 _FRAME = b"\x10\x20" * _TALK_FRAME  # 20 ms of s16le PCM at 8 kHz
 _VOICE = pcm_to_alaw(_FRAME)
 _SILENCE = pcm_to_alaw(b"\x00" * (2 * _TALK_FRAME))

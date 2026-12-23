@@ -104,10 +104,8 @@ class _Bridge:
         def _dcep_open_msg():
             return struct.pack("!BBHIHH", 0x03, 0x00, 256, 0, 4, 0) + b"data"
 
-        def _sctp_send_living(sock, addr):
-            sock.sendto(
-                _sctp_pkt(sctp["peer_tag"], _sctp_data(50, _dcep_open_msg())), addr
-            )
+        def _sctp_send_living(send):
+            send(_sctp_pkt(sctp["peer_tag"], _sctp_data(50, _dcep_open_msg())))
             sctp["state"] = "DONE"
 
         fn = make_sdes_bridge(
