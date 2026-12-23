@@ -32,7 +32,9 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   back through the camera's own microphone, one of them only as an overtone.
   The first run had looked at each tone's own pitch alone. The PTZ A001064,
   measured for the first time, played all three with one or two breaks of
-  about 0.1 s and sent none back.
+  about 0.1 s and sent none back. A spoken sentence the same day, twice
+  through each camera, was heard whole and came back from neither, so what
+  returns seems to be steady tones and not speech.
 
 ## [1.5.14]
 
