@@ -27,6 +27,7 @@ from aidot_cameras.camera.model_profiles import (
     plain_rtp_families,
     resolve_model_profile,
 )
+from tests.ast_guards import package_modules
 
 PKG = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aidot_cameras"
@@ -287,16 +288,10 @@ def _bare_model_ids(tree: ast.AST) -> list[tuple[int, str]]:
 def _package_modules() -> list[tuple[str, str]]:
     """(path relative to the repo, source) for every module in the package,
     the vendored tree excluded."""
-    out = []
-    for root, _dirs, files in os.walk(PKG):
-        if "_vendor" in root:
-            continue
-        for f in sorted(files):
-            if f.endswith(".py"):
-                path = os.path.join(root, f)
-                with open(path, encoding="utf-8") as fh:
-                    out.append((os.path.relpath(path, REPO), fh.read()))
-    return out
+    return [
+        (os.path.relpath(p, REPO), p.read_text(encoding="utf-8"))
+        for p in package_modules()
+    ]
 
 
 def test_no_model_id_is_spelled_outside_the_table():

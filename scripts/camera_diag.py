@@ -182,6 +182,7 @@ async def _diag_one(client, device, hold: float) -> bool:
         print(f"    handshake: {established:.1f}s via {type(session).__name__}")
         samples = await _hold(session, hold)
         counted = _media_stats(session)
+        packets = int((counted or {}).get("packets") or 0)
 
         # Connection health (best-effort; SDES sessions have no .get_stats).
         stats = None
@@ -208,7 +209,7 @@ async def _diag_one(client, device, hold: float) -> bool:
                     "    largest gaps: "
                     + ", ".join(f"{g:.2f}s@t={at:.1f}s" for g, at in gaps)
                 )
-        elif counted is not None and int(counted.get("packets") or 0) > 0:
+        elif packets > 0:
             _report_counted(samples, counted, established)
         else:
             print("    frames=0 (NO MEDIA)")
@@ -236,9 +237,7 @@ async def _diag_one(client, device, hold: float) -> bool:
 
         # Frames where the transport decodes here, the bridge's own count
         # where it does not: either is media that reached this host.
-        ok = len(ts) > 0 or (
-            counted is not None and int(counted.get("packets") or 0) > 0
-        )
+        ok = len(ts) > 0 or packets > 0
         print(f"    => {'PASS' if ok else 'NO MEDIA'}")
         return ok
     except Exception as exc:
