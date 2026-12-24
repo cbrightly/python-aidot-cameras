@@ -12,9 +12,11 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   answers and that address has the highest port, the library streamed on the one
   that works without ever confirming it, and the camera closed the session 19.5
   s after connect. The library now confirms the path in use every 4 to 6 s.
-  Measured on 2026-12-24 on three A000088, 30 sessions: all 8 on an unconfirmed
-  path were closed at 19.5 s, none of the 22 on a confirmed one. How often the
-  heartbeat is sent made no difference.
+  Measured on 2026-12-24 on three A000088, one of which offers such addresses,
+  with the old and the new behaviour in turn: of 48 sessions with the old one 13
+  were on an unconfirmed path, and all 13 were closed; of 45 with the new one
+  none was, 12 of them on a path the old one would have left unconfirmed. How
+  often the heartbeat is sent made no difference.
 - **A DTLS camera that reopens its session no longer costs a viewer 5 s, or
   the stream.** Each camera session published to go2rtc anew, and go2rtc
   (1.9.14 and 1.9.15) neither moves a stream's readers to the new publisher nor
@@ -29,7 +31,8 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   same for a viewer on the first go2rtc, which before got no more pictures. It
   is kept for 10 s at most, and ended at once when the camera is not
   straight back: a reopen that is refused or fails, a paced wait, a serve that
-  goes dormant or is stopped. Not yet seen on a camera. SDES cameras (battery,
+  goes dormant or is stopped. Sound and picture start together again in each
+  session, as in a new publish. Not yet seen on a camera. SDES cameras (battery,
   PTZ) publish as before.
 
 ### Added

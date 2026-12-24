@@ -406,7 +406,12 @@ class RtpTimeline:
         self._out_ts = random.getrandbits(31)
         self._last_in: Optional[int] = None
         self._last_arrival = 0.0
-        self._new_source = False
+        #: Ticks from the zero of the clock ``start_at`` shares between tracks
+        #: to the last output timestamp.
+        self._since_zero = 0
+        #: (place on that clock in s, wall time it is the place at) the next
+        #: input goes on from; None while the camera's own clock is followed.
+        self._start: Optional[Tuple[float, float]] = None
         # steered state: arrival anchor, output and camera position (s since
         # the anchor), learned rate, the target the output eases onto, the
         # base the first learned rate rebases from, (arrival, camera s,
@@ -429,25 +434,41 @@ class RtpTimeline:
         self.repairs = 0
         self.packets = 0
 
-    def new_source(self) -> None:
+    def start_at(self, place_s: float, now: float) -> None:
         """The next input comes from another clock (a new camera session): it
-        says nothing about how far the output should move, so the first frame
-        moves it by the wall time since the last one. Sequence numbers, SSRC
-        and the output timestamps carry on."""
-        self._new_source = True
+        says nothing about how far the output should move. It goes to
+        ``place_s`` on a clock shared with the publish's other tracks, moved on
+        by the time since ``now``. Sequence numbers, SSRC and the output
+        timestamps carry on. Not for ``steered``, whose output is a position
+        eased towards a target of its own."""
+        assert self.policy != "steered"
+        self._start = (place_s, now)
+
+    def place(self, now: float) -> float:
+        """Where on the shared clock this track is at ``now``."""
+        if self._last_in is None:
+            return 0.0
+        return self._since_zero / self.clock_rate + now - self._last_arrival
 
     def stamp(self, in_ts: int, arrival: Optional[float] = None) -> Tuple[int, int]:
         """``(seq, ts)`` for the next packet carrying camera timestamp ``in_ts``."""
         now = self._clock() if arrival is None else arrival
         in_ts &= 0xFFFFFFFF
+        start, self._start = self._start, None
+        if start is not None:
+            to = round((start[0] + now - start[1]) * self.clock_rate)
         if self._last_in is None:
             self._last_in, self._last_arrival = in_ts, now
             self._anchor = now
             self._window.append((now, 0.0, 0.0))
-        elif in_ts != self._last_in or self._new_source:
-            d = 0 if self._new_source else _signed32(in_ts - self._last_in)
+            if start is not None:
+                self._since_zero = to
+        elif in_ts != self._last_in or start is not None:
+            d = _signed32(in_ts - self._last_in)
             by_arrival = max(1, round((now - self._last_arrival) * self.clock_rate))
-            if self.policy == "steered":
+            if start is not None:
+                step = max(1, to - self._since_zero)
+            elif self.policy == "steered":
                 step = self._steer(d, now)
             elif 0 < d <= self.max_step:
                 step = d
@@ -455,8 +476,8 @@ class RtpTimeline:
                 step = by_arrival
                 self.repairs += 1
             self._out_ts = (self._out_ts + step) & 0xFFFFFFFF
+            self._since_zero += step
             self._last_in, self._last_arrival = in_ts, now
-        self._new_source = False
         self._seq = (self._seq + 1) & 0xFFFF
         self.packets += 1
         return self._seq, self._out_ts
@@ -1181,8 +1202,10 @@ class PublishSink:
         #: What ``video_media_ticks`` read at this camera session's first
         #: picture (None until then): where the session's TS starts from 0.
         self._session_from: Optional[int] = 0
-        #: The AAC counters when this camera session began.
-        self._stats_from: dict = {}
+        #: ``aac.frames`` and ``aac_seconds`` when this camera session began.
+        self._aac_from: Tuple[int, float] = (0, 0.0)
+        #: The AAC track has yet to be brought up to the session's first picture.
+        self._aac_behind = False
         self._video_out_prev: Optional[int] = None
         #: Video was published since the last AAC tick.
         self.video_moved = False
@@ -1197,14 +1220,15 @@ class PublishSink:
 
     def next_session(self, ts_session) -> None:
         """Another camera session goes on in the same publish. The tracks'
-        media clocks run on; its TS starts again from 0 at its first picture,
-        without the silence that covers the gap, and the stats count from here."""
+        media clocks run on, the AAC pacer starts anew at the session's first
+        picture, as its TS does from 0, and the stats count from here."""
         self.ts_session = ts_session
         self._session_from = None
         self.video_moved = False
-        self._stats_from = {}  # so that this reads the totals
-        self._stats_from = self.aac_stats()
-        self._stats_from.pop("aac_align_ms")  # the track's start, not a count
+        if self.aac is not None:
+            self.aac.next_session()
+            self._aac_behind = True
+            self._aac_from = (self.aac.frames, self.aac_seconds)
 
     # -- video --------------------------------------------------------------- #
 
@@ -1238,6 +1262,7 @@ class PublishSink:
             return
         started = time.monotonic()
         try:
+            self._catch_up_aac(pub)
             self._send_aac(pub, self.aac.feed(alaw, pcma_ts, now))
         finally:
             self.aac_seconds += time.monotonic() - started
@@ -1255,11 +1280,24 @@ class PublishSink:
             return
         self.video_moved = False
         started = time.monotonic()
-        video_media_s = self.video_media_ticks / self.video_clock_rate
+        video_media_s = (
+            self.video_media_ticks - (self._session_from or 0)
+        ) / self.video_clock_rate
         try:
+            self._catch_up_aac(pub)
             self._send_aac(pub, self.aac.tick(started, video_media_s))
         finally:
             self.aac_seconds += time.monotonic() - started
+
+    def _catch_up_aac(self, pub: RtspPublisher) -> None:
+        """Silence for the time between two camera sessions, up to the new
+        one's first picture. No audio is published ahead of that picture, so
+        this runs before the session's first sound."""
+        if self._aac_behind and self._session_from is not None:
+            assert self.aac is not None
+            self._aac_behind = False
+            place_s = self._session_from / self.video_clock_rate
+            self._send_aac(pub, self.aac.catch_up(place_s))
 
     def _send_aac(self, pub: RtspPublisher, packets) -> None:
         track, aac = self.aac_track, self.aac
@@ -1300,15 +1338,15 @@ class PublishSink:
         aac = self.aac
         if aac is None:
             return dict.fromkeys(AAC_STAT_KEYS, 0) | {"aac_seconds": 0.0}
-        total = {
-            "aac_frames": aac.frames,
-            "aac_seconds": round(self.aac_seconds, 3),
+        frames_from, seconds_from = self._aac_from
+        return {
+            "aac_frames": aac.frames - frames_from,
+            "aac_seconds": round(self.aac_seconds - seconds_from, 3),
             "aac_silence_samples": aac.pacer.silence_samples,
             "aac_trimmed_samples": aac.pacer.trimmed_samples,
             "aac_reanchors": aac.pacer.reanchors,
             "aac_align_ms": round(aac.pacer.align_samples * 1000 / PCMA_RATE),
         }
-        return {k: round(v - self._stats_from.get(k, 0), 3) for k, v in total.items()}
 
     def aac_summary(self) -> str:
         """The AAC part of the end-of-publish line ("" without AAC)."""
@@ -2027,11 +2065,21 @@ class DtlsPublish:
         # The mux this replaces conditioned the camera's audio; keep that.
         self.agc = AlawAgc()
         self.pub = publisher_factory(url, build_publish_sdp(tracks, fmtp), tracks)
+        self._start_tracks()
+
+    def _start_tracks(self) -> None:
+        """Both tracks go on from one place, that of the one further on. Each
+        session begins with a backlog of its own size, mostly of video, which
+        puts video ahead of audio for as long as the session lasts; carried
+        into the next session it would add to that one's."""
+        now = time.monotonic()
+        place_s = max(self.vtl.place(now), self.atl.place(now))
+        self.vtl.start_at(place_s, now)
+        self.atl.start_at(place_s, now)
 
     def next_session(self, ts_session) -> None:
         """The camera is back on a new session, with its own clocks."""
-        self.vtl.new_source()
-        self.atl.new_source()
+        self._start_tracks()
         self.sink.next_session(ts_session)
 
     def counts(self) -> dict:
@@ -2052,10 +2100,10 @@ class PublishHold:
     ``park`` when a session ends, ``take`` when the next one
     publishes. A publish nobody takes is ended after ``seconds``, and ``drop``
     ends it at once - for a camera that is not coming straight back, which must
-    not go on looking published. After ``drop`` nothing is kept until the next
-    ``take``, so a publish thread that finishes late cannot leave one behind.
-    Thread-safe; closing is done on a thread of its own, since a publisher's
-    TEARDOWN can block for a second.
+    not go on looking published. Each ``take`` gives a ticket, and only the
+    latest one's holder may park, and not after a ``drop``: a publish thread
+    that finishes late can leave nothing behind. Thread-safe; closing is done
+    on a thread of its own, since a publisher's TEARDOWN can block for a second.
     """
 
     def __init__(self, device_id: str = "?", seconds: float = PUBLISH_HOLD_S) -> None:
@@ -2064,42 +2112,46 @@ class PublishHold:
         self._lock = threading.Lock()
         self._kept: Optional[DtlsPublish] = None
         self._timer: Optional[threading.Timer] = None
-        self._open = True
+        self._ticket: Optional[object] = None
 
-    def take(self, url: str) -> Optional[DtlsPublish]:
-        """The kept publish, if it is to ``url`` and still connected."""
-        kept = self._empty(accepting=True)
-        if kept is None:
-            return None
-        if kept.url == url and kept.pub.alive:
-            return kept
-        self._end(kept)
-        return None
+    def take(self, url: str) -> Tuple[Optional[DtlsPublish], object]:
+        """The kept publish, if it is to ``url`` and still connected, and the
+        ticket to ``park`` with."""
+        ticket = object()
+        kept = self._empty(ticket)
+        if kept is not None and not (kept.url == url and kept.pub.alive):
+            self._end(kept)
+            kept = None
+        return kept, ticket
 
-    def park(self, publish: DtlsPublish) -> bool:
+    def park(self, publish: DtlsPublish, ticket: object) -> bool:
         """Keep ``publish`` for the next session; False if it is not wanted."""
         if not publish.pub.alive:
             return False
+        timer = threading.Timer(self._seconds, self._expired, (publish,))
+        timer.daemon = True
         with self._lock:
-            if not self._open:
+            if ticket is None or self._ticket is not ticket:
                 return False
-            self._kept = publish
-            self._timer = threading.Timer(self._seconds, self._expired, (publish,))
-            self._timer.daemon = True
-            self._timer.start()
+            try:
+                timer.start()
+            except RuntimeError:  # no thread to be had: do not keep it for ever
+                return False
+            self._ticket = None
+            self._kept, self._timer = publish, timer
         return True
 
     def drop(self) -> None:
         """End what is kept, and keep nothing more until the next ``take``."""
-        kept = self._empty(accepting=False)
+        kept = self._empty(None)
         if kept is not None:
             self._end(kept)
 
-    def _empty(self, *, accepting: bool) -> Optional[DtlsPublish]:
+    def _empty(self, ticket: Optional[object]) -> Optional[DtlsPublish]:
         with self._lock:
             kept, self._kept = self._kept, None
             timer, self._timer = self._timer, None
-            self._open = accepting
+            self._ticket = ticket
         if timer is not None:
             timer.cancel()
         return kept
@@ -2118,9 +2170,13 @@ class PublishHold:
 
     @staticmethod
     def _end(publish: DtlsPublish) -> None:
-        threading.Thread(
+        end = threading.Thread(
             target=publish.pub.close, name="aidot-publish-end", daemon=True
-        ).start()
+        )
+        try:
+            end.start()
+        except RuntimeError:  # no thread to be had: callers have more to undo
+            publish.pub.close()
 
 
 def dtls_rtp_publish_run(
@@ -2156,7 +2212,7 @@ def dtls_rtp_publish_run(
     stopped after it has published a picture.
     """
     res = result if result is not None else {}
-    line = hold.take(url) if hold is not None else None
+    line, ticket = hold.take(url) if hold is not None else (None, None)
     carried = line is not None
     if line is None:
         line = DtlsPublish(
@@ -2289,5 +2345,5 @@ def dtls_rtp_publish_run(
         # for with its readers left looking at the last one's. Nor one whose AAC
         # encoder gave up: the next session's publish gets a new one.
         keep = vstarted and "error" not in res and not (aac and aac.failed)
-        if hold is None or not keep or not hold.park(line):
+        if hold is None or not keep or not hold.park(line, ticket):
             pub.close(teardown=True)

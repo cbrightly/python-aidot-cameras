@@ -436,7 +436,10 @@ readers on a publisher that has gone: another go2rtc reading it notices by its
 own 5 s read timeout, anything else never does. So when a session ends and the
 serve reopens at once, the publish stays connected (`PublishHold`, 10 s at
 most) and the next session carries on its sequence numbers, timestamps and
-SSRCs, moved on by the time that passed; the log says `carried on to`. A
+SSRCs, moved on by the time that passed; the log says `carried on to`. All
+tracks go on from one place, and the AAC start correction above is made anew:
+each session opens with a video backlog of its own size, and the head start it
+gives video would otherwise add up from session to session. A
 reopen that fails or is refused, a paced wait, an idle release or a stop ends
 it at once, so a camera that is not coming back is not listed as published.
 An SDES camera's publish still ends with its session: its keepalive waits about

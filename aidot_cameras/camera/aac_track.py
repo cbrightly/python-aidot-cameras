@@ -162,6 +162,10 @@ class AacPacer:
         self.align_samples = 0
         self.align_corrections = 0
 
+    def started_ahead(self, samples: int) -> None:
+        """The track is ``samples`` past the video's start already."""
+        self._pre_samples = samples
+
     def feed(self, alaw: bytes, pcma_ts: int, now: float) -> List[bytes]:
         out: List[bytes] = []
         if not alaw:
@@ -399,6 +403,7 @@ class AacTrack:
         self._ts = random.getrandbits(31)
         self.frames = 0
         self.failed = False
+        self._samples = 0  # 8 kHz samples encoded so far
 
     def feed(
         self, alaw: bytes, pcma_ts: int, now: float
@@ -414,6 +419,21 @@ class AacTrack:
             return []
         return self._run(lambda: self.pacer.tick(now, video_media_s=video_media_s))
 
+    def next_session(self) -> None:
+        """The camera is back on a new session: its start is lined up with its
+        video's anew. The encoder and the RTP numbering run on."""
+        self.pacer = AacPacer(self._device_id)
+
+    def catch_up(self, place_s: float) -> List[Tuple[int, int, bytes]]:
+        """Silence up to ``place_s``, the new session's first picture, counted
+        from the track's start."""
+        behind = round(place_s * PCMA_RATE) - self._samples
+        if behind < 0:
+            self.pacer.started_ahead(-behind)
+        if behind <= 0 or self.failed:
+            return []
+        return self._run(lambda: [ALAW_SILENCE * behind])
+
     def _run(self, pace) -> List[Tuple[int, int, bytes]]:
         # The pacer call and the encode loop share one try: either can raise
         # (an encoder failure, or a pacer bug), and both must isolate the
@@ -423,6 +443,7 @@ class AacTrack:
         out: List[Tuple[int, int, bytes]] = []
         try:
             for block in pace():
+                self._samples += len(block)
                 for au in self._enc.encode(block):
                     self._seq = (self._seq + 1) & 0xFFFF
                     out.append((self._seq, self._ts, packetize_aac(au)))

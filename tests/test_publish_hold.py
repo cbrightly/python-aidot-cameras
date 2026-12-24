@@ -17,6 +17,7 @@ import time
 
 import pytest
 
+from aidot_cameras.camera import aac_track
 from aidot_cameras.camera import client as cc
 from aidot_cameras.camera import rtsp_publish as rp
 from aidot_cameras.exceptions import AidotCameraBusy
@@ -32,20 +33,19 @@ URL = "rtsp://127.0.0.1:18555/aidot_cam"
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("policy", ["hybrid", "steered"])
 @pytest.mark.parametrize(
     "first",
     [5_000_000, 1_000_000 + 9000, 1_000_000 + 6000, 40],
     ids=["far ahead", "one frame ahead", "same", "behind"],
 )
-def test_a_new_source_moves_the_output_by_the_wall_time(policy, first):
+def test_a_new_camera_clock_moves_the_output_by_the_wall_time(first):
     """Whatever the next camera session's clock starts from - a value one frame
     on from the last would otherwise be taken for the next frame."""
-    tl = rp.RtpTimeline(90000, policy=policy)
+    tl = rp.RtpTimeline(90000)
     tl.stamp(1_000_000, 10.0)
     seq, out = tl.stamp(1_006_000, 10.0 + 1 / 15)
     ssrc = tl.ssrc
-    tl.new_source()
+    tl.start_at(tl.place(12.0), 12.0)
     seq2, out2 = tl.stamp(first, 12.5 + 1 / 15)
     assert (out2 - out) & 0xFFFFFFFF == pytest.approx(2.5 * 90000, abs=2)
     assert (seq2 - seq) & 0xFFFF == 1 and tl.ssrc == ssrc
@@ -53,6 +53,22 @@ def test_a_new_source_moves_the_output_by_the_wall_time(policy, first):
     assert (tl.stamp(first, 12.6)[1] - out2) & 0xFFFFFFFF == 0
     _seq, out3 = tl.stamp(first + 6000, 12.5 + 2 / 15)
     assert (out3 - out2) & 0xFFFFFFFF == pytest.approx(6000, abs=60)
+
+
+def test_a_track_behind_the_place_it_starts_at_is_moved_up_to_it():
+    """Video ran 1.5 s ahead of audio in the last session: in the next both go
+    on from where video was, whichever of them comes first."""
+    v, a = rp.RtpTimeline(90000), rp.RtpTimeline(8000)
+    for tl in (v, a):
+        tl.start_at(0.0, 9.0)
+    v0, a0 = v.stamp(0, 10.0)[1], a.stamp(0, 10.0)[1]
+    v.stamp(int(1.5 * 90000), 10.001)  # a backlog
+    assert (v.place(11.0), a.place(11.0)) == pytest.approx((3.499, 2.0))
+    for tl in (v, a):
+        tl.start_at(v.place(11.0), 11.0)
+    a1, v1 = a.stamp(5, 12.0)[1], v.stamp(7, 12.5)[1]
+    assert ((a1 - a0) & 0xFFFFFFFF) / 8000 == pytest.approx(3.499, abs=0.001)
+    assert ((v1 - v0) & 0xFFFFFFFF) / 90000 == pytest.approx(3.999, abs=0.001)
 
 
 # --------------------------------------------------------------------------- #
@@ -74,25 +90,32 @@ class _Line:
         self.url, self.pub = url, _Pub()
 
 
+def _parked(hold, line):
+    """``line`` parked by the publish of a session that took nothing."""
+    kept, ticket = hold.take(URL)
+    assert kept is None
+    assert hold.park(line, ticket)
+
+
 def test_a_parked_publish_is_taken_once():
     hold, line = rp.PublishHold(), _Line()
-    assert hold.park(line)
-    assert hold.take(URL) is line
-    assert hold.take(URL) is None
+    _parked(hold, line)
+    assert hold.take(URL)[0] is line
+    assert hold.take(URL)[0] is None
     assert line.pub.closed == 0
 
 
 def test_a_publish_nobody_takes_is_ended():
     hold, line = rp.PublishHold(seconds=0.05), _Line()
-    assert hold.park(line)
+    _parked(hold, line)
     assert _wait(lambda: line.pub.closed == 1)
-    assert hold.take(URL) is None
+    assert hold.take(URL)[0] is None
 
 
 def test_a_publish_taken_in_time_outlives_the_timer():
     hold, line = rp.PublishHold(seconds=0.1), _Line()
-    hold.park(line)
-    assert hold.take(URL) is line
+    _parked(hold, line)
+    assert hold.take(URL)[0] is line
     time.sleep(0.25)
     assert line.pub.closed == 0
 
@@ -100,25 +123,56 @@ def test_a_publish_taken_in_time_outlives_the_timer():
 def test_a_dead_publish_or_one_to_another_address_is_not_handed_on():
     hold = rp.PublishHold()
     elsewhere, dead = _Line("rtsp://127.0.0.1:1/other"), _Line()
-    hold.park(elsewhere)
-    assert hold.take(URL) is None
+    _parked(hold, elsewhere)
+    assert hold.take(URL)[0] is None
     assert _wait(lambda: elsewhere.pub.closed == 1)
-    hold.park(dead)
+    _parked(hold, dead)
     dead.pub.alive = False  # go2rtc restarted while it was kept
-    assert hold.take(URL) is None
-    assert not hold.park(dead)
+    kept, ticket = hold.take(URL)
+    assert kept is None
+    assert not hold.park(dead, ticket)
 
 
 def test_after_a_drop_nothing_is_kept_until_the_next_publish():
     """The serve loop drops it while the publish thread may still be finishing:
     what that thread then parks must not outlive the decision."""
     hold, line, late = rp.PublishHold(), _Line(), _Line()
-    hold.park(line)
+    _, ticket = hold.take(URL)
+    hold.drop()
+    assert not hold.park(late, ticket)
+    _parked(hold, line)
     hold.drop()
     assert _wait(lambda: line.pub.closed == 1)
-    assert not hold.park(late)
-    assert hold.take(URL) is None
-    assert hold.park(late)
+    _parked(hold, late)
+
+
+def test_a_publish_that_finishes_after_the_next_one_began_is_not_kept():
+    """Its thread was stuck in a send while the next session published anew:
+    kept, it would be a second publisher, and the newer one parked over it."""
+    hold, stuck, newer = rp.PublishHold(), _Line(), _Line()
+    _, old_ticket = hold.take(URL)
+    _, ticket = hold.take(URL)
+    assert not hold.park(stuck, old_ticket)
+    assert hold.park(newer, ticket)
+    assert not hold.park(stuck, old_ticket)
+    assert hold.take(URL)[0] is newer
+
+
+def test_a_host_out_of_threads_still_ends_the_publish(monkeypatch):
+    """``drop`` runs first in the serve loop's clean-up: raising there would
+    leave the camera's stream slot taken for good."""
+
+    def _none(self):
+        raise RuntimeError("can't start new thread")
+
+    hold, line, other = rp.PublishHold(), _Line(), _Line()
+    _parked(hold, line)
+    monkeypatch.setattr(threading.Thread, "start", _none)
+    hold.drop()
+    assert line.pub.closed == 1
+    # Nor is one kept that no timer would end.
+    _, ticket = hold.take(URL)
+    assert not hold.park(other, ticket)
 
 
 # --------------------------------------------------------------------------- #
@@ -205,12 +259,89 @@ def test_the_next_session_goes_on_in_the_same_publish(go2rtc, monkeypatch):  # n
     assert ts.a[-1] < 0.8 * 48000
 
 
+class _Edges:
+    """A publisher that notes each track's first and last timestamp."""
+
+    def __init__(self, url, sdp, tracks):
+        self.alive, self.packets_sent, self.first, self.last = False, 0, {}, {}
+
+    def connect(self):
+        self.alive = True
+
+    def send_rtp(self, track, packet):
+        ts = int.from_bytes(packet[4:8], "big")
+        self.packets_sent += 1
+        self.first.setdefault(track.index, ts)
+        self.last[track.index] = ts
+
+    def keepalive_due(self):
+        return False
+
+    def close(self, teardown=True):
+        self.alive = False
+
+    def elapsed(self, track, rate):
+        return ((self.last[track] - self.first[track]) & 0xFFFFFFFF) / rate
+
+
+def test_sound_and_picture_stay_together_over_sessions_with_backlogs(monkeypatch):
+    """An A000088 opens each session with the video since its last keyframe, all
+    at once. Carried into the next session, the head start that gives video
+    added up, and the sound ran ahead of the picture by the sum."""
+    monkeypatch.setenv("AIDOT_PUBLISH_AAC", "1")
+    monkeypatch.setattr(aac_track, "AAC_ALIGN_WINDOW_S", 1.5)
+    hold, pubs = rp.PublishHold(), []
+
+    def _factory(*args):
+        pubs.append(_Edges(*args))
+        return pubs[-1]
+
+    for n, backlog in enumerate((1.2, 1.6, 0.4)):
+        vq, aq, stop, ts = queue.Queue(), queue.Queue(), threading.Event(), _Ts()
+        res: dict = {}
+        t = threading.Thread(
+            target=rp.dtls_rtp_publish_run,
+            args=(vq, aq, URL, [0.0], stop),
+            kwargs={
+                "result": res,
+                "hold": hold,
+                "ts_session": ts,
+                "publisher_factory": _factory,
+            },
+            daemon=True,
+        )
+        t.start()
+        base, sent, sounds = 5_000_000 * (n + 1), 0, 0
+        began = time.monotonic()
+        while (at := time.monotonic() - began) < 2.5:
+            while sent / 15 <= at + backlog:
+                vq.put((_KEY if sent == 0 else _DELTA, base + 6000 * sent, sent == 0))
+                sent += 1
+            while sounds / 25 <= at:
+                aq.put((b"\x55" * 320, base + 320 * sounds))
+                sounds += 1
+            time.sleep(0.005)
+        time.sleep(0.05)
+        stop.set()
+        t.join(5)
+        assert "error" not in res
+        # In the TS that Home Assistant's HLS reads, and in the AAC track.
+        assert ts.v[-1] / 90000 == pytest.approx(ts.a[-1] / 48000, abs=0.15), n
+        video = pubs[0].elapsed(0, 90000)
+        assert video == pytest.approx(pubs[0].elapsed(2, 48000), abs=0.15), n
+        # The A-law track has what a new publish has: this session's backlog.
+        assert video - pubs[0].elapsed(1, 8000) == pytest.approx(backlog, abs=0.15), n
+        time.sleep(0.5)
+    hold.drop()
+    assert len(pubs) == 1
+
+
 def test_a_session_without_a_picture_is_not_waited_for(go2rtc):  # noqa: F811
     hold = rp.PublishHold()
     _session(go2rtc, hold, 0, secs=0.3)
     _session(go2rtc, hold, 0, secs=0.3, key=False)
     assert _wait(lambda: "TEARDOWN" in go2rtc.requests)
-    assert hold.take(go2rtc.url()) is None
+    assert hold.take(go2rtc.url())[0] is None
 
 
 def test_a_publish_go2rtc_dropped_is_not_carried_on(go2rtc):  # noqa: F811
@@ -240,7 +371,7 @@ def test_a_publish_that_lost_its_aac_is_not_carried_on(
     monkeypatch.setattr(rp, "make_aac_track", _failing)
     hold = rp.PublishHold()
     _session(go2rtc, hold, 0, secs=0.3)
-    assert hold.take(go2rtc.url()) is None
+    assert hold.take(go2rtc.url())[0] is None
     assert _wait(lambda: "TEARDOWN" in go2rtc.requests)
 
 
@@ -263,7 +394,7 @@ def _serve(monkeypatch, make_camera_device_client, sessions, *, viewer=None, **k
     lines, began = [], []
 
     def _publish(vq, aq, url, progress, stop, *, hold=None, **_kw):
-        line = hold.take(url)
+        line, ticket = hold.take(url)
         began.append(line)
         if line is None:
             line = _Line(url)
@@ -271,7 +402,7 @@ def _serve(monkeypatch, make_camera_device_client, sessions, *, viewer=None, **k
         while not stop.is_set():
             progress[0] = time.monotonic()
             stop.wait(0.002)
-        if not hold.park(line):
+        if not hold.park(line, ticket):
             line.pub.close()
 
     monkeypatch.setattr(cc, "dtls_rtp_publish_run", _publish)
