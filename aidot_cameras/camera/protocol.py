@@ -245,9 +245,24 @@ def _highport_nomination_decision(check_list, pair):
         return None
 
 
+def _pair_in_use(connection, pair) -> bool:
+    """Whether ``pair`` is the one ``connection`` sends its media on.
+
+    aioice counts a pair as nominated by what it asked for, so a check the
+    high-port rule took USE-CANDIDATE off can still leave its pair selected. That
+    happens when the highest remote port belongs to a candidate that never
+    answers: the camera streams on the pair that works, is never told it was
+    chosen, and closes the session 19.5 s after connect (measured 2026-12-24 on
+    A000088s: all 13 such sessions closed, and none of 12 told this way). The
+    consent checks, every 4-6 s on the pair in use, are where it is told.
+    """
+    return any(p is pair for p in getattr(connection, "_nominated", {}).values())
+
+
 def _install_highport_nomination_patch() -> bool:
     """Idempotently monkeypatch aioice so the controlling agent nominates only the
-    higher of an A000088 consecutive ICE-port pair (see _highport_nomination_decision).
+    higher of an A000088 consecutive ICE-port pair (see _highport_nomination_decision)
+    until a pair is in use, and that pair from then on (see _pair_in_use).
     Returns True if the patch is active, False if skipped (disabled, no aioice, or
     an incompatible aioice). FAIL-SAFE: any failure to install degrades to the
     unpatched upstream path - it never breaks the WebRTC connect.
@@ -272,7 +287,11 @@ def _install_highport_nomination_patch() -> bool:
                 if getattr(self, "_aidot_highport", False) and getattr(
                     self, "ice_controlling", False
                 ):
-                    decision = _highport_nomination_decision(self._check_list, pair)
+                    decision = (
+                        True
+                        if _pair_in_use(self, pair)
+                        else _highport_nomination_decision(self._check_list, pair)
+                    )
                     if decision is not None and decision != nominate:
                         _LOGGER.debug(
                             "highport-fix: %s USE-CANDIDATE on %s:%s "

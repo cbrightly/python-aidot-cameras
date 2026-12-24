@@ -7,6 +7,14 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ## [Unreleased]
 
 ### Fixed
+- **An A000088 no longer hangs up 20 s into a view because it was not told which
+  network path was in use.** When the camera also offers an address that never
+  answers and that address has the highest port, the library streamed on the one
+  that works without ever confirming it, and the camera closed the session 19.5
+  s after connect. The library now confirms the path in use every 4 to 6 s.
+  Measured on 2026-12-24 on three A000088, 30 sessions: all 8 on an unconfirmed
+  path were closed at 19.5 s, none of the 22 on a confirmed one. How often the
+  heartbeat is sent made no difference.
 - **A DTLS camera that reopens its session no longer costs a viewer 5 s, or
   the stream.** Each camera session published to go2rtc anew, and go2rtc
   (1.9.14 and 1.9.15) neither moves a stream's readers to the new publisher nor

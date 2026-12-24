@@ -10,10 +10,15 @@ This mirrors the validated force-high prototype: the decision is over ALL remote
 (not host-filtered, no consecutive requirement). A host-filtered variant momentarily sees
 only the lower port and leaks USE-CANDIDATE onto it (measured: ~10% connect vs ~50-87%).
 
+(3) Once a pair is in use it is the one nominated, whatever its port: checked between
+two real aioice connections on this machine, one offering an address that never answers.
+
 Runs under pytest, or standalone:  python tests/test_highport_nomination.py
 """
 
+import asyncio
 import os
+import socket
 import sys
 import types
 
@@ -164,9 +169,96 @@ def test_untagged_connection_is_a_strict_noop():
     assert _use_candidate(ice, conn, cl[1], nominate=False) is False  # not forced
 
 
+# --------------------------------------------------------------------------
+# 3. The pair in use is the one the camera is told about
+# --------------------------------------------------------------------------
+def test_the_pair_in_use_is_nominated_whatever_its_port():
+    _install_highport_nomination_patch()
+    from aioice import ice
+
+    cl = [_pair("10.0.0.5", 60500), _pair("10.0.0.5", 60501)]
+    conn = _fake_conn(cl)
+    conn._nominated = {1: cl[0]}
+    # A consent check: aioice asks for no nomination.
+    assert _use_candidate(ice, conn, cl[0], nominate=False) is True
+    # An untagged connection's consent checks stay as aioice makes them.
+    conn = _fake_conn(cl, tagged=False)
+    conn._nominated = {1: cl[0]}
+    assert _use_candidate(ice, conn, cl[0], nominate=False) is False
+
+
+def _silent_socket_above(host, port):
+    """A bound UDP socket that never answers, on a port above ``port``."""
+    for high in range(65535, port, -1):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.bind((host, high))
+            return sock
+        except OSError:
+            sock.close()
+    raise AssertionError("no free port above the peer's")
+
+
+def test_a_dead_address_with_the_highest_port_does_not_leave_the_peer_untold(
+    monkeypatch,
+):
+    """The camera's side of an ICE session completes only when a pair is
+    nominated. With the highest port on an address that never answers, ours used
+    to complete on the pair that works and never say so."""
+    _install_highport_nomination_patch()
+    from aioice import ice
+
+    monkeypatch.setattr(ice, "CONSENT_INTERVAL", 0.1)
+    monkeypatch.setattr(ice, "get_host_addresses", lambda *a, **k: ["127.0.0.1"])
+
+    async def run():
+        ours = ice.Connection(ice_controlling=True, use_ipv6=False)
+        camera = ice.Connection(ice_controlling=False, use_ipv6=False)
+        ours._aidot_highport = True
+        await asyncio.gather(ours.gather_candidates(), camera.gather_candidates())
+        live = camera.local_candidates[0]
+        dead = _silent_socket_above(
+            live.host, max(c.port for c in camera.local_candidates)
+        )
+        try:
+            for a, b in ((ours, camera), (camera, ours)):
+                a.remote_username = b.local_username
+                a.remote_password = b.local_password
+                for candidate in b.local_candidates:
+                    await a.add_remote_candidate(candidate)
+            # Tried first, as on the cameras: one not tried yet when a pair
+            # works is dropped, and the rule no longer sees its port.
+            await ours.add_remote_candidate(
+                ice.Candidate(
+                    foundation="dead",
+                    component=1,
+                    transport="udp",
+                    priority=2**31 - 1,
+                    host=live.host,
+                    port=dead.getsockname()[1],
+                    type="srflx",
+                )
+            )
+            await ours.add_remote_candidate(None)
+            await camera.add_remote_candidate(None)
+            await asyncio.wait_for(
+                asyncio.gather(ours.connect(), camera.connect()), timeout=5
+            )
+            used = ours._nominated[1]
+            told = camera._nominated[1]
+            assert used.remote_addr == told.local_addr
+        finally:
+            dead.close()
+            await asyncio.gather(ours.close(), camera.close())
+
+    asyncio.run(run())
+
+
 if __name__ == "__main__":
     fns = [
-        v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)
+        v
+        for k, v in sorted(globals().items())
+        if k.startswith("test_") and callable(v) and not v.__code__.co_argcount
     ]
     for fn in fns:
         fn()

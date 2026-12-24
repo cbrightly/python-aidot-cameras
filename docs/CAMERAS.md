@@ -264,7 +264,11 @@ proceed to DTLS when the client nominates the **higher** one (their live DTLS
 socket). The library forces `USE-CANDIDATE` onto the highest remote port, which
 lifts the per-attempt connect rate from ~25% to ~75-87%. The fix is **scoped to
 DTLS-camera connections only** - SDES cameras and non-camera devices are a strict
-no-op. Combined with the keepalive loop's retries (a jittered exponential
+no-op. Once a pair carries the session, that pair is the one confirmed, on every
+consent check (4-6 s apart): when the camera also offers an address that never
+answers and it has the highest port, the pair that works would otherwise never be
+nominated, and the camera closes such a session 19.5 s after connect. Combined
+with the keepalive loop's retries (a jittered exponential
 backoff from 15 s to 600 s, with opens spaced at least `AIDOT_DTLS_RETRY_GATE_S`
 apart) the effective connect rate is high. The fix is unconditional (it self-gates to
 A000088 DTLS connections, so it is a strict no-op everywhere else).
@@ -276,10 +280,11 @@ reopened on the bare 15 s gate; after `AIDOT_DTLS_FUTILE_VIDEO_LIMIT` (5) in a
 row the serve goes dormant until a fresh live view reopens it (the count is
 kept on the camera, so one still failing goes dormant again after one more
 failed session). A session the camera closes itself (a DTLS close_notify)
-after delivering video and living at least 10 s is not a failure: viewed from
-outside its network an A000088 closes about one session in three 19.5-20.4 s
-after the handshake, and the serve reopens it at once (logged as "camera ...
-closed its session"), up to three in a row. Failed opens are paced on one backoff from 15 s up to 600 s,
+after delivering video and living at least 10 s is not a failure: the serve
+reopens it at once (logged as "camera ... closed its session"), up to three in a
+row. Up to 1.5.15 an A000088 viewed from outside its network did that to about
+one session in three, 19.5-20.4 s after the handshake, for want of the
+nomination described above. Failed opens are paced on one backoff from 15 s up to 600 s,
 540-600 s at the cap; a camera the cloud reports offline waits the 600 s at
 once, ending early once it is back. A not-ready answer (encoder still cold)
 first gets four quick 3 s retries. After an open whose ICE never

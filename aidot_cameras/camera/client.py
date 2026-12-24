@@ -484,7 +484,9 @@ _SHORT_SESSION_BASE_S, _SHORT_SESSION_CAP_S = 30.0, 45.0
 # outside its network: about one session in three ends 19.5-20.4 s after the
 # DTLS handshake with a DTLS close_notify from the camera - consent checks
 # answered to the end, the same signalling and data-channel traffic as a
-# session that runs on, never seen from the camera's own LAN. Pacing that as
+# session that runs on, never seen from the camera's own LAN. The cause found
+# since is ours: the camera was not told which path was in use (_pair_in_use in
+# protocol.py). This stays for the closes that are the camera's. Pacing one as
 # a failure cost a viewer 30-45 s of no picture per close and sent the serve
 # dormant after AIDOT_DTLS_FUTILE_VIDEO_LIMIT of them in a row. Such a session
 # reopens on the open gate instead, as one that lasted does. It must have
