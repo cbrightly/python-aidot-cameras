@@ -1,10 +1,9 @@
-"""Unit tests for _resolve_sdes_fast_liveplay - the P5 flag (EXPERIMENTAL).
+"""Whether an SDES open waits for the camera's livePlayResp.
 
-P5 skips only the ~2s livePlayResp wait for SDES cameras. This locks the
-opt/env precedence (per-camera kwarg wins over AIDOT_SDES_FAST_LIVEPLAY env,
-default off) so the wiring is verifiable without a camera. The actual stability
-effect is validated by real-world soak (see scripts/sdes_soak_monitor.py), not
-here.
+It does not, as the official app does not, except on a model that must be
+armed first (A001064) or where ``start_keepalive(sdes_fast_liveplay=False)``
+asks for the wait. The process-wide AIDOT_SDES_FAST_LIVEPLAY was retired in
+1.6.0.
 """
 
 import os
@@ -25,30 +24,18 @@ def _cam():
     return _CAM.__new__(_CAM)
 
 
-def test_default_on(monkeypatch):
-    # default ON (matches the app - it never waits for livePlayResp)
+def test_no_wait_whatever_the_retired_setting_says(monkeypatch):
     monkeypatch.delenv("AIDOT_SDES_FAST_LIVEPLAY", raising=False)
+    assert _cam()._resolve_sdes_fast_liveplay() is True
+    monkeypatch.setenv("AIDOT_SDES_FAST_LIVEPLAY", "0")
     assert _cam()._resolve_sdes_fast_liveplay() is True
 
 
-def test_env_disables(monkeypatch):
-    for val in ("0", "false", "no", "off", " Off "):
-        monkeypatch.setenv("AIDOT_SDES_FAST_LIVEPLAY", val)
-        assert _cam()._resolve_sdes_fast_liveplay() is False, val
-
-
-def test_env_truthy_or_unknown_stays_on(monkeypatch):
-    for val in ("1", "true", "yes", "on", "", "anything"):
-        monkeypatch.setenv("AIDOT_SDES_FAST_LIVEPLAY", val)
-        assert _cam()._resolve_sdes_fast_liveplay() is True, val
-
-
-def test_role_reversal_model_always_excluded(monkeypatch):
-    # A001064 (role-reversal) must NOT use the flag even when opt/env force it on -
+def test_role_reversal_model_always_excluded():
+    # A001064 (role-reversal) must NOT use the flag even when the option asks for it -
     # the early webrtcReq degrades its media reliability.
     from types import SimpleNamespace
 
-    monkeypatch.setenv("AIDOT_SDES_FAST_LIVEPLAY", "1")
     cam = _cam()
     cam.info = SimpleNamespace(model_id="LK.IPC.A001064")
     cam._sdes_fast_liveplay_opt = True
@@ -60,16 +47,11 @@ def test_role_reversal_model_always_excluded(monkeypatch):
     assert cam2._resolve_sdes_fast_liveplay() is True
 
 
-def test_kwarg_option_wins_over_env(monkeypatch):
-    monkeypatch.setenv("AIDOT_SDES_FAST_LIVEPLAY", "1")
-    cam = _cam()
-    cam._sdes_fast_liveplay_opt = False  # start_keepalive(sdes_fast_liveplay=False)
-    assert cam._resolve_sdes_fast_liveplay() is False
-
-    cam2 = _cam()
-    monkeypatch.delenv("AIDOT_SDES_FAST_LIVEPLAY", raising=False)
-    cam2._sdes_fast_liveplay_opt = True
-    assert cam2._resolve_sdes_fast_liveplay() is True
+def test_the_per_camera_option_decides():
+    for asked in (False, True):
+        cam = _cam()
+        cam._sdes_fast_liveplay_opt = asked  # start_keepalive(sdes_fast_liveplay=)
+        assert cam._resolve_sdes_fast_liveplay() is asked
 
 
 if __name__ == "__main__":

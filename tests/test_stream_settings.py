@@ -91,9 +91,7 @@ def test_explicit_beats_env_beats_default():
 
 
 def test_each_read_site_follows_the_rule(monkeypatch):
-    off = StreamSettings(
-        direct_publish=False, publish_aac=False, hls_direct_ts=False
-    )
+    off = StreamSettings(direct_publish=False, publish_aac=False, hls_direct_ts=False)
     on = StreamSettings(direct_publish=True, publish_aac=True, hls_direct_ts=True)
     # Default: everything on, the pin at 96.
     assert rtsp_publish.direct_publish_enabled() is True
@@ -105,9 +103,7 @@ def test_each_read_site_follows_the_rule(monkeypatch):
     assert aac_track.publish_aac_enabled(off) is False
     assert aac_track.make_aac_track("cam", off) is None
     assert hls_ts.enabled(off) is False
-    assert not sdes_open._should_direct_publish(
-        URL, None, None, stream_settings=off
-    )
+    assert not sdes_open._should_direct_publish(URL, None, None, stream_settings=off)
     pin_off = StreamSettings(sdes_video_pt="none")
     assert sdes_open._resolve_sdes_video_pt(pin_off) is None
     assert sdes_open._pinned_video_pt(None, pin_off) is None
@@ -154,9 +150,7 @@ def _clients(monkeypatch, raw_device):
         a = CameraClient(
             None,
             country_code="US",
-            stream_settings=StreamSettings(
-                direct_publish=False, sdes_video_pt="none"
-            ),
+            stream_settings=StreamSettings(direct_publish=False, sdes_video_pt="none"),
         )
         b = CameraClient(
             None,

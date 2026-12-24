@@ -278,8 +278,8 @@ for the owning account
 
 - **The slow quality levers: Auto, adaptive bitrate, the encoder ramp, TMMBR /
   REMB response.** Moved here 2026-09-04 when item 7 closed. The TMMBR and
-  bandwidth knobs went in `rc44`; `AIDOT_REMB_TARGET_BPS` is the one
-  instrument left, and a future measurement needs new ones. The mid-session
+  bandwidth knobs went in `rc44` and the REMB one in 1.6.0, so a future
+  measurement needs new instruments. The mid-session
   commands a viewer triggers were measured and do nothing above ~11 percent;
   these four are a different shape, acting over minutes rather than at a point,
   and no instrument for them exists yet - two 12-second windows around a command

@@ -6,6 +6,42 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Changed
+- **Thirteen `AIDOT_*` settings are retired.** Each is still accepted, does
+  nothing, and logs one warning that says what replaced it. None changes what
+  happens where it was not set, and the Home Assistant integration sets none
+  of them. Four were decided in 1.5.14; the rest are switches whose question
+  has since been answered:
+  - *Keyframe requests*: `AIDOT_GOP_PLI_S`, `AIDOT_STALL_PLI_S`,
+    `AIDOT_DTLS_LOSS_PLI`, `AIDOT_SDES_PLI_GAPS`, `AIDOT_SDES_PLI_S`,
+    `AIDOT_SDES_STALL_PLI`, `AIDOT_SDES_LOSS_PLI`. All off by default since
+    1.5.6 to 1.5.9: no model makes a keyframe sooner when asked, it sends
+    everything since its last one again. SD playback keeps its own fixed
+    schedule, which two of them could change.
+  - `AIDOT_PUBLISH_DROP_DAMAGED`, an experiment that held damaged video back
+    until the next keyframe. Compared on 2026-12-05 on an A001513 with a bad
+    link, it left almost nothing to see: 9 to 37 frames in four of the runs,
+    where the same camera otherwise showed 390 to 490.
+  - `AIDOT_REMB_TARGET_BPS`, an experiment that asked for a bitrate the camera
+    was measured to ignore.
+  - `AIDOT_SDES_FAST_LIVEPLAY` and `AIDOT_DTLS_FAST_LIVEPLAY`: no open waits
+    for `livePlayResp`, except on the A001064, which needs it.
+    `start_keepalive(sdes_fast_liveplay=False)` still asks for the wait on one
+    SDES camera.
+  - `AIDOT_SDES_STALL_NUDGE` (`AIDOT_SDES_STALL_NUDGE_AFTER_S` stays) and
+    `AIDOT_SERVE_ARRIVAL_TS`: the default is the only behaviour.
+
+  Five escape hatches are left, all reviewed at 1.7: `AIDOT_DTLS_PIN_LEARN`,
+  `AIDOT_SDES_NACK`, `AIDOT_SDES_DEDUP`, `AIDOT_SDES_TALK_FILL` and
+  `AIDOT_SERVE_RELAY`. The code only the retired settings could reach is gone
+  with them, about 500 lines, and so are the statistics it fed:
+  `pli_loss_sent` in the retransmission counts, and `damaged_episodes`,
+  `damaged_dropped` and `damaged_hold_expired` in the publisher's.
+
+### Removed
+- `scripts/sdes_soak_monitor.py`, which judged `AIDOT_SDES_FAST_LIVEPLAY` from
+  a log line the library no longer writes.
+
 ## [1.5.15]
 
 **What you will notice:** nothing on a camera that streams and talks today.

@@ -1122,12 +1122,6 @@ def _should_abandon_keepalive(
     return no_media_streak >= limit
 
 
-#: Stamp the serve input by arrival instead of trusting the camera's RTP clock.
-#: The A001513 measurably sends backward timestamps; see the builder comment.
-#: AIDOT_SERVE_ARRIVAL_TS=0 trusts the camera again.
-_SERVE_ARRIVAL_TS = settings.read("AIDOT_SERVE_ARRIVAL_TS")
-
-
 def _aac_silence_mix_args(audio_gain_db) -> list:
     """ffmpeg arguments that mix the camera's audio over silence and encode AAC.
 
@@ -1360,7 +1354,6 @@ def _build_sdes_serve_cmd(
         # baseline there is 6.1-6.8 warnings per streaming-minute on an A001513.
         #
         # Input option: after -i it would not reach the input at all.
-        # AIDOT_SERVE_ARRIVAL_TS=0 restores the camera's own stamps.
         #
         # NEVER together with a `max_seconds` bound. Wallclock stamping rewrites
         # PTS to epoch values and `-t` then measures against a timeline that no
@@ -1375,7 +1368,7 @@ def _build_sdes_serve_cmd(
         # which needs the camera's own RTP timestamps in the file.
         *(
             ["-use_wallclock_as_timestamps", "1"]
-            if _SERVE_ARRIVAL_TS and not max_seconds and not keep_probe_packets
+            if not max_seconds and not keep_probe_packets
             else []
         ),
         # ``nobuffer`` drops what ffmpeg reads while probing the input (up to
@@ -2367,34 +2360,12 @@ async def _dtls_serve_loop_serve_cycle(
                     await asyncio.sleep(0.3)
                     self._serve_ready.set()
                     self._cold_phase("serving (dtls)")
-            # Optional periodic keyframe request (PLI), off by default.
-            # It was sent every 2 s to shorten the camera's GOP for HLS,
-            # but the A000088 does not shorten it: measured 2026-12-11 on
-            # three cameras it keeps a fixed 3.0 s keyframe interval
-            # whatever is sent (nothing, PLI, RFC 5104 FIR, type-192 FIR).
-            # What a PLI does instead is make the camera replay everything
-            # since its last keyframe within 10-40 ms (15-140 KB), which
-            # is_resent_video_frame drops, so video bitrate went up
-            # 2.1-2.6x for nothing. Its answer SDP offers only rtcp-fb
-            # nack and goog-remb, and the official app sends no keyframe
-            # requests. A value above 0 restores the cadence.  Mains DTLS
-            # cameras only; the SDES path has its own PLI cadence.
-            _gop_pli_s = settings.read("AIDOT_GOP_PLI_S")
-            # Stall-triggered keyframe: if muxed frames stop for
-            # _stall_pli_s (a dropped GOP on a jittery link, e.g. a weak-
-            # RSSI camera), ask for an IDR immediately instead of waiting
-            # for the camera's next one, so playback recovers sooner.  Fires
-            # at most ONCE per stall episode (re-armed only when frames
-            # resume) so a no-consumer stall - which also freezes progress
-            # - can't spam the camera with PLIs.  0 disables, the default
-            # since 1.5.7: the A000088 answers it, like any PLI, with a
-            # replay of its current GOP and its next keyframe still comes on
-            # its own 3.0 s schedule, so recovery is no sooner (measured
-            # 2026-12-11: 0-2 a minute per camera, each one a replay).
-            # A value above 0 (it was 1.0) restores it.
-            _stall_pli_s = settings.read("AIDOT_STALL_PLI_S")
-            _last_gop_pli = ps.loop.time()
-            _stall_pli_armed = True
+            # No keyframe requests (PLI) while the session runs. The A000088
+            # keeps a fixed 3.0 s keyframe interval whatever is sent, and
+            # answers each one by replaying everything since its last
+            # keyframe, which is_resent_video_frame drops: 2.1-2.6x the video
+            # bitrate for a picture no sooner (measured 2026-12-11 on three
+            # cameras). The official app sends none.
             # The no-viewer window runs on across cycles and reopens when
             # go2rtc said "no viewer" while the stream was flowing. It was
             # restarted here on every cycle, so an A000088 that closed its
@@ -2482,16 +2453,6 @@ async def _dtls_serve_loop_serve_cycle(
                     )
                     _why = "no video"
                     break
-                _stall = _now - progress[0]
-                if _stall < 0.5:
-                    _stall_pli_armed = True  # frames flowing; re-arm
-                if _gop_pli_s > 0 and _now - _last_gop_pli >= _gop_pli_s:
-                    await self._send_video_pli(ps.pc)
-                    _last_gop_pli = _now
-                elif _stall_pli_s > 0 and _stall_pli_armed and _stall >= _stall_pli_s:
-                    await self._send_video_pli(ps.pc)
-                    _last_gop_pli = _now  # also satisfies cadence
-                    _stall_pli_armed = False  # one shot per stall
                 # Whether anyone is WATCHING.  Pipe-progress staleness
                 # cannot answer that: the pipe only backs up when nothing
                 # drains the serve socket, and go2rtc drains it forever as
@@ -7977,9 +7938,8 @@ class CameraMixin(
         echo/livePlayResp signaling, go straight to webrtcReq/ICE.
 
         **Default ON** - this is exactly what the official app does (it never waits
-        for/parses livePlayResp; fire-and-forget). Disable via
-        ``AIDOT_SDES_FAST_LIVEPLAY`` in {0,false,no,off} or per-camera
-        ``_sdes_fast_liveplay_opt=False`` (the explicit opt always wins).
+        for/parses livePlayResp; fire-and-forget). ``sdes_fast_liveplay=False``
+        to ``start_keepalive`` turns it off for one camera.
 
         Models whose profile says no (``ModelProfile.sdes_fast_liveplay``, e.g.
         A001064) are ALWAYS excluded regardless of the flag - they need the camera
@@ -7995,42 +7955,7 @@ class CameraMixin(
         ov = getattr(self, "_fast_attempt_override", None)
         if ov is not None:
             return bool(ov)
-        return settings.read("AIDOT_SDES_FAST_LIVEPLAY")
-
-    def _resolve_dtls_fast_liveplay(self) -> bool:
-        """Whether to skip the DTLS path's livePlayReq-echo + livePlayResp waits.
-
-        The targeted analogue of [[_resolve_sdes_fast_liveplay]] for DTLS
-        (A000088) cameras.  Consumed by [[_skip_dtls_signaling_wait]], which gates
-        BOTH the ~0.5 s livePlayReq-echo wait and the ~2 s livePlayResp
-        accept/reject wait, while keeping the full ICE/TURN/DTLS handshake (so
-        remote/relay viewing is unaffected, unlike the broader ``_fast_connect``
-        which also strips TURN).
-
-        **Default ON** - the official app never waits for/parses livePlayResp,
-        and the wait was measured as the dominant LAN cold-start cost (~2 s, paid
-        in full on the common timeout). The only thing lost is fast-fail on an
-        outright camera refusal (livePlay=0), which is rare and then surfaces as
-        an ICE failure instead. Disable via ``AIDOT_DTLS_FAST_LIVEPLAY`` in
-        {0,false,no,off}. Unlike the SDES knob there is no per-camera parameter;
-        ``_dtls_fast_liveplay_opt`` is read only as a test seam and nothing in
-        the library sets it."""
-        opt = getattr(self, "_dtls_fast_liveplay_opt", None)
-        if opt is not None:
-            return bool(opt)
-        return settings.read("AIDOT_DTLS_FAST_LIVEPLAY")
-
-    def _skip_dtls_signaling_wait(self, fast_connect: bool) -> bool:
-        """Whether the DTLS open skips its livePlayReq-echo AND livePlayResp waits.
-
-        Both waits proceed to SDP/ICE on timeout anyway, so they are skipped
-        together under one predicate (keeping them in lock-step): the broad
-        ``fast_connect`` mode, or the targeted default-on
-        [[_resolve_dtls_fast_liveplay]] (app-parity).  Unifying the condition
-        fixes a drift where the 0.5s echo wait skipped only on ``fast_connect``
-        while the 2s livePlayResp wait below it also honoured dtls_fast_liveplay,
-        so the default path still paid the 0.5s echo wait that usually times out."""
-        return bool(fast_connect) or self._resolve_dtls_fast_liveplay()
+        return True
 
     def _resolve_sdes_serve_audio(self) -> bool:
         """Whether to include audio in the SDES camera serve.

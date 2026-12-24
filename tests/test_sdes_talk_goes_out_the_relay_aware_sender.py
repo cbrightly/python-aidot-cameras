@@ -219,10 +219,8 @@ class _Session:
     """A real bridge thread with a talk-capable state, a stand-in TURN server
     the bridge holds an allocation on, and a camera socket of its own."""
 
-    def __init__(self, monkeypatch, env=None):
+    def __init__(self, monkeypatch, session_mode=1):
         monkeypatch.setenv("AIDOT_SDES_NACK", "0")
-        for name, value in (env or {}).items():
-            monkeypatch.setenv(name, value)
         self.tx, build_rx, key_b64 = _srtp_pair()
         self.media, self.other = _udp(), _udp()
         self.lo_video, self.lo_audio = _udp(), _udp()
@@ -276,6 +274,7 @@ class _Session:
                 _proc_holder=[None],
                 _relay_addrs=relay_addrs,
                 _sctp={"state": "CLOSED"},
+                _session_mode=session_mode,
                 _socket_br=socket,
                 _status=self.statuses.append,
                 _talk_state=self.talk,
@@ -320,8 +319,8 @@ class _Session:
 def session(monkeypatch):
     made = []
 
-    def make(env=None):
-        made.append(_Session(monkeypatch, env))
+    def make(**kw):
+        made.append(_Session(monkeypatch, **kw))
         return made[-1]
 
     yield make
@@ -378,9 +377,8 @@ def _is_pli(payload):
 
 
 def test_a_relayed_camera_gets_its_pli_in_a_send_indication(session):
-    # A start-up burst is off by default on a live session; one request at
-    # first video is asked for here to have a PLI to follow.
-    s = session({"AIDOT_SDES_PLI_GAPS": "0"})
+    # SD playback (session mode 2) is what asks for keyframes.
+    s = session(session_mode=2)
     s.first_video(relayed=True)
     deadline = time.monotonic() + 3.0
     found = None
@@ -393,7 +391,7 @@ def test_a_relayed_camera_gets_its_pli_in_a_send_indication(session):
 
 
 def test_a_direct_camera_gets_its_pli_unwrapped(session):
-    s = session({"AIDOT_SDES_PLI_GAPS": "0"})
+    s = session(session_mode=2)
     s.first_video(relayed=False)
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:

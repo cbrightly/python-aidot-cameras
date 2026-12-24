@@ -86,10 +86,7 @@ def test_the_rearm_is_a_bridge_local_the_tick_reads():
         n
         for n in ast.walk(fn)
         if isinstance(n, ast.Compare)
-        and any(
-            isinstance(s, ast.Name) and s.id == "_br_last_uc"
-            for s in ast.walk(n)
-        )
+        and any(isinstance(s, ast.Name) and s.id == "_br_last_uc" for s in ast.walk(n))
     ]
     assert tick_reads, "the nomination tick no longer gates on _br_last_uc"
 
@@ -116,8 +113,7 @@ def test_the_tick_runs_after_the_packets_of_the_same_pass():
             continue
         later = body[pkt_idx + 1 :]
         assert any(_assigns(s, "_br_last_uc") for s in later), (
-            "the nomination tick must come after the packet loop in the"
-            " same pass"
+            "the nomination tick must come after the packet loop in the same pass"
         )
         return
     raise AssertionError("bridge main loop not found")

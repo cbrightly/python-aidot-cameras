@@ -62,11 +62,9 @@ from .protocol import (
     avio_frame,
     avio_header,
     mask_sdp_secrets,
-    REMB_TARGET_BPS,
     AvioResponseRouter,
     NackTracker,
     build_nack,
-    build_remb,
     _build_sprop,
     parse_avio_response,
     _build_stun_binding_success_response,
@@ -800,106 +798,37 @@ def _video_repeat_too_late(
     return age is not None and age > budget
 
 
-#: The fastest the bridge asks for a keyframe because of loss
-#: (AIDOT_SDES_LOSS_PLI); go2rtc's own keyframe requests are limited the same.
-_LOSS_PLI_MIN_INTERVAL_S = 1.0
-
-
-def _loss_keyframe_due(bridge_fn, now: float, enabled: bool) -> bool:
-    """Ask for a keyframe now because video loss could not be repaired?
-
-    True when the NACK tracker has given up on a video packet - asked the
-    camera max_requests times without an answer, fell too far behind, or was
-    cleared by a jump - since the last such request, and no keyframe request
-    of any kind went out in the last _LOSS_PLI_MIN_INTERVAL_S. A loss the
-    tracker gives up on is a frame viewers get damaged; without this the next
-    clean picture waits for the camera's own keyframe.
-    Records what it acted on, so one loss asks once.
-    """
-    if not enabled:
-        return False
-    tracker = getattr(bridge_fn, "_nack_tracker", None)
-    if tracker is None:
-        return False
-    gone = (
-        getattr(tracker, "abandoned", 0)
-        + getattr(tracker, "pruned", 0)
-        + getattr(tracker, "cleared", 0)
-    )
-    if gone <= getattr(bridge_fn, "_loss_pli_seen", 0):
-        return False
-    if now - getattr(bridge_fn, "_last_pli_ts", 0.0) < _LOSS_PLI_MIN_INTERVAL_S:
-        return False
-    bridge_fn._loss_pli_seen = gone
-    bridge_fn._loss_pli_count = getattr(bridge_fn, "_loss_pli_count", 0) + 1
-    return True
-
-
-#: The keyframe requests (RTCP PLI) every SDES session made before 1.5.9: a
-#: start-up burst at these gaps from the first video packet, then one every
-#: 30 s. Live sessions send none by default now (see _sdes_pli_plan); an SD
-#: playback session keeps this schedule.
-_PLAYBACK_PLI_GAPS = (0.0, 1.5, 2.0, 3.0)
-_PLAYBACK_PLI_S = 30.0
-
-
 class _PliPlan(NamedTuple):
-    """When an SDES bridge asks its camera for a keyframe on its own."""
+    """When an SDES bridge asks its camera for a keyframe (RTCP PLI)."""
 
     #: The start-up burst: seconds between successive requests, the first
     #: timed from the first video packet.
-    gaps: tuple
+    gaps: tuple = ()
     #: The interval after the burst; 0 for none.
-    periodic_s: float
-    #: One request as media resumes after a stall.
-    stall: bool
+    periodic_s: float = 0.0
 
 
-def _pli_gaps(raw) -> "Optional[tuple]":
-    """``AIDOT_SDES_PLI_GAPS`` as floats; None when an entry is not a number."""
-    try:
-        return tuple(float(x) for x in raw)
-    except (TypeError, ValueError):
-        return None
+#: SD playback asks at these gaps from its first video packet, then every 30 s.
+_PLAYBACK_PLI_PLAN = _PliPlan((0.0, 1.5, 2.0, 3.0), 30.0)
 
 
-def _sdes_pli_plan(playback: bool, env=None) -> _PliPlan:
-    """The keyframe requests an SDES session makes on its own, read per open.
+def _sdes_pli_plan(playback: bool) -> _PliPlan:
+    """The keyframe requests an SDES session makes.
 
-    Live sessions send none by default (1.5.9). Measured on both SDES models
+    A live session makes none. Measured on both SDES models
     (python-aidot-cameras-ci run 48974975061): the A001064 keeps a fixed 1.0 s
     keyframe interval and the A001513 a fixed 3.0-3.3 s one, whatever is sent.
     An SRTCP-protected PLI never brought a keyframe sooner; it made the camera
     replay everything since its last keyframe (6 of 6 requests on the A001064,
     3-4 of 6 on each A001513), which the bridge drops as re-sent frames. With
     the start-up burst held, every camera still opened on a keyframe 0.0-0.15 s
-    after its first video packet, the same as with it. Each request can be
-    restored: ``AIDOT_SDES_PLI_GAPS=0,1.5,2,3`` (the burst),
-    ``AIDOT_SDES_PLI_S=30`` (the periodic one), ``AIDOT_SDES_STALL_PLI=1`` (the
-    one as media resumes after a stall).
+    after its first video packet, the same as with it.
 
-    SD playback keeps the old schedule unless a setting says otherwise: the
-    measurement covered live sessions only, and a recording starts and seeks
-    on the camera's terms, with nothing yet showing a request is not needed
-    there. The stall request never applied to playback (it has no stall
-    nudge). An empty or malformed ``AIDOT_SDES_PLI_GAPS`` reads, for playback,
-    as the old burst, as it always has.
+    SD playback keeps the schedule every session once had: the measurement
+    covered live sessions only, and a recording starts and seeks on the
+    camera's terms, with nothing yet showing a request is not needed there.
     """
-    raw_gaps = settings.read_or_none("AIDOT_SDES_PLI_GAPS", env)
-    periodic_s = settings.read_or_none("AIDOT_SDES_PLI_S", env)
-    if playback:
-        gaps = _pli_gaps(raw_gaps) if raw_gaps else None
-        return _PliPlan(
-            gaps or _PLAYBACK_PLI_GAPS,
-            _PLAYBACK_PLI_S if periodic_s is None else periodic_s,
-            False,
-        )
-    gaps = _pli_gaps(raw_gaps or ())
-    return _PliPlan(
-        () if gaps is None else gaps,
-        settings.read("AIDOT_SDES_PLI_S", env) if periodic_s is None else periodic_s,
-        bool(settings.read("AIDOT_SDES_STALL_PLI", env)),
-    )
+    return _PLAYBACK_PLI_PLAN if playback else _PliPlan()
 
 
 def _sdes_pli_timer_due(
@@ -909,36 +838,19 @@ def _sdes_pli_timer_due(
     last_ts: float,
     first_video_ts: "Optional[float]",
     now: float,
-    rearmed: bool = False,
 ) -> bool:
-    """Is a scheduled keyframe request (not a loss one) due now?
+    """Is a keyframe request due now?
 
-    ``sent`` counts the scheduled requests so far and ``last_ts`` is when any
-    request last went out (0 for never). The burst runs first; the periodic
-    request is timed from the last request, or from the first video packet
-    when there was none, so a periodic-only plan does not fire at once.
-    ``rearmed`` is the stall request (``plan.stall``), due at once.
+    ``sent`` counts the requests so far and ``last_ts`` is when one last went
+    out (0 for never). The burst runs first; the periodic request is timed
+    from the last request, or from the first video packet when there was none,
+    so a periodic-only plan does not fire at once.
     """
-    if rearmed:
-        return True
     if sent < len(plan.gaps):
         return now - last_ts >= plan.gaps[sent]
     if plan.periodic_s <= 0:
         return False
     return now - max(last_ts, first_video_ts or 0.0) >= plan.periodic_s
-
-
-def _rearm_pli_after_stall(bridge_fn, plan: _PliPlan) -> bool:
-    """Media resumed after a stall: arm one keyframe request, if the plan has it.
-
-    Off by default since 1.5.9 (``AIDOT_SDES_STALL_PLI``): the camera answers
-    a PLI by replaying its current GOP, not with a sooner keyframe, so the
-    picture recovers no quicker for it. True when one was armed; the bridge's
-    next tick sends it.
-    """
-    if plan.stall:
-        bridge_fn._pli_rearmed = True
-    return bool(plan.stall)
 
 
 def _rtcp_tx_session(bridge_fn, key_b64: str):
@@ -1060,12 +972,12 @@ def _sdes_liveplay_echo_timeout() -> float:
 
 
 def _send_rtcp_fb(send, srtcp_sess, raw: bytes) -> bool:
-    """Protect-and-send tail shared by the NACK, TMMBR and REMB helpers.
+    """Protect-and-send tail shared by the RTCP feedback helpers.
 
     One body for the ``protect_rtcp``-if-session-else-raw dance and the
     swallow-and-debug-log error policy.  It was written three times before
-    this, and the copy that drifted (REMB's, still inline in the loop body)
-    is the one where the raw-socket relay bug hid.  Never raises: these run
+    this, and the copy that drifted is the one where a raw-socket relay bug
+    hid.  Never raises: these run
     inside the bridge's packet loop.
     """
     try:
@@ -1074,23 +986,6 @@ def _send_rtcp_fb(send, srtcp_sess, raw: bytes) -> bool:
     except Exception:
         _LOGGER.debug("RTCP feedback send failed", exc_info=True)
         return False
-
-
-def _send_video_remb(
-    send, srtcp_sess, sender_ssrc: int, media_ssrc: int, target_bps
-) -> bool:
-    """Put one REMB on the camera's RTCP path.  True if it went out.
-
-    Same shape and same relay-aware ``send`` contract as
-    :func:`_send_video_nack` - the REMB logic previously lived inline in the
-    loop body, and being the only feedback path without a helper is exactly
-    how it kept the raw-socket write long after the NACK path was fixed.
-    """
-    if not target_bps or target_bps <= 0:
-        return False
-    return _send_rtcp_fb(
-        send, srtcp_sess, build_remb(sender_ssrc, [media_ssrc], target_bps)
-    )
 
 
 #: Sender SSRC on every RTCP we send the camera.  Load-bearing, not cosmetic:
@@ -3489,10 +3384,8 @@ def _classify_ffmpeg_exit(rc: int, teardown_requested: bool) -> int:
     return logging.WARNING
 
 
-#: Mid-session stall nudge (see _stall_nudge_due): enabled by default;
-#: ``AIDOT_SDES_STALL_NUDGE=0`` turns it off and
-#: ``AIDOT_SDES_STALL_NUDGE_AFTER_S`` moves the trigger point.
-_STALL_NUDGE_ENABLED = settings.read("AIDOT_SDES_STALL_NUDGE")
+#: How long media must be silent before the mid-session stall nudge
+#: (_stall_nudge_due).
 _STALL_NUDGE_AFTER_S = settings.read("AIDOT_SDES_STALL_NUDGE_AFTER_S")
 
 
@@ -4581,20 +4474,7 @@ def make_sdes_bridge(
                         )
 
                 # RTCP PLI (Picture Loss Indication) - asks the camera for a
-                # keyframe.  Live sessions send none by default since 1.5.9:
-                # measured on both SDES models tested (python-aidot-cameras-ci run
-                # 48974975061) the camera keeps its own fixed keyframe
-                # interval (1.0 s on the A001064, 3.0-3.3 s on the A001513)
-                # and opens on a keyframe 0.0-0.15 s after its first video
-                # packet with or without the start-up burst.  An SRTCP PLI
-                # never brings a keyframe sooner; it makes the camera replay
-                # everything since its last keyframe, which the bridge drops
-                # as re-sent frames.  The old schedule - a start-up burst at
-                # 0/1.5/2/3 s from the first video packet, then one every
-                # 30 s, and one as media resumes after a stall - is each
-                # restorable (AIDOT_SDES_PLI_GAPS, AIDOT_SDES_PLI_S,
-                # AIDOT_SDES_STALL_PLI) and is what SD playback still uses:
-                # see _sdes_pli_plan.  Resolved once per session.
+                # keyframe.  SD playback only: see _sdes_pli_plan.
                 _pli_plan = getattr(_bridge_fn, "_pli_plan", None)
                 if _pli_plan is None:
                     _pli_plan = _bridge_fn._pli_plan = _sdes_pli_plan(
@@ -4602,7 +4482,7 @@ def make_sdes_bridge(
                     )
                 # The SRTCP session the NACK and REMB go out under, built as
                 # soon as video arrives rather than by the first PLI (which
-                # by default never comes).  The SRTP-TX-KEY note goes with
+                # a live session never sends).  The SRTP-TX-KEY note goes with
                 # the build: the session is built once and cached, so the
                 # key it was built with is the key every PLI, NACK and REMB
                 # goes out with.
@@ -4623,70 +4503,15 @@ def make_sdes_bridge(
                                 get_cam_key_audio(),
                             )
                         )
-                # REMB names the VIDEO stream, which is the one to
-                # limit. An earlier version rode the audio Receiver Report
-                # and so named the audio SSRC - it asked the camera to keep
-                # PCMA under the target, which it already was, and left the
-                # video untouched. Measured no change, correctly.
-                #
-                # Own cadence: the PLI timer is off by default and was at
-                # most one every 30 s once the stream was up, too slow to
-                # hold a rate.
-                # Goes out the relay-aware sender, NOT the socket: via TURN
-                # the address media arrived from is the relay, and a raw
-                # write there is dropped as a malformed STUN message while
-                # sendto still reports success.  That is the bug the NACK
-                # path already had and had fixed; REMB was left behind, so
-                # on a relayed camera it never arrived -- which also means
-                # "REMB was measured to do nothing" cannot have been a valid
-                # measurement on such a session.  No fallback to the socket:
-                # skipping a tick until the sender exists costs a second,
-                # falling back costs correctness on the very sessions this
-                # is for.
-                # Guard order is cost order: the module constant first,
-                # so the default REMB-off config pays nothing per packet.
-                if (
-                    REMB_TARGET_BPS > 0
-                    and hasattr(_bridge_fn, "_cam_video_ssrc")
-                    and (_remb_send := getattr(_bridge_fn, "_send_to_cam", None))
-                    is not None
-                    and _time_br.time() - getattr(_bridge_fn, "_last_remb_ts", 0.0)
-                    >= 1.0
-                ):
-                    _bridge_fn._last_remb_ts = _time_br.time()
-                    if _send_video_remb(
-                        _remb_send,
-                        getattr(_bridge_fn, "_pli_tx_sess", None),
-                        _CAM_RTCP_SENDER_SSRC,
-                        _bridge_fn._cam_video_ssrc,
-                        REMB_TARGET_BPS,
-                    ) and not getattr(_bridge_fn, "_remb_logged", False):
-                        _bridge_fn._remb_logged = True
-                        _status(
-                            f"SDES: sent REMB {REMB_TARGET_BPS // 1000} kbps"
-                            f" for video SSRC"
-                            f" 0x{_bridge_fn._cam_video_ssrc:08x}"
-                        )
-
-                _pli_now = _time_br.time()
-                _pli_timer_due = _sdes_pli_timer_due(
-                    _pli_plan,
-                    sent=getattr(_bridge_fn, "_pli_count", 0),
-                    last_ts=getattr(_bridge_fn, "_last_pli_ts", 0.0),
-                    first_video_ts=getattr(_bridge_fn, "_first_video_ts", None),
-                    now=_pli_now,
-                    rearmed=getattr(_bridge_fn, "_pli_rearmed", False),
-                )
-                if not hasattr(_bridge_fn, "_loss_pli_on"):
-                    _bridge_fn._loss_pli_on = bool(settings.read("AIDOT_SDES_LOSS_PLI"))
                 if (
                     hasattr(_bridge_fn, "_cam_video_ssrc")
                     and hasattr(_bridge_fn, "_cam_srtp_sock")
-                    and (
-                        _pli_timer_due
-                        or _loss_keyframe_due(
-                            _bridge_fn, _pli_now, _bridge_fn._loss_pli_on
-                        )
+                    and _sdes_pli_timer_due(
+                        _pli_plan,
+                        sent=getattr(_bridge_fn, "_pli_count", 0),
+                        last_ts=getattr(_bridge_fn, "_last_pli_ts", 0.0),
+                        first_video_ts=getattr(_bridge_fn, "_first_video_ts", None),
+                        now=_time_br.time(),
                     )
                 ):
                     _pli_media_ssrc = _bridge_fn._cam_video_ssrc
@@ -4740,13 +4565,7 @@ def make_sdes_bridge(
                                 exc_info=True,
                             )
                     _bridge_fn._last_pli_ts = _time_br.time()
-                    _bridge_fn._pli_rearmed = False
-                    # Only the timer's PLIs advance its schedule: a loss PLI
-                    # (AIDOT_SDES_LOSS_PLI) must not shorten the cold-start
-                    # burst or bring the periodic cadence forward.
-                    _pli_n = getattr(_bridge_fn, "_pli_count", 0) + (
-                        1 if _pli_timer_due else 0
-                    )
+                    _pli_n = getattr(_bridge_fn, "_pli_count", 0) + 1
                     _bridge_fn._pli_count = _pli_n
                     if _pli_n <= len(_pli_plan.gaps):
                         _trace(
@@ -4925,8 +4744,7 @@ def make_sdes_bridge(
                 # _stall_nudge_due; the input timeout and the keepalive
                 # reopen remain the unchanged fallback.
                 if (
-                    _STALL_NUDGE_ENABLED
-                    and _sdes_probe_received
+                    _sdes_probe_received
                     and _trigger_bs is not None
                     and _media_progress[0] > 0.0
                 ):
@@ -4935,11 +4753,9 @@ def make_sdes_bridge(
                         if _stall_active:
                             _stall_active = False
                             _stall_nudges_sent = 0
-                            _pli_rearm = _rearm_pli_after_stall(_bridge_fn, _pli_plan)
                             _status(
                                 f"camera {self.device_id}: SDES: media resumed"
                                 " after stall"
-                                + (" - PLI re-armed" if _pli_rearm else "")
                             )
                     elif _stays_superseded(
                         _superseded, self.device_id, _open_number, _media_progress
@@ -6409,8 +6225,7 @@ def make_sdes_bridge(
                             _bridge_fn._send_to_cam = _br_sender(
                                 _bs, _bsrc, _br_cam_peer
                             )
-                            # The start-up burst, when there is one
-                            # (AIDOT_SDES_PLI_GAPS), starts from here.
+                            # SD playback's start-up burst starts from here.
                             _bridge_fn._last_pli_ts = 0.0
                             # Resolve the NACK switch ONCE per session: the
                             # per-packet path runs ~300x/s per camera and
@@ -7429,8 +7244,7 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
     # SDES: use_sdes is True there).  VALIDATED in a 3 h live soak (15 SDES
     # opens across battery cameras, 0 churn / 0 fail, ~4.5 s signaling saved)
     # and shipped default-on across 0.8/0.9.x.  Role-reversal models
-    # (ModelProfile.sdes_fast_liveplay off, e.g. A001064) are always excluded; disable
-    # elsewhere via AIDOT_SDES_FAST_LIVEPLAY={0,false,no,off}.
+    # (ModelProfile.sdes_fast_liveplay off, e.g. A001064) are always excluded.
     ps._skip_lp = self._resolve_sdes_fast_liveplay()
     _echo_timeout = _sdes_liveplay_echo_timeout()
     _echo_t0 = time.monotonic()

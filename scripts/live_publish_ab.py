@@ -303,9 +303,6 @@ def _publish_counters(session) -> dict:
         "reorder_duplicate",
         "reorder_by_kind",
         "dropped_resent",
-        "damaged_episodes",
-        "damaged_dropped",
-        "damaged_hold_expired",
     )
     return {k: s.get(k) for k in keys if k in s}
 
@@ -518,7 +515,6 @@ async def _camera(client, cam, g2, http, args, gate) -> tuple:
                         f" pruned={res['nack'].get('pruned')}"
                         f" sent={res['nack'].get('nack_sent')}"
                         f" pli timer={res['nack'].get('pli_timer_sent')}"
-                        f" loss={res['nack'].get('pli_loss_sent')}"
                         if res.get("nack") and "error" not in res["nack"]
                         else ""
                     )
@@ -688,7 +684,7 @@ def main() -> int:
         default=[],
         metavar="NAME=VALUE",
         help="set an AIDOT_* setting for this run (repeatable), e.g."
-        " AIDOT_SDES_LOSS_PLI=1; recorded in the report",
+        " AIDOT_SDES_NACK=0; recorded in the report",
     )
     p.add_argument("--report", default="/tmp/aidot-publish-ab.json")
     args = p.parse_args()

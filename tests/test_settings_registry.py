@@ -365,7 +365,7 @@ def test_import_time_constants_come_from_the_registry():
     the table. Spot-check one constant per module that has import-time reads."""
     from aidot_cameras import lan_retry
     from aidot_cameras.camera import client as camera_client
-    from aidot_cameras.camera import protocol, sdes_open
+    from aidot_cameras.camera import sdes_open
 
     assert camera_client._BUSY_BACKOFF_S == settings.default("AIDOT_BUSY_BACKOFF_S")
     assert camera_client._WAIT_CHUNK_S == settings.default(
@@ -384,7 +384,6 @@ def test_import_time_constants_come_from_the_registry():
         "AIDOT_SDES_NO_MEDIA_GRACE_S"
     )
     assert lan_retry._LOGIN_RETRY_LIMIT == settings.default("AIDOT_LOGIN_RETRY_LIMIT")
-    assert protocol.REMB_TARGET_BPS == settings.default("AIDOT_REMB_TARGET_BPS")
 
 
 def test_per_call_helpers_read_the_registry_with_an_injected_env():
@@ -516,7 +515,7 @@ def test_tristate_reader():
 
 def test_a_deprecated_knob_says_what_replaced_it_and_has_no_value():
     deprecated = [k for k in settings.KNOBS.values() if k.deprecated]
-    assert len(deprecated) == 8
+    assert len(deprecated) == 21
     for knob in deprecated:
         assert knob.default is None and knob.kind == "str", knob.name
 

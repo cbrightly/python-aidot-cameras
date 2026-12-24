@@ -821,10 +821,9 @@ def hold_loss_pli(receiver) -> bool:
 
     Only the flag is cleared: the frame the buffer assembled is returned as
     before, NACK (sent ahead of the buffer) is untouched, and the library's
-    own requests (cold start, serve cycle, AIDOT_GOP_PLI_S, AIDOT_STALL_PLI_S)
-    call the receiver's _send_rtcp_pli directly and still go out. The count
-    of held requests is kept on the receiver (LOSS_PLI_HELD_ATTR).
-    AIDOT_DTLS_LOSS_PLI=1 leaves aiortc as it is (dtls_on_track decides).
+    own requests (cold start, serve cycle) call the receiver's _send_rtcp_pli
+    directly and still go out. The count of held requests is kept on the
+    receiver (LOSS_PLI_HELD_ATTR).
     Reads aiortc's private jitter buffer: if that is ever renamed the hook is
     skipped (False) and aiortc behaves as upstream."""
     if hasattr(receiver, LOSS_PLI_HELD_ATTR):
@@ -934,13 +933,8 @@ def dtls_on_track(
         # Every DTLS session (serve, recording, snapshot, SD playback) gets
         # its tracks here, before RTP flows.
         _vrecv = next((r for r in pc.getReceivers() if r.track is track), None)
-        # No keyframe request from aiortc after packet loss (hold_loss_pli),
-        # unless AIDOT_DTLS_LOSS_PLI=1.
-        if (
-            _vrecv is not None
-            and not settings.read("AIDOT_DTLS_LOSS_PLI")
-            and hold_loss_pli(_vrecv)
-        ):
+        # No keyframe request from aiortc after packet loss (hold_loss_pli).
+        if _vrecv is not None and hold_loss_pli(_vrecv):
             trace("video track: aiortc's loss-triggered PLI held")
         # Request an IDR keyframe via RTCP PLI so we start decoding from
         # a complete frame.  Without this, if the camera's first IDR
@@ -1820,8 +1814,6 @@ async def _dtls_open_head(self, ps: _DtlsOpenState) -> None:
       2. Publish to ``iot/v1/s/{userId}/IPC/getIceConfigReq`` (server-side wake)
          -> wait up to 12 s for the camera to signal awake (``camera_ready_ev``)
       3. Publish to ``iot/v1/s/{userId}/IPC/livePlayReq`` (camera-side arm)
-         -> optionally wait up to 0.5 s for the livePlayReq echo
-           (skipped by default under dtls_fast_liveplay)
       4. Create peer connection (aiortc or SDES SDP), add recvonly tracks
       5. Generate SDP offer -> publish to ``iot/v1/s/{userId}/IPC/webrtcReq``
       6. Receive ``IPC/webrtcResp`` on ``iot/v1/c/{userId}/#`` -> set remote description
@@ -2539,75 +2531,10 @@ async def _dtls_open_wake_and_liveplay(self, ps: _DtlsOpenState) -> None:
         # only send here for the DTLS path to avoid a duplicate.
         ps.outgoing_q.put_nowait((ps.live_play_topic, _live_req_payload))
         ps._status(f"livePlayReq sent  peerid={ps.peer_id}")
-        # Wait for the broker to echo livePlayReq back (confirms delivery).
-        # Proceed as soon as the echo arrives; fall through after 0.5 s.
-        # Skipped under the same predicate as the livePlayResp wait below
-        # (fast_connect OR default-on dtls_fast_liveplay): the echo often
-        # just times out, costing a flat 0.5 s, and on timeout we proceed to
-        # SDP/ICE regardless - so skipping matches the common-case behaviour.
-        if not self._skip_dtls_signaling_wait(ps._fast_connect):
-            try:
-                await asyncio.wait_for(ps.liveplay_echo_ev.wait(), timeout=0.5)
-            except TimeoutError:
-                pass
-        # livePlayResp carries camera-side accept/reject.  If the camera
-        # rejects start-play, continuing to SDP/ICE causes large STUN churn
-        # but no media.  Fail fast with the concrete code.
-        # MEASURED (2026-06-07, live A/B): this up-to-2 s wait is the DOMINANT
-        # cold-start cost (camera-awake -> ICE-servers ~ 2.5 s = 0.5 s echo +
-        # 2.0 s here).  The official app does NOT wait for/parse livePlayResp
-        # (parity-confirmed).  AIDOT_FAST_CONNECT skips it and proceeds to
-        # SDP/ICE immediately - losing fast-fail on rejection (rare; ICE then
-        # fails instead) in exchange for ~2 s off every LAN connect.
-        # Skip the ~2s livePlayResp wait when either fast_connect (the broad
-        # mode that also strips TURN) OR the targeted DTLS fast-liveplay
-        # (default-on, app-parity, keeps TURN/ICE intact) is in effect.
-        if self._skip_dtls_signaling_wait(ps._fast_connect):
-            _LOGGER.info(
-                "signaling-wait[%s] livePlayResp skipped (%s)",
-                self.device_id,
-                "fast_connect" if ps._fast_connect else "dtls_fast_liveplay",
-            )
-            ps._status(
-                "skipping livePlayResp wait (~2s) - proceeding to SDP/ICE"
-                " (app-parity, no fast-fail on reject)"
-            )
-        else:
-            # Instrumented: how long this wait actually costs (it returns as
-            # soon as livePlayResp arrives; the 2s is only paid on timeout).
-            # This is exactly the cost the sdes_fast_liveplay experiment skips.
-            _lp_t0 = time.monotonic()
-            _lp_arrived = False
-            try:
-                _lp_resp = await asyncio.wait_for(
-                    asyncio.shield(ps.liveplay_resp_fut), timeout=2.0
-                )
-                _lp_arrived = True
-                _lp_code = int(_lp_resp.get("code", 200))
-                _lp_on = int(_lp_resp.get("livePlay", 1))
-                # Fast-fail only on an unambiguous refusal (livePlay=0).
-                # Other non-OK codes (incl. -50019 "not ready") are
-                # transient on battery cameras and recover via ICE; abort
-                # there would spuriously kill otherwise-good streams.
-                if _lp_on == 0:
-                    ps.outgoing_q.put_nowait(None)  # stop MQTT thread (avoid orphan)
-                    raise AidotLivePlayRefused(
-                        f"livePlay refused by camera (livePlay=0, code={_lp_code})"
-                    )
-                elif _lp_code not in (0, 200):
-                    ps._status(
-                        f"livePlayResp: non-OK code {_lp_code}"
-                        f"{' (not ready, transient)' if _lp_code == _LIVE_PLAY_NOT_READY else ''}"
-                        " - proceeding"
-                    )
-            except TimeoutError:
-                pass
-            _LOGGER.info(
-                "signaling-wait[%s] livePlayResp elapsed=%dms arrived=%s",
-                self.device_id,
-                int((time.monotonic() - _lp_t0) * 1000),
-                _lp_arrived,
-            )
+        # Neither the broker's echo of this nor the camera's livePlayResp is
+        # waited for: the official app waits for neither, and the waits cost
+        # about 2.5 s of a cold open (measured 2026-06-07), mostly to time
+        # out.  A refusal that arrives in time is still caught below.
         # Short extra wait for getIceConfigResp - the server may only respond
         # once a live camera session is active (i.e. after livePlayReq).
         # Waiting here ensures TURN credentials arrive before RTCPeerConnection
@@ -2638,8 +2565,8 @@ async def _dtls_open_wake_and_liveplay(self, ps: _DtlsOpenState) -> None:
                 "AIDOT_FAST_CONNECT: skipping getIceConfigResp wait"
                 " (~2.5s) - STUN/host candidates only, LAN-direct"
             )
-        # Second livePlayResp check: catches late rejections that arrived
-        # while we were waiting for ice_config (fast-ICE + slow-reject path).
+        # A livePlayResp that arrived while we waited for ice_config: a
+        # camera that refuses start-play answers STUN and sends no media.
         if not ps._fast_connect and ps.liveplay_resp_fut.done():
             try:
                 _lp_resp2 = ps.liveplay_resp_fut.result()

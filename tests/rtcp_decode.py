@@ -7,16 +7,6 @@ decoders live here rather than in ``camera/protocol.py``.
 import struct
 
 
-def decode_remb_bitrate(pkt: bytes) -> int:
-    """The bitrate a REMB packet asks for."""
-    # Layout: 0-3 header, 4-7 sender SSRC, 8-11 media SSRC, 12-15 "REMB",
-    # 16 num-SSRC, 17-19 exponent+mantissa, 20+ the SSRCs.
-    b = pkt[17]
-    exp = b >> 2
-    mantissa = ((b & 0x03) << 16) | (pkt[18] << 8) | pkt[19]
-    return mantissa << exp
-
-
 def decode_nack_seqs(pkt: bytes) -> "list":
     """The sequence numbers a Generic NACK asks for."""
     out = []

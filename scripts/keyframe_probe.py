@@ -7,9 +7,8 @@ schedule of phases on the one live session. Each phase either sends nothing or
 sends one kind of keyframe request at a fixed cadence:
 
 - ``none``: nothing. aiortc's own jitter-buffer PLI is not sent either: the
-  library holds it by default (``AIDOT_DTLS_LOSS_PLI``, counted as
-  ``held_pli``), and the probe suppresses it when it is let through (counted
-  as ``auto_pli``).
+  library holds it (counted as ``held_pli``), and the probe suppresses one
+  that gets through (counted as ``auto_pli``).
 - ``pli``: RTCP PLI (RFC 4585, PSFB FMT 1), what the library sends today.
 - ``fir``: RTCP FIR (RFC 5104, PSFB FMT 4, one FCI entry with a sequence
   number that advances per request).
@@ -31,10 +30,9 @@ What is recorded, from the raw RTP router tap and the serve's frame tap:
 Per phase it reports the counts and, per request, how long until the next new
 keyframe and the next replay.
 
-With ``AIDOT_KFP_LIBRARY=1`` the library's own keyframe requests are left as
-configured (``AIDOT_GOP_PLI_S``, ``AIDOT_STALL_PLI_S``) and aiortc's
-jitter-buffer PLI is left to the library (held by default, sent with
-``AIDOT_DTLS_LOSS_PLI=1``); all are counted (``lib_pli``, ``held_pli``,
+With ``AIDOT_KFP_LIBRARY=1`` the library's own keyframe requests (the ones a
+session or serve cycle starts with) go out and aiortc's jitter-buffer PLI is
+left to the library, which holds it; all are counted (``lib_pli``, ``held_pli``,
 ``auto_pli``; ``auto_pli`` excludes the library's own). With ``AIDOT_KFP_PHASES=none:60`` that measures what the
 camera does under the library's defaults rather than under the probe's
 schedule. Nothing here identifies a camera: the result
@@ -508,10 +506,6 @@ async def probe_keyframes(
         "every_s": every_s,
         "library_requests": library,
     }
-    saved_env = {k: os.environ.get(k) for k in ("AIDOT_GOP_PLI_S", "AIDOT_STALL_PLI_S")}
-    if not library:
-        os.environ["AIDOT_GOP_PLI_S"] = "0"
-        os.environ["AIDOT_STALL_PLI_S"] = "0"
     undo: list = []
     t0 = time.monotonic()
     try:
@@ -588,11 +582,6 @@ async def probe_keyframes(
                 fn()
             except Exception:
                 pass
-        for k, v in saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
         out["total_s"] = round(time.monotonic() - t0, 1)
         try:
             await dc.async_stop_streaming()

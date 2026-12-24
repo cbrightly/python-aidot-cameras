@@ -115,9 +115,9 @@ def _env_bool(name: str) -> bool | None:
     turning ``AIDOT_SDES_SERVE_AUDIO=`` - an ordinary empty-value shape in a
     systemd unit or a compose file - into a silent loss of audio.
 
-    Not every knob is safe to route through this.  A handful still compare against
-    a bare ``"0"`` (``AIDOT_SERVE_RELAY``, ``AIDOT_SDES_STALL_NUDGE``), where
-    a word spelling reads as true whatever it says; passing one of those through
+    Not every knob is safe to route through this.  One still compares against
+    a bare ``"0"`` (``AIDOT_SERVE_RELAY``), where
+    a word spelling reads as true whatever it says; passing that one through
     here would hand the library an override it disagrees with.  Check the
     resolver before adding a knob to ``cmd_stream``."""
     # Unset and unreadable are the same answer; the registry's tri-state reader

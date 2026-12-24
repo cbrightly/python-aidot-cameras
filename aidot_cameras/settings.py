@@ -383,25 +383,10 @@ _SDES_GRACE_REPLACEMENT = (
 _DTLS_SLOW_PROBE_REPLACEMENT = (
     "the DTLS serve loop retries a failed open on one backoff from 15 s up to 600 s"
 )
-
-
-def _retire_in_1_6(what: str, instead: str) -> Keep:
-    """The ``Keep`` of an escape hatch that was past its review point when the
-    review rule arrived and has been ruled on since: it goes in 1.6.0.
-
-    ``what`` says what the knob restores and what is known of its use;
-    ``instead`` is what somebody who set it is left with, and becomes its
-    ``deprecated=`` then. It is kept until 1.6.0 because taking a setting away
-    belongs in a minor release: the review stays at 1.6, so the suite fails on
-    the commit that moves the version there until this is carried out."""
-    return Keep(
-        reason=(
-            f"{what}. Decided 2026-12-22: deprecate it in 1.6.0 ({instead})."
-            " Kept until then because taking a setting away belongs in a minor"
-            " release, not a patch"
-        ),
-        review="1.6",
-    )
+_KEYFRAME_REQUEST_REPLACEMENT = (
+    "no live session asks for a keyframe: the cameras keep their own keyframe"
+    " interval and answer a request by re-sending video"
+)
 
 
 #: The inventory. Grouped as docs/ENVIRONMENT.md groups them; the README's
@@ -521,35 +506,21 @@ KNOBS: "dict[str, Knob]" = _registry(
     Knob("AIDOT_FAST_CONNECT_HOST_ONLY", False, "bool_one", tier=DEPLOYMENT),
     Knob(
         "AIDOT_SDES_FAST_LIVEPLAY",
-        True,
-        "bool_on",
+        None,
+        "str",
+        deprecated=(
+            "the choice is made per camera, with sdes_fast_liveplay= to start_keepalive"
+        ),
         tier=ESCAPE_HATCH,
         since="0.10.0",
-        keep=_retire_in_1_6(
-            "0 restores the blocking livePlayResp wait, about 4.5 s of a cold"
-            " start. On by default since 0.7.32. The Home Assistant"
-            " integration keeps the same choice as an option of its own, for"
-            " a camera whose live view drops to a snapshot, and passes it per"
-            " camera, so it does not read this variable; nothing recorded"
-            " shows the variable itself was needed",
-            instead=(
-                "the choice stays per camera, which is how the integration"
-                " makes it; only the process-wide variable goes"
-            ),
-        ),
     ),
     Knob(
         "AIDOT_DTLS_FAST_LIVEPLAY",
-        True,
-        "bool_on",
+        None,
+        "str",
+        deprecated="a DTLS open waits for neither the livePlayReq echo nor livePlayResp",
         tier=ESCAPE_HATCH,
         since="0.10.0",
-        keep=_retire_in_1_6(
-            "0 restores the livePlayReq-echo and livePlayResp waits, about 2 s"
-            " of a cold LAN open. On by default since it shipped, and nothing"
-            " recorded shows 0 was ever needed",
-            instead="the waits go with it; nothing replaces them",
-        ),
     ),
     Knob(
         "AIDOT_SDES_LIVEPLAY_ECHO_S",
@@ -671,94 +642,81 @@ KNOBS: "dict[str, Knob]" = _registry(
     ),
     # Floored: at 0 or below the slow-probe wait slept 0 s per step and spun.
     Knob("AIDOT_DTLS_SLOW_PROBE_CHUNK_S", 5.0, "float", minimum=0.1, tier=TUNING),
-    # A tuning value while the request it times was on by default; an escape
-    # hatch since the default went to 0, which is when its clock starts.
     Knob(
         "AIDOT_GOP_PLI_S",
-        0.0,
-        "float",
+        None,
+        "str",
+        deprecated=_KEYFRAME_REQUEST_REPLACEMENT,
         tier=ESCAPE_HATCH,
         since="0.10.0",
-        keep=Keep(
-            reason=(
-                "A tuning value until 1.5.6, when its default went from 2 to"
-                " 0. An escape hatch (2 restores the periodic keyframe"
-                " request) only since then, so it is reviewed as one that"
-                " shipped in 1.5"
-            ),
-            review="1.7",
-        ),
     ),
     Knob(
         "AIDOT_STALL_PLI_S",
-        0.0,
-        "float",
+        None,
+        "str",
+        deprecated=_KEYFRAME_REQUEST_REPLACEMENT,
         tier=ESCAPE_HATCH,
         since="0.10.0",
-        keep=Keep(
-            reason=(
-                "A tuning value until 1.5.7, when its default went from 1.0"
-                " to 0. An escape hatch (1.0 restores the keyframe request"
-                " after a stall) only since then, so it is reviewed as one"
-                " that shipped in 1.5"
-            ),
-            review="1.7",
-        ),
     ),
-    Knob("AIDOT_DTLS_LOSS_PLI", False, "bool_off", tier=ESCAPE_HATCH, since="1.5.7"),
-    # Off on live SDES sessions since 1.5.9; SD playback keeps the old
-    # schedule (0,1.5,2,3 then 30 s) unless these are set (sdes_open).
+    Knob(
+        "AIDOT_DTLS_LOSS_PLI",
+        None,
+        "str",
+        deprecated=_KEYFRAME_REQUEST_REPLACEMENT,
+        tier=ESCAPE_HATCH,
+        since="1.5.7",
+    ),
     Knob(
         "AIDOT_SDES_PLI_GAPS",
-        [],
-        "list",
-        note="each entry a float; was 0,1.5,2,3 before 1.5.9",
+        None,
+        "str",
+        deprecated=_KEYFRAME_REQUEST_REPLACEMENT,
         tier=ESCAPE_HATCH,
         since="0.10.0",
-        keep=Keep(
-            reason=(
-                "A tuning value until 1.5.9, when its default went from"
-                " 0,1.5,2,3 to empty. An escape hatch (the old list restores"
-                " the start-up burst) only since then, so it is reviewed with"
-                " AIDOT_SDES_PLI_S and AIDOT_SDES_STALL_PLI, which shipped in"
-                " 1.5.9. SD playback reads it too"
-            ),
-            review="1.7",
-        ),
     ),
     Knob(
         "AIDOT_SDES_PLI_S",
-        0.0,
-        "float",
-        minimum=0.0,
-        note="was 30 before 1.5.9",
+        None,
+        "str",
+        deprecated=_KEYFRAME_REQUEST_REPLACEMENT,
         tier=ESCAPE_HATCH,
         since="1.5.9",
     ),
     Knob(
         "AIDOT_SDES_STALL_PLI",
-        False,
-        "bool_off",
-        note="was on before 1.5.9",
+        None,
+        "str",
+        deprecated=_KEYFRAME_REQUEST_REPLACEMENT,
         tier=ESCAPE_HATCH,
         since="1.5.9",
     ),
-    Knob("AIDOT_SDES_LOSS_PLI", False, "bool_off", tier=EXPERIMENT),
-    Knob("AIDOT_PUBLISH_DROP_DAMAGED", False, "bool_off", tier=EXPERIMENT),
+    Knob(
+        "AIDOT_SDES_LOSS_PLI",
+        None,
+        "str",
+        deprecated=_KEYFRAME_REQUEST_REPLACEMENT,
+        tier=EXPERIMENT,
+    ),
+    Knob(
+        "AIDOT_PUBLISH_DROP_DAMAGED",
+        None,
+        "str",
+        deprecated=(
+            "damaged video is always forwarded: held back, a camera on a bad link"
+            " showed almost nothing"
+        ),
+        tier=EXPERIMENT,
+    ),
     Knob(
         "AIDOT_SDES_STALL_NUDGE",
-        True,
-        "bool_zero",
+        None,
+        "str",
+        deprecated=(
+            "the nudge is always on; a large AIDOT_SDES_STALL_NUDGE_AFTER_S puts it"
+            " out of reach"
+        ),
         tier=ESCAPE_HATCH,
         since="1.0.0b32",
-        keep=_retire_in_1_6(
-            "0 stops the mid-session LIVING nudge. Nothing recorded shows off"
-            " was ever needed",
-            instead=(
-                "AIDOT_SDES_STALL_NUDGE_AFTER_S stays, and a large value puts"
-                " the nudge out of reach"
-            ),
-        ),
     ),
     Knob("AIDOT_SDES_STALL_NUDGE_AFTER_S", 2.5, "float", tier=TUNING),
     Knob("AIDOT_SDES_AUDIO_GAIN_DB", -8.0, "float", tier=TUNING),
@@ -773,7 +731,13 @@ KNOBS: "dict[str, Knob]" = _registry(
         note="the library's state directory",
         tier=DEPLOYMENT,
     ),
-    Knob("AIDOT_REMB_TARGET_BPS", 0, "int", tier=EXPERIMENT),
+    Knob(
+        "AIDOT_REMB_TARGET_BPS",
+        None,
+        "str",
+        deprecated="no bitrate is asked for: the camera was measured to ignore it",
+        tier=EXPERIMENT,
+    ),
     Knob(
         "AIDOT_HEALTH_LINE_S",
         60.0,
@@ -807,15 +771,11 @@ KNOBS: "dict[str, Knob]" = _registry(
     ),
     Knob(
         "AIDOT_SERVE_ARRIVAL_TS",
-        True,
-        "bool_on",
+        None,
+        "str",
+        deprecated="the ffmpeg serve always stamps its input by arrival",
         tier=ESCAPE_HATCH,
         since="1.0.0rc19",
-        keep=_retire_in_1_6(
-            "0 has the ffmpeg serve trust the camera's RTP clock again."
-            " Nothing recorded shows 0 was ever needed",
-            instead="the serve stamps by arrival; nothing replaces the old stamps",
-        ),
     ),
     Knob(
         "AIDOT_REORDER_SLACK_TICKS",

@@ -5,11 +5,10 @@ session prompter that never stopped on a serve.
 aiortc's jitter buffer asks for a keyframe whenever it has to throw packets
 away. The A000088 never makes a keyframe on request: it answers each PLI by
 replaying everything since its last keyframe, which the library drops as
-re-sent video. So by default the library holds that request on every DTLS
-session's video receiver (webrtc_open.hold_loss_pli, installed by
-dtls_on_track); NACK still goes out. AIDOT_DTLS_LOSS_PLI=1 lets it through.
-The SDES path has nothing to do with it: it has no aiortc receiver and its
-own AIDOT_SDES_LOSS_PLI.
+re-sent video. So the library holds that request on every DTLS session's
+video receiver (webrtc_open.hold_loss_pli, installed by dtls_on_track); NACK
+still goes out. The SDES path has nothing to do with it: it has no aiortc
+receiver.
 
 The start-of-session prompter (_keyframe_prompter) stopped only on the first
 decoded frame, and a serve never decodes, so it sent all its tries every
@@ -20,15 +19,12 @@ session. It now stops on the first keyframe the receiver assembles
 from __future__ import annotations
 
 import asyncio
-import pathlib
 
 import pytest
 
-from aidot_cameras import settings
 from aidot_cameras._vendor.aiortc.rtcrtpparameters import RTCRtpCodecParameters
 from aidot_cameras._vendor.aiortc.rtcrtpreceiver import RTCRtpReceiver
 from aidot_cameras._vendor.aiortc.rtp import RtpPacket
-from aidot_cameras.camera import webrtc_open
 from aidot_cameras.camera.webrtc_open import (
     LOSS_PLI_HELD_ATTR,
     START_PLI_SENT_ATTR,
@@ -93,22 +89,6 @@ def _feed_a_wide_gap(r) -> None:
         await r._handle_rtp_packet(_packet(210), arrival_time_ms=20)
 
     asyncio.run(_run())
-
-
-def test_the_setting_is_off_by_default(monkeypatch):
-    monkeypatch.delenv("AIDOT_DTLS_LOSS_PLI", raising=False)
-    assert settings.read("AIDOT_DTLS_LOSS_PLI") is False
-    monkeypatch.setenv("AIDOT_DTLS_LOSS_PLI", "1")
-    assert settings.read("AIDOT_DTLS_LOSS_PLI") is True
-
-
-def test_the_stall_keyframe_request_is_off_by_default(monkeypatch):
-    """AIDOT_STALL_PLI_S: the A000088 answers it with a replay too, and its
-    next keyframe still comes on its own schedule. A value restores it."""
-    monkeypatch.delenv("AIDOT_STALL_PLI_S", raising=False)
-    assert settings.read("AIDOT_STALL_PLI_S") == 0
-    monkeypatch.setenv("AIDOT_STALL_PLI_S", "1.0")
-    assert settings.read("AIDOT_STALL_PLI_S") == 1.0
 
 
 def test_unhooked_aiortc_sends_a_pli_on_a_wide_gap():
@@ -206,43 +186,15 @@ def _on_track(r, track, spawned=None):
     return traces
 
 
-@pytest.mark.parametrize("env", [None, "1"], ids=["default", "AIDOT_DTLS_LOSS_PLI=1"])
-def test_every_dtls_video_track_is_hooked_unless_restored(monkeypatch, env):
-    if env is None:
-        monkeypatch.delenv("AIDOT_DTLS_LOSS_PLI", raising=False)
-    else:
-        monkeypatch.setenv("AIDOT_DTLS_LOSS_PLI", env)
+def test_every_dtls_video_track_is_hooked():
     r, tr = _receiver()
     track = _Track()
     r._track = track  # what pc.getReceivers() matches on
     _on_track(r, track)
     _feed_a_wide_gap(r)
-    assert tr.count(_PT_RTPFB) >= 1, tr.sent  # NACK either way
-    if env is None:
-        assert hasattr(r, LOSS_PLI_HELD_ATTR)
-        assert tr.count(_PT_PSFB) == 0, tr.sent
-    else:
-        assert not hasattr(r, LOSS_PLI_HELD_ATTR)
-        assert tr.count(_PT_PSFB) == 1, tr.sent
-
-
-def test_the_sdes_path_neither_reads_nor_installs_it():
-    """SDES has no aiortc receiver; its loss keyframe request is
-    AIDOT_SDES_LOSS_PLI (experimental, off), independent of this one."""
-    pkg = pathlib.Path(webrtc_open.__file__).parent
-    for name in ("sdes_open.py", "sdes.py"):
-        src = (pkg / name).read_text(encoding="utf-8")
-        assert "AIDOT_DTLS_LOSS_PLI" not in src
-        assert "hold_loss_pli" not in src
-
-
-def test_the_two_loss_settings_are_independent(monkeypatch):
-    monkeypatch.delenv("AIDOT_SDES_LOSS_PLI", raising=False)
-    monkeypatch.setenv("AIDOT_DTLS_LOSS_PLI", "1")
-    assert settings.read("AIDOT_SDES_LOSS_PLI") is False
-    monkeypatch.delenv("AIDOT_DTLS_LOSS_PLI", raising=False)
-    monkeypatch.setenv("AIDOT_SDES_LOSS_PLI", "1")
-    assert settings.read("AIDOT_DTLS_LOSS_PLI") is False
+    assert tr.count(_PT_RTPFB) >= 1, tr.sent  # NACK still goes out
+    assert hasattr(r, LOSS_PLI_HELD_ATTR)
+    assert tr.count(_PT_PSFB) == 0, tr.sent
 
 
 def test_the_first_keyframe_is_watched_without_a_decoder():

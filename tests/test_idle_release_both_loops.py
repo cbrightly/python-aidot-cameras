@@ -305,7 +305,9 @@ def _sdes_view_asked_afresh(monkeypatch, make_camera_device_client, fresh):
 def test_sdes_loop_asks_again_before_releasing_and_keeps_a_viewer_who_came(
     monkeypatch, make_camera_device_client
 ):
-    run = _sdes_view_asked_afresh(monkeypatch, make_camera_device_client, lambda now: True)
+    run = _sdes_view_asked_afresh(
+        monkeypatch, make_camera_device_client, lambda now: True
+    )
     assert run.fresh_asks >= 1
     assert run.dormant == []
 
@@ -313,7 +315,9 @@ def test_sdes_loop_asks_again_before_releasing_and_keeps_a_viewer_who_came(
 def test_sdes_loop_releases_when_the_fresh_answer_is_still_nobody(
     monkeypatch, make_camera_device_client
 ):
-    run = _sdes_view_asked_afresh(monkeypatch, make_camera_device_client, lambda now: False)
+    run = _sdes_view_asked_afresh(
+        monkeypatch, make_camera_device_client, lambda now: False
+    )
     assert run.fresh_asks == 1
     assert run.dormant == [{"release_url": True, "why": "idle release"}]
     assert 120.0 <= run.dormant_at[0] - run.open_times[0] < 135.0
@@ -322,6 +326,8 @@ def test_sdes_loop_releases_when_the_fresh_answer_is_still_nobody(
 def test_sdes_loop_does_not_release_when_go2rtc_cannot_answer_afresh(
     monkeypatch, make_camera_device_client
 ):
-    run = _sdes_view_asked_afresh(monkeypatch, make_camera_device_client, lambda now: None)
+    run = _sdes_view_asked_afresh(
+        monkeypatch, make_camera_device_client, lambda now: None
+    )
     assert run.fresh_asks >= 1
     assert run.dormant == []

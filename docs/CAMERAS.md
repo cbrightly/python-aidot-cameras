@@ -12,8 +12,8 @@ This is the one table for both projects; the two READMEs link here.
 
 | Model (`LK.IPC.*`) | Type | Transport | Power | Tested | Notes |
 | --- | --- | --- | --- | --- | --- |
-| A000088 | M3 Pro (incl. A000088-1) | DTLS-SRTP | Wired/mains | **Live, daily** (three units on the reference account; every release is validated against them) | Advertises two consecutive ICE ports; the high-port nomination fix applies. Keeps a fixed 3.0 s keyframe interval and never sends a keyframe on request: each keyframe request (PLI) makes it replay everything since its last keyframe, which the library drops as re-sent video. So by default the library sends none after the session starts (`AIDOT_GOP_PLI_S`, `AIDOT_STALL_PLI_S`, `AIDOT_DTLS_LOSS_PLI`) and relies on NACK, which it does answer. |
-| A001513 | "L2" battery cam | SDES-SRTP | Battery | **Live, daily** (one unit; validated end-to-end, including wake and release) | AVIO keepalive + cloud keep-alive renew; woken on demand. Must **not** get the `liveStreamParam` pre-connect (see below). Keeps a fixed 3.0-3.3 s keyframe interval and opens on a keyframe; a keyframe request (PLI) brings none sooner and often makes it replay everything since its last keyframe, which the library drops as re-sent video. So by default a live session sends none (1.5.9; `AIDOT_SDES_PLI_GAPS`, `AIDOT_SDES_PLI_S`, `AIDOT_SDES_STALL_PLI` restore them) and relies on NACK. SD playback keeps its requests. |
+| A000088 | M3 Pro (incl. A000088-1) | DTLS-SRTP | Wired/mains | **Live, daily** (three units on the reference account; every release is validated against them) | Advertises two consecutive ICE ports; the high-port nomination fix applies. Keeps a fixed 3.0 s keyframe interval and never sends a keyframe on request: each keyframe request (PLI) makes it replay everything since its last keyframe, which the library drops as re-sent video. So by default the library sends none after the session starts and relies on NACK, which it does answer. |
+| A001513 | "L2" battery cam | SDES-SRTP | Battery | **Live, daily** (one unit; validated end-to-end, including wake and release) | AVIO keepalive + cloud keep-alive renew; woken on demand. Must **not** get the `liveStreamParam` pre-connect (see below). Keeps a fixed 3.0-3.3 s keyframe interval and opens on a keyframe; a keyframe request (PLI) brings none sooner and often makes it replay everything since its last keyframe, which the library drops as re-sent video. So by default a live session sends none (1.5.9) and relies on NACK. SD playback keeps its requests. |
 | A001064 | PTZ | SDES-SRTP | Wired/mains | **Live, daily** (one unit) | Role-reversal handshake; excluded from SDES fast-liveplay for correctness. Answers H.265 in about one pinned open in seven; see "A pinned camera that sends H.265" below. Keeps a fixed 1.0 s keyframe interval and opens on a keyframe; it answers every keyframe request (PLI) with a replay of everything since its last keyframe, never a sooner one, so a live session sends none by default (1.5.9, as for the A001513). |
 | A001108, A001360 | battery cams | SDES-SRTP | Battery | Recognised only (cloud profile; no unit on the reference account) | Same battery handling as A001513. |
 | other `LK.IPC.*` | - | SDES-SRTP | - | Untested | Falls through to the generic SDES path. Reports welcome. |
@@ -141,11 +141,10 @@ don't have to be re-discovered):
   the field, the official app sends none, and the library no longer does.
 
 The `livePlayResp` wait returns as soon as the response arrives; its timeout is
-only paid when the camera never answers. `sdes_fast_liveplay`
-(`AIDOT_SDES_FAST_LIVEPLAY` env / `sdes_fast_liveplay=` kwarg) skips this wait and
+only paid when the camera never answers. `sdes_fast_liveplay` skips this wait and
 goes straight to webrtcReq/ICE - **on by default**, matching the official app
-(which never waits for `livePlayResp`). A001064 is always
-excluded. Disable with `AIDOT_SDES_FAST_LIVEPLAY` in `{0,false,no,off}`.
+(which never waits for `livePlayResp`). A001064 is always excluded.
+`sdes_fast_liveplay=False` to `start_keepalive` turns it off for one camera.
 
 ### Battery cameras and the first open
 
@@ -188,12 +187,10 @@ battery cameras outright. The Home Assistant integration never pre-warms a
 battery camera, at startup or on motion; its "Pre-connect on motion" option
 applies to mains cameras only and is off by default.
 
-The **DTLS** path has the targeted equivalent (0.9.0): `dtls_fast_liveplay`
-(the `AIDOT_DTLS_FAST_LIVEPLAY` environment variable; there is no per-camera
-parameter) skips only the
-up-to-2 s `livePlayResp` wait while keeping the full ICE/TURN/DTLS handshake - so
+The **DTLS** path waits for neither the `livePlayReq` echo nor `livePlayResp`,
+about 2.5 s off a cold LAN open, and keeps the full ICE/TURN/DTLS handshake, so
 remote/relay viewing is unaffected (unlike `fast_connect`, which also strips
-TURN). **On by default**; ~2 s off a cold LAN open. Separately, the HTTP ICE
+TURN). A refusal that arrives in time still ends the open. Separately, the HTTP ICE
 config is cached until just before its server-provided `ttl` (capped 1 h), saving
 the ~2 s `iceConfig` fetch on a re-open after the warm session lapses.
 

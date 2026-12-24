@@ -139,8 +139,8 @@ for taking these away, each fix leaves one behind and none ever goes.
   tier then; its first review can say when that was.
 - **Why two.** 1.0.0 to 1.5.0 were six minor releases in eleven days
   (2026-11-09 to 11-20), and the 1.5 line then had thirteen patch releases in
-  the month after; nine of the fifteen live escape hatches date from the 1.5
-  line, eight of them from its patch releases. A clock in patch releases or
+  the month after; nine of the fifteen escape hatches live then dated from the
+  1.5 line, eight of them from its patch releases. A clock in patch releases or
   in days would trip on most releases. One minor version would put a hatch
   from 1.5.13 up for review at 1.6.0 with no release line behind it, and in
   November would have done so the day after it shipped. Three would wait

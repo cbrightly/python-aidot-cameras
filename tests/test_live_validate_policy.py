@@ -721,7 +721,9 @@ def test_audio_verdicts(lv, fields, expected):
 def test_silent_audio_is_separated_from_present_audio(lv):
     """Digital zero decodes perfectly; only the level tells it apart."""
     assert lv.AUDIO_SILENT_DBFS < -45, "the SDES trim floors a quiet room near -60"
-    assert lv._audio_verdict({"audio_seconds": 90.0, "audio_peak_dbfs": -62.7}) == "SILENT"
+    assert (
+        lv._audio_verdict({"audio_seconds": 90.0, "audio_peak_dbfs": -62.7}) == "SILENT"
+    )
 
 
 def test_audio_is_advisory_until_promoted(lv):

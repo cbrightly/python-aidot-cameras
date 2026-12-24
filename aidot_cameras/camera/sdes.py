@@ -367,11 +367,8 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         out["nack_sent"] = getattr(bridge, "_nack_sent", 0)
         out["nack_seqs"] = getattr(bridge, "_nack_seqs", 0)
         out["late_repeats_dropped"] = getattr(bridge, "_nack_late_drops", 0)
-        # Keyframe requests: the timer's (AIDOT_SDES_PLI_GAPS and
-        # AIDOT_SDES_PLI_S; none unless set) and those AIDOT_SDES_LOSS_PLI
-        # sent for loss the tracker gave up on.
+        # Keyframe requests: SD playback's schedule; a live session makes none.
         out["pli_timer_sent"] = getattr(bridge, "_pli_count", 0)
-        out["pli_loss_sent"] = getattr(bridge, "_loss_pli_count", 0)
         return out
 
     def _drained_stderr_tail(self) -> bytes:
