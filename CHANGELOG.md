@@ -6,6 +6,24 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **A DTLS camera that reopens its session no longer costs a viewer 5 s, or
+  the stream.** Each camera session published to go2rtc anew, and go2rtc
+  (1.9.14 and 1.9.15) neither moves a stream's readers to the new publisher nor
+  closes them. Home Assistant's own go2rtc, reading the stream from another
+  one, sat out its 5 s read timeout before it dialled again: on 2026-12-24 a
+  camera that was back after about 2.5 s left a hole of 5.1 s in picture and
+  sound. A viewer connected to the publishing go2rtc itself stayed on a still
+  picture until it was reopened. The publish now stays connected for the
+  camera's next session, whose pictures and sound go on in the same RTP
+  streams. Measured with two go2rtc on loopback, for a reopen after 2.5 s: 5.05
+  s without a picture before, 2.5 s now (2.6 s in a WebRTC viewer), and the
+  same for a viewer on the first go2rtc, which before got no more pictures. It
+  is kept for 10 s at most, and ended at once when the camera is not
+  straight back: a reopen that is refused or fails, a paced wait, a serve that
+  goes dormant or is stopped. Not yet seen on a camera. SDES cameras (battery,
+  PTZ) publish as before.
+
 ### Added
 - **A lost connection to the vendor's message broker is logged.** Every
   command and every stream open goes over that one connection, and losing it

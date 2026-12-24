@@ -406,6 +406,7 @@ class RtpTimeline:
         self._out_ts = random.getrandbits(31)
         self._last_in: Optional[int] = None
         self._last_arrival = 0.0
+        self._new_source = False
         # steered state: arrival anchor, output and camera position (s since
         # the anchor), learned rate, the target the output eases onto, the
         # base the first learned rate rebases from, (arrival, camera s,
@@ -428,6 +429,13 @@ class RtpTimeline:
         self.repairs = 0
         self.packets = 0
 
+    def new_source(self) -> None:
+        """The next input comes from another clock (a new camera session): it
+        says nothing about how far the output should move, so the first frame
+        moves it by the wall time since the last one. Sequence numbers, SSRC
+        and the output timestamps carry on."""
+        self._new_source = True
+
     def stamp(self, in_ts: int, arrival: Optional[float] = None) -> Tuple[int, int]:
         """``(seq, ts)`` for the next packet carrying camera timestamp ``in_ts``."""
         now = self._clock() if arrival is None else arrival
@@ -436,8 +444,8 @@ class RtpTimeline:
             self._last_in, self._last_arrival = in_ts, now
             self._anchor = now
             self._window.append((now, 0.0, 0.0))
-        elif in_ts != self._last_in:
-            d = _signed32(in_ts - self._last_in)
+        elif in_ts != self._last_in or self._new_source:
+            d = 0 if self._new_source else _signed32(in_ts - self._last_in)
             by_arrival = max(1, round((now - self._last_arrival) * self.clock_rate))
             if self.policy == "steered":
                 step = self._steer(d, now)
@@ -448,6 +456,7 @@ class RtpTimeline:
                 self.repairs += 1
             self._out_ts = (self._out_ts + step) & 0xFFFFFFFF
             self._last_in, self._last_arrival = in_ts, now
+        self._new_source = False
         self._seq = (self._seq + 1) & 0xFFFF
         self.packets += 1
         return self._seq, self._out_ts
@@ -1169,6 +1178,11 @@ class PublishSink:
         self.aac_seconds = 0.0
         #: Unwrapped sum of the published video timestamp steps since the first.
         self.video_media_ticks = 0
+        #: What ``video_media_ticks`` read at this camera session's first
+        #: picture (None until then): where the session's TS starts from 0.
+        self._session_from: Optional[int] = 0
+        #: The AAC counters when this camera session began.
+        self._stats_from: dict = {}
         self._video_out_prev: Optional[int] = None
         #: Video was published since the last AAC tick.
         self.video_moved = False
@@ -1181,16 +1195,29 @@ class PublishSink:
         self.aac = aac if track is not None else None
         self.aac_track = track if aac is not None else None
 
+    def next_session(self, ts_session) -> None:
+        """Another camera session goes on in the same publish. The tracks'
+        media clocks run on; its TS starts again from 0 at its first picture,
+        without the silence that covers the gap, and the stats count from here."""
+        self.ts_session = ts_session
+        self._session_from = None
+        self.video_moved = False
+        self._stats_from = {}  # so that this reads the totals
+        self._stats_from = self.aac_stats()
+        self._stats_from.pop("aac_align_ms")  # the track's start, not a count
+
     # -- video --------------------------------------------------------------- #
 
     def video_published(self, out_ts: int) -> int:
         """Video went out stamped ``out_ts``; returns the video media time
-        (ticks since the first published video timestamp)."""
+        (ticks since the camera session's first published video timestamp)."""
         self.video_moved = True
         if self._video_out_prev is not None:
             self.video_media_ticks += _signed32(out_ts - self._video_out_prev)
         self._video_out_prev = out_ts
-        return self.video_media_ticks
+        if self._session_from is None:
+            self._session_from = self.video_media_ticks
+        return self.video_media_ticks - self._session_from
 
     def tee_video(self, au: bytes, media: int, keyframe: bool) -> None:
         """One access unit for the in-sync HLS TS; never fails the publish."""
@@ -1244,14 +1271,22 @@ class PublishSink:
                 )
             except RtspPublishError:
                 return  # the publisher is dead; its loop ends the publish
-            if self.ts_session is not None:
-                # Samples since the track's first frame, unwrapped (its first
-                # timestamp is random), minus the 4-byte RFC 3640 AU header.
-                if self._tee_aac_prev is not None:
-                    self._tee_aac_media += _signed32(ts - self._tee_aac_prev)
-                self._tee_aac_prev = ts
+            # Samples since the track's first frame, unwrapped (its first
+            # timestamp is random).
+            if self._tee_aac_prev is not None:
+                self._tee_aac_media += _signed32(ts - self._tee_aac_prev)
+            self._tee_aac_prev = ts
+            if self.ts_session is None or self._session_from is None:
+                continue
+            # Both tracks' clocks began together, so the camera session's first
+            # picture is the zero of both; what is before it covers the gap.
+            media = self._tee_aac_media - (
+                self._session_from * AAC_CLOCK_RATE // self.video_clock_rate
+            )
+            if media >= 0:
                 try:
-                    self.ts_session.aac(payload[4:], self._tee_aac_media)
+                    # Minus the 4-byte RFC 3640 AU header.
+                    self.ts_session.aac(payload[4:], media)
                 except Exception:
                     _LOGGER.debug(
                         "camera %s: HLS TS tee", self.device_id, exc_info=True
@@ -1260,11 +1295,12 @@ class PublishSink:
     # -- stats --------------------------------------------------------------- #
 
     def aac_stats(self) -> dict:
-        """The ``AAC_STAT_KEYS`` of this publish."""
+        """The ``AAC_STAT_KEYS`` of this publish, or of the camera session it
+        is on since ``next_session``."""
         aac = self.aac
         if aac is None:
             return dict.fromkeys(AAC_STAT_KEYS, 0) | {"aac_seconds": 0.0}
-        return {
+        total = {
             "aac_frames": aac.frames,
             "aac_seconds": round(self.aac_seconds, 3),
             "aac_silence_samples": aac.pacer.silence_samples,
@@ -1272,6 +1308,7 @@ class PublishSink:
             "aac_reanchors": aac.pacer.reanchors,
             "aac_align_ms": round(aac.pacer.align_samples * 1000 / PCMA_RATE),
         }
+        return {k: round(v - self._stats_from.get(k, 0), 3) for k, v in total.items()}
 
     def aac_summary(self) -> str:
         """The AAC part of the end-of-publish line ("" without AAC)."""
@@ -1944,6 +1981,148 @@ def packetize_h264(access_unit: bytes, mtu: int = H264_MTU) -> List[Tuple[bytes,
     return out
 
 
+#: How long a publish is kept connected for the camera's next session. A
+#: reader on another go2rtc gives up 5 s after its last packet and dials again;
+#: one on this go2rtc never does, so past those 5 s this is still worth having.
+#: Under go2rtc's own 15 s limit on a publisher that says nothing.
+PUBLISH_HOLD_S = 10.0
+
+
+class DtlsPublish:
+    """One RTSP publish of a DTLS camera, and all that its RTP runs on from:
+    sequence numbers, timestamps, SSRCs, the AAC encoder and its clock. It
+    outlives a camera session when a ``PublishHold`` keeps it."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        device_id: str = "?",
+        publisher_factory=RtspPublisher,
+        ts_session=None,
+        stream_settings=None,
+    ) -> None:
+        self.url = url
+        self.video = PublishTrack("video", 96, 90000, "H264", 0)
+        self.audio = PublishTrack("audio", 8, 8000, "PCMA", 1)
+        # AAC after A-law: Home Assistant's HLS keeps only AAC/MP3 and asks for
+        # it by name; everything reading the first audio track keeps A-law. See
+        # aac_track.
+        self.aac = make_aac_track(device_id, stream_settings)
+        aac_t = (
+            PublishTrack("audio", 97, AAC_CLOCK_RATE, "MPEG4-GENERIC", 2)
+            if self.aac
+            else None
+        )
+        tracks = [self.video, self.audio] + ([aac_t] if aac_t else [])
+        fmtp = {96: "packetization-mode=1"}
+        if aac_t:
+            fmtp[97] = aac_fmtp()
+        self.vtl = RtpTimeline(90000, policy="hybrid")
+        self.atl = RtpTimeline(8000, policy="hybrid")
+        self.sink = PublishSink(
+            device_id, ts_session=ts_session, video_clock_rate=self.vtl.clock_rate
+        )
+        self.sink.attach_aac(self.aac, aac_t)
+        # The mux this replaces conditioned the camera's audio; keep that.
+        self.agc = AlawAgc()
+        self.pub = publisher_factory(url, build_publish_sdp(tracks, fmtp), tracks)
+
+    def next_session(self, ts_session) -> None:
+        """The camera is back on a new session, with its own clocks."""
+        self.vtl.new_source()
+        self.atl.new_source()
+        self.sink.next_session(ts_session)
+
+    def counts(self) -> dict:
+        return {
+            "timestamp_repairs": self.vtl.repairs + self.atl.repairs,
+            "packets": self.pub.packets_sent,
+        }
+
+
+class PublishHold:
+    """Keeps a DTLS camera's publish connected between two of its sessions.
+
+    go2rtc does not move a stream's readers to a new publisher, nor close them
+    when the old one ends (1.9.14 and 1.9.15): a reader that is another go2rtc
+    notices by its 5 s read timeout and dials again, and any other reader stays
+    on a stream that never moves. A publish that carries on has no such readers.
+
+    ``park`` when a session ends, ``take`` when the next one
+    publishes. A publish nobody takes is ended after ``seconds``, and ``drop``
+    ends it at once - for a camera that is not coming straight back, which must
+    not go on looking published. After ``drop`` nothing is kept until the next
+    ``take``, so a publish thread that finishes late cannot leave one behind.
+    Thread-safe; closing is done on a thread of its own, since a publisher's
+    TEARDOWN can block for a second.
+    """
+
+    def __init__(self, device_id: str = "?", seconds: float = PUBLISH_HOLD_S) -> None:
+        self._device_id = device_id
+        self._seconds = seconds
+        self._lock = threading.Lock()
+        self._kept: Optional[DtlsPublish] = None
+        self._timer: Optional[threading.Timer] = None
+        self._open = True
+
+    def take(self, url: str) -> Optional[DtlsPublish]:
+        """The kept publish, if it is to ``url`` and still connected."""
+        kept = self._empty(accepting=True)
+        if kept is None:
+            return None
+        if kept.url == url and kept.pub.alive:
+            return kept
+        self._end(kept)
+        return None
+
+    def park(self, publish: DtlsPublish) -> bool:
+        """Keep ``publish`` for the next session; False if it is not wanted."""
+        if not publish.pub.alive:
+            return False
+        with self._lock:
+            if not self._open:
+                return False
+            self._kept = publish
+            self._timer = threading.Timer(self._seconds, self._expired, (publish,))
+            self._timer.daemon = True
+            self._timer.start()
+        return True
+
+    def drop(self) -> None:
+        """End what is kept, and keep nothing more until the next ``take``."""
+        kept = self._empty(accepting=False)
+        if kept is not None:
+            self._end(kept)
+
+    def _empty(self, *, accepting: bool) -> Optional[DtlsPublish]:
+        with self._lock:
+            kept, self._kept = self._kept, None
+            timer, self._timer = self._timer, None
+            self._open = accepting
+        if timer is not None:
+            timer.cancel()
+        return kept
+
+    def _expired(self, publish: DtlsPublish) -> None:
+        with self._lock:
+            if self._kept is not publish:
+                return  # taken as the timer fired
+            self._kept = self._timer = None
+        _LOGGER.info(
+            "camera %s: DTLS direct publish: no new session in %.0fs - ended",
+            self._device_id,
+            self._seconds,
+        )
+        publish.pub.close(teardown=True)
+
+    @staticmethod
+    def _end(publish: DtlsPublish) -> None:
+        threading.Thread(
+            target=publish.pub.close, name="aidot-publish-end", daemon=True
+        ).start()
+
+
 def dtls_rtp_publish_run(
     vq,
     aq,
@@ -1956,6 +2135,7 @@ def dtls_rtp_publish_run(
     result: Optional[dict] = None,
     ts_session=None,
     stream_settings=None,
+    hold: Optional[PublishHold] = None,
 ) -> None:
     """Publish the DTLS tap's queues to ``url``. Thread target.
 
@@ -1970,30 +2150,28 @@ def dtls_rtp_publish_run(
     presentation time was already served (``is_resent_video_frame``); updates
     ``progress[0]`` on every frame written; exits on ``stop_flag`` or on a
     publish failure (recorded in ``result['error']``).
+
+    ``hold``, when given, may have the publish the camera's previous session
+    left: this one then carries on in it, and leaves it there again when
+    stopped after it has published a picture.
     """
     res = result if result is not None else {}
-    video = PublishTrack("video", 96, 90000, "H264", 0)
-    audio = PublishTrack("audio", 8, 8000, "PCMA", 1)
-    # AAC after A-law: Home Assistant's HLS keeps only AAC/MP3 and asks for it by
-    # name; everything reading the first audio track keeps A-law. See aac_track.
-    aac = make_aac_track(device_id, stream_settings)
-    aac_t = (
-        PublishTrack("audio", 97, AAC_CLOCK_RATE, "MPEG4-GENERIC", 2) if aac else None
-    )
-    tracks = [video, audio] + ([aac_t] if aac_t else [])
-    fmtp = {96: "packetization-mode=1"}
-    if aac_t:
-        fmtp[97] = aac_fmtp()
-    sdp = build_publish_sdp(tracks, fmtp)
-    vtl = RtpTimeline(90000, policy="hybrid")
-    atl = RtpTimeline(8000, policy="hybrid")
-    sink = PublishSink(
-        device_id, ts_session=ts_session, video_clock_rate=vtl.clock_rate
-    )
-    sink.attach_aac(aac, aac_t)
+    line = hold.take(url) if hold is not None else None
+    carried = line is not None
+    if line is None:
+        line = DtlsPublish(
+            url,
+            device_id=device_id,
+            publisher_factory=publisher_factory,
+            ts_session=ts_session,
+            stream_settings=stream_settings,
+        )
+    else:
+        line.next_session(ts_session)
+    pub, sink, agc, aac = line.pub, line.sink, line.agc, line.aac
+    video, audio, vtl, atl = line.video, line.audio, line.vtl, line.atl
+    before = line.counts()
     gaps = FrameGaps(device_id, "DTLS direct publish")
-    # The mux this replaces conditioned the camera's audio; keep that.
-    agc = AlawAgc()
     # Set before anything can return: a failed connect leaves through an early
     # return, above the try/finally that fills these in, and a caller reading
     # res["dropped_resent"] should not get a KeyError because the publish never
@@ -2004,17 +2182,20 @@ def dtls_rtp_publish_run(
     res.setdefault("packets", 0)
     for key, value in sink.aac_stats().items():
         res.setdefault(key, value)
-    pub = publisher_factory(url, sdp, tracks)
-    try:
-        pub.connect()
-    except Exception as exc:
-        res["error"] = f"publish to {redact_url(url)} failed: {exc}"
-        _LOGGER.warning("camera %s: DTLS direct publish: %s", device_id, res["error"])
-        return
+    if not carried:
+        try:
+            pub.connect()
+        except Exception as exc:
+            res["error"] = f"publish to {redact_url(url)} failed: {exc}"
+            _LOGGER.warning(
+                "camera %s: DTLS direct publish: %s", device_id, res["error"]
+            )
+            return
     _LOGGER.info(
-        "camera %s: DTLS direct publish: %s to %s",
+        "camera %s: DTLS direct publish: %s %s %s",
         device_id,
         "H264+PCMA+AAC" if aac else "H264+PCMA",
+        "carried on to" if carried else "to",
         redact_url(url),
     )
     vstarted = False
@@ -2093,8 +2274,8 @@ def dtls_rtp_publish_run(
             "camera %s: DTLS direct publish failed: %s", device_id, exc, exc_info=True
         )
     finally:
-        res["timestamp_repairs"] = vtl.repairs + atl.repairs
-        res["packets"] = pub.packets_sent
+        for key, value in line.counts().items():
+            res[key] = value - before[key]
         res["max_frame_gap_s"] = round(gaps.max_gap, 2)
         res["skipped_pre_keyframe"] = gaps.skipped_pre_keyframe
         res["dropped_resent"] = gaps.dropped_resent
@@ -2103,4 +2284,10 @@ def dtls_rtp_publish_run(
             _LOGGER.info(
                 "camera %s: DTLS direct publish: %s", device_id, sink.aac_summary()
             )
-        pub.close(teardown=True)
+        # Only a publish that was stopped, not one that failed, and only once
+        # it has carried a picture: a session without one is not to be waited
+        # for with its readers left looking at the last one's. Nor one whose AAC
+        # encoder gave up: the next session's publish gets a new one.
+        keep = vstarted and "error" not in res and not (aac and aac.failed)
+        if hold is None or not keep or not hold.park(line):
+            pub.close(teardown=True)

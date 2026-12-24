@@ -193,6 +193,179 @@ def test_dtls_runner_through_real_go2rtc(go2rtc):
     assert "error" not in res
 
 
+@pytest.fixture
+def second_go2rtc(go2rtc, tmp_path):
+    """Another go2rtc reading ``aidot_cam`` from the first, as Home Assistant's
+    own one reads the stream this library publishes to another."""
+    api, rtsp = _free_port(), _free_port()
+    cfg = tmp_path / "second.yaml"
+    cfg.write_text(
+        f'api:\n  listen: "127.0.0.1:{api}"\n'
+        f'rtsp:\n  listen: "127.0.0.1:{rtsp}"\n'
+        'webrtc:\n  listen: ""\n'
+        "log:\n  level: debug\n"
+        "streams:\n"
+        f"  aidot_cam: rtsp://127.0.0.1:{go2rtc['rtsp']}/aidot_cam\n"
+    )
+    log = open(tmp_path / "second.log", "wb")
+    proc = subprocess.Popen([GO2RTC, "-config", str(cfg)], stdout=log, stderr=log)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{api}/api", timeout=1)
+            break
+        except Exception:
+            time.sleep(0.1)
+    else:
+        proc.kill()
+        pytest.fail("the second go2rtc did not start")
+    yield {"api": api, "rtsp": rtsp, "log": tmp_path / "second.log"}
+    proc.terminate()
+    proc.wait(5)
+    log.close()
+
+
+class _Watcher:
+    """Reads a stream until closed, noting when each video packet came and the
+    stream time it carried."""
+
+    def __init__(self, url):
+        self.seen: list = []
+        self._closing = False
+        self._t = threading.Thread(target=self._run, args=(url,), daemon=True)
+        self._t.start()
+
+    def _run(self, url):
+        c = av.open(url, options={"rtsp_transport": "tcp", "timeout": "20000000"})
+        try:
+            for p in c.demux(video=0):
+                if self._closing:
+                    return
+                if p.pts is not None:
+                    self.seen.append((time.monotonic(), float(p.pts * p.time_base)))
+        finally:
+            c.close()
+
+    def close(self):
+        self._closing = True
+        self._t.join(5)
+
+    def hole(self, since):
+        """The longest it went without a packet from ``since`` until now."""
+        at = [t for t, _ in self.seen if t >= since - 0.5] + [time.monotonic()]
+        return max(b - a for a, b in zip(at, at[1:]))
+
+
+class _CameraSession:
+    """One camera session published as the DTLS serve does, clocks from ``base``."""
+
+    def __init__(self, url, aus, base, hold):
+        self._vq, self._aq = queue.Queue(), queue.Queue()
+        self._feeding, self._stop = True, threading.Event()
+        self._pub = threading.Thread(
+            target=rp.dtls_rtp_publish_run,
+            args=(self._vq, self._aq, url, [0.0], self._stop),
+            kwargs={"device_id": "it", "hold": hold},
+            daemon=True,
+        )
+        self._pub.start()
+        threading.Thread(target=self._feed, args=(aus, base), daemon=True).start()
+
+    def _feed(self, aus, base):
+        k = 0
+        while self._feeding:
+            data, kf = aus[k % len(aus)]
+            self._vq.put((data, base + k * 6000, kf))
+            self._aq.put((b"\xd5" * 160, base + k * 533))
+            k += 1
+            time.sleep(1 / 15)
+
+    def ends(self):
+        """The camera closes it; returns when its last media was."""
+        self._feeding = False
+        at = time.monotonic()
+        time.sleep(0.4)  # the serve loop polls twice a second
+        self._stop.set()
+        self._pub.join(5)
+        return at
+
+
+def _publishers(api_port):
+    import json
+
+    with urllib.request.urlopen(
+        f"http://127.0.0.1:{api_port}/api/streams?src=aidot_cam", timeout=2
+    ) as r:
+        info = json.load(r)
+    return [p for p in info.get("producers") or [] if not p.get("url")]
+
+
+def test_readers_ride_over_a_camera_that_reopens(go2rtc, second_go2rtc):
+    """The camera closes its session and is back 2.5 s later.
+
+    Published anew, the reader on a second go2rtc waits 5 s for it (that go2rtc
+    sits out its read timeout on the stream it has) and the reader on the first
+    never gets another picture: go2rtc leaves both on the publisher that went.
+    Carried on, both miss only the time the camera was away.
+    """
+    url = f"rtsp://127.0.0.1:{go2rtc['rtsp']}/aidot_cam"
+    aus, hold = _encode_h264_aus(), rp.PublishHold("it")
+    session = _CameraSession(url, aus, 1_000_000, hold)
+    watchers = []
+    try:
+        assert _wait_for_publisher(go2rtc["api"])
+        time.sleep(1.0)
+        watchers = [
+            _Watcher(url),
+            _Watcher(f"rtsp://127.0.0.1:{second_go2rtc['rtsp']}/aidot_cam"),
+        ]
+        time.sleep(4.0)
+        assert all(w.seen for w in watchers)
+        closed = session.ends()
+        time.sleep(2.1)
+        session = _CameraSession(url, aus, 3_000_000_000, hold)
+        time.sleep(4.0)
+        logs = second_go2rtc["log"].read_text()[-3000:]
+        for w in watchers:
+            assert w.hole(closed) < 3.5, logs
+            # And in stream time too: no jump for a player or a recording.
+            wall = w.seen[-1][0] - closed
+            before = [ts for t, ts in w.seen if t <= closed][-1]
+            assert w.seen[-1][1] - before == pytest.approx(wall, abs=0.7)
+        assert "i/o timeout" not in logs
+        assert len(_publishers(go2rtc["api"])) == 1
+    finally:
+        session.ends()
+        hold.drop()
+        for w in watchers:
+            w.close()
+
+
+def test_a_camera_that_does_not_come_back_ends_its_publish(go2rtc, second_go2rtc):
+    """Kept for a moment, then gone: go2rtc lists no publisher, and the second
+    go2rtc gives its connection up as it does today."""
+    url = f"rtsp://127.0.0.1:{go2rtc['rtsp']}/aidot_cam"
+    hold = rp.PublishHold("it", seconds=1.0)
+    session = _CameraSession(url, _encode_h264_aus(), 0, hold)
+    watcher = None
+    try:
+        assert _wait_for_publisher(go2rtc["api"])
+        time.sleep(1.0)
+        watcher = _Watcher(f"rtsp://127.0.0.1:{second_go2rtc['rtsp']}/aidot_cam")
+        time.sleep(3.0)
+        assert watcher.seen
+        session.ends()
+        assert len(_publishers(go2rtc["api"])) == 1
+        time.sleep(1.5)
+        assert _publishers(go2rtc["api"]) == []
+        assert _wait_in_log(second_go2rtc["log"], "i/o timeout", 6.0)
+    finally:
+        session.ends()
+        hold.drop()
+        if watcher is not None:
+            watcher._closing = True
+
+
 def test_loopback_publisher_through_real_go2rtc(go2rtc):
     """The SDES shape: RTP over loopback UDP -> Popen-compatible publisher."""
     aus = _encode_h264_aus()

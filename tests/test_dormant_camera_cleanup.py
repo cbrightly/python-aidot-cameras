@@ -110,12 +110,18 @@ class _Dormant:
         self._serve_ready.set()
         self.cancelled = 0
         self.deregistered = 0
+        self.publish_dropped = 0
         self._fail = fail
 
     def _cancel_keepalive_renew(self):
         self.cancelled += 1
 
+    def _drop_held_publish(self):
+        self.publish_dropped += 1
+
     async def _deregister_go2rtc(self):
+        # A publish kept for the next session ends before its stream goes.
+        assert self.publish_dropped == 1
         self.deregistered += 1
         if self._fail:
             raise OSError("go2rtc unreachable")

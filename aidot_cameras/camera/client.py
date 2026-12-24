@@ -59,6 +59,7 @@ from . import h264_sps as _h264_sps
 from .ts_fanout import TsServer
 from .rtsp_publish import (
     RESENT_MAX_BACK_S,
+    PublishHold,
     dtls_rtp_publish_run,
     is_publishable_url,
     redact_url,
@@ -2077,6 +2078,8 @@ async def _dtls_serve_loop_open_attempt(
             _n,
             exc,
         )
+        # The camera is not straight back: its last picture's publish ends.
+        self._drop_held_publish()
         # A quick retry of the not-ready burst is an encoder still warming up:
         # one connect, as the SDES loop reports the same answer.
         _sh._tracker_of(self).ended(
@@ -2731,6 +2734,9 @@ async def _dtls_serve_loop_session_end(
     # letting the camera's ~25 s low-power timer run out would turn the reopen
     # into a slow cold wake.
     self._serve_ready.clear()
+    # Nor published: a reader must see the stream end, not wait on a camera that
+    # will not be asked for half a minute.
+    self._drop_held_publish()
     try:
         # Chunked, so it ends as soon as streaming stops. Not the offline-aware
         # pause: offline handling belongs to the open path, which has it.
@@ -6752,6 +6758,7 @@ class CameraMixin(
         else:
             _sh._tracker_of(self).gave_up()
         self._cancel_keepalive_renew()
+        self._drop_held_publish()  # before its stream goes from go2rtc below
         if release_url:
             self._keepalive_rtsp_url = None
             self._serve_ready.clear()
@@ -7304,6 +7311,15 @@ class CameraMixin(
             )
             return None
 
+    #: What keeps the direct publish connected between two sessions of the
+    #: running DTLS serve loop; None when it is not running.
+    _publish_hold: "Optional[PublishHold]" = None
+
+    def _drop_held_publish(self) -> None:
+        """End the direct publish kept for the camera's next session, if any."""
+        if self._publish_hold is not None:
+            self._publish_hold.drop()
+
     def _dtls_publish_kwargs(self, result: dict) -> dict:
         """Keyword arguments for this camera's ``dtls_rtp_publish_run`` thread."""
         kwargs = {
@@ -7311,6 +7327,8 @@ class CameraMixin(
             "result": result,
             "stream_settings": settings.stream_settings_of(self),
         }
+        if self._publish_hold is not None:
+            kwargs["hold"] = self._publish_hold
         session = self._hls_ts_session()
         if session is not None:
             kwargs["ts_session"] = session
@@ -8255,6 +8273,7 @@ class CameraMixin(
                 self.device_id,
             )
         await slots.acquire()
+        hold = self._publish_hold = PublishHold(str(self.device_id))
         try:
             # Inside the try on purpose: _start_ts_serve catches OSError but
             # Thread.start() raises RuntimeError when the host is out of
@@ -8274,6 +8293,11 @@ class CameraMixin(
             except Exception as exc:
                 await self._release_after_loop_error("DTLS serve", exc)
         finally:
+            # Whatever ended the loop - an idle release, a stop, a camera given
+            # up on - nothing stays published behind it.
+            hold.drop()
+            if self._publish_hold is hold:  # not a newer loop's
+                self._publish_hold = None
             _srv = self._ts_serve
             self._ts_serve = None
             if _srv is not None:

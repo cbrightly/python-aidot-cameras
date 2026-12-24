@@ -426,6 +426,17 @@ one INFO `AAC track: start correction of N ms skipped (over 4 s)` if a wanted
 correction is too large to apply - which also ends alignment for that
 session.
 
+**A DTLS camera's publish outlives its session.** go2rtc leaves a stream's
+readers on a publisher that has gone: another go2rtc reading it notices by its
+own 5 s read timeout, anything else never does. So when a session ends and the
+serve reopens at once, the publish stays connected (`PublishHold`, 10 s at
+most) and the next session carries on its sequence numbers, timestamps and
+SSRCs, moved on by the time that passed; the log says `carried on to`. A
+reopen that fails or is refused, a paced wait, an idle release or a stop ends
+it at once, so a camera that is not coming back is not listed as published.
+An SDES camera's publish still ends with its session: its keepalive waits about
+10 s before it reopens, by when a reader on another go2rtc has given up anyway.
+
 ### A pinned camera that sends H.265 (in-sync HLS)
 
 With `AIDOT_HLS_DIRECT_TS` on and the offer pinned to H.264
