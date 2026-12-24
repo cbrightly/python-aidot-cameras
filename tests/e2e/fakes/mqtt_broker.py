@@ -23,16 +23,31 @@ def free_port() -> int:
         s.close()
 
 
-class FakeBroker:
-    """amqtt broker with a websocket listener, anonymous auth, no $SYS."""
+class _OnePerClientId(Broker):
+    """Closes a client's connection when a second one arrives on its id, as
+    MQTT requires ([MQTT-3.1.4-2]) and the vendor's broker does. amqtt only
+    forgets the first session and leaves both connected."""
 
-    def __init__(self, port: int | None = None) -> None:
+    async def _delete_session(self, client_id: str) -> None:
+        _session, handler = self._sessions.get(client_id, (None, None))
+        await super()._delete_session(client_id)
+        if handler is not None and handler.writer is not None:
+            await handler.writer.close()
+
+
+class FakeBroker:
+    """amqtt broker with a websocket listener, anonymous auth, no $SYS.
+
+    ``takeover`` makes a second connection on one client id drop the first."""
+
+    def __init__(self, port: int | None = None, *, takeover: bool = False) -> None:
         self.port = port or free_port()
+        self._broker_class = _OnePerClientId if takeover else Broker
         self.url = f"ws://127.0.0.1:{self.port}/mqtt"
         self._broker: Broker | None = None
 
     async def start(self) -> "FakeBroker":
-        self._broker = Broker(
+        self._broker = self._broker_class(
             {
                 "listeners": {
                     "default": {

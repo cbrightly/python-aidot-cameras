@@ -242,6 +242,10 @@ It is the only MQTT transport. The per-operation connection, and the fallback
 to it when the shared connection failed, connected with the same `client_id`,
 so the broker evicted the shared connection every time it ran; both are gone.
 An operation that finds no shared connection reports failure instead.
+Losing the shared connection logs `persistent mqtt: connection lost, rc=...` at
+INFO; three losses within 30 s log one WARNING that another client is probably
+signed in with the same credentials (a second Home Assistant, the CLI, a
+script), since two clients on one `client_id` keep dropping each other.
 `AIDOT_PERSISTENT_MQTT`, which used to turn the shared connection off, is still
 accepted and ignored; set to `0`/`false`/`no`/`off` it logs one deprecation
 warning.

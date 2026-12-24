@@ -8,6 +8,7 @@ imports client.py -- the import edge is one-way (client -> protocol).
 """
 
 import asyncio
+import collections
 import concurrent.futures as _cfutures
 import dataclasses
 import hashlib
@@ -1864,6 +1865,21 @@ def _h264_has_keyframe(data: bytes) -> bool:
         i = p + 4
 
 
+def _disconnect_reason(args: tuple) -> str:
+    """paho's reason for a disconnect as log text: ``rc=128 (Unspecified error)``.
+
+    ``args`` is what follows ``client, userdata``: ``(flags, reason_code,
+    properties)`` from the version 2 callback API, ``(rc,)`` from paho 1.x.
+    Only the number and paho's own name for it: a broker's properties can
+    carry free text and are not read."""
+    reason = args[1] if len(args) >= 2 else (args[0] if args else None)
+    value = getattr(reason, "value", reason)
+    if not isinstance(value, int):
+        return "rc=unknown"
+    name = "" if isinstance(reason, int) else str(reason)
+    return f"rc={int(value)} ({name})" if name else f"rc={int(value)}"
+
+
 class _PersistentMqtt:
     """One long-lived paho MQTT connection reused across many publish/collect
     round-trips - matching the official app's single persistent connection
@@ -1884,6 +1900,19 @@ class _PersistentMqtt:
     # a login from the phone app is enough.  Retrying it forever is useless;
     # the owner has to fetch a fresh credential.
     _AUTH_REFUSAL_RCS = frozenset({4, 5, 134, 135})
+
+    # The broker allows one connection per client id and drops the older one
+    # when a second arrives. Over MQTT 3.1.1 it says nothing about why, so the
+    # only sign is the pattern: an established connection dropped again and
+    # again. Two of these clients reconnect about a second after each loss, so
+    # this many drops within this many seconds is that pattern. The window is
+    # short on purpose: a network fault drops one connection and then fails to
+    # connect at all, and a server that ends idle connections every minute or
+    # so must not be reported as another client.
+    _DROPS_TO_WARN = 3
+    _DROP_WINDOW_S = 30.0
+    # The warning is given again only after this long without a drop.
+    _DROP_REARM_S = 600.0
 
     def __init__(
         self,
@@ -1924,6 +1953,8 @@ class _PersistentMqtt:
         self._handlers = []  # persistent on_message callbacks (e.g. a stream)
         self._started = False
         self.connects = 0  # observability: how many times we connected
+        self._drops: "collections.deque[float]" = collections.deque()
+        self._drops_warned = False
 
     def _build(self):
         import paho.mqtt.client as _paho
@@ -2001,7 +2032,37 @@ class _PersistentMqtt:
             _LOGGER.warning("persistent mqtt: broker refused rc=%s", rc)
 
     def _on_disconnect(self, c, ud, *args, **kwargs):
+        was_connected = self._connected.is_set()
         self._connected.clear()  # paho loop auto-reconnects; subs replay on_connect
+        # paho also calls this for a connection the broker refused, which
+        # _on_connect has reported, and for our own close(), which has already
+        # taken the client away.
+        if was_connected and self._client is not None:
+            self._note_drop(_disconnect_reason(args))
+
+    def _note_drop(self, reason: str) -> None:
+        """Log an established connection lost, and say so once when it keeps
+        happening. Runs on paho's network thread only."""
+        _LOGGER.info("persistent mqtt: connection lost, %s; reconnecting", reason)
+        now = time.monotonic()
+        drops = self._drops
+        if drops and now - drops[-1] > self._DROP_REARM_S:
+            self._drops_warned = False
+        drops.append(now)
+        while now - drops[0] > self._DROP_WINDOW_S:
+            drops.popleft()
+        if len(drops) >= self._DROPS_TO_WARN and not self._drops_warned:
+            self._drops_warned = True
+            _LOGGER.warning(
+                "persistent mqtt: connection lost %d times in %d s, last %s. Another"
+                " client is probably signed in with the same credentials and each"
+                " connect drops the other: a second Home Assistant, the command"
+                " line tool or a script sharing this login. Camera streams and"
+                " commands are unreliable until only one is running.",
+                len(drops),
+                max(1, round(now - drops[0])),
+                reason,
+            )
 
     def _on_message(self, c, ud, msg):
         payload = (

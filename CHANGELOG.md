@@ -6,6 +6,18 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Added
+- **A lost connection to the vendor's message broker is logged.** Every
+  command and every stream open goes over that one connection, and losing it
+  left no trace. Each loss is now one INFO line with paho's reason code. Three
+  within 30 s also log one WARNING that another client is probably signed in
+  with the same credentials: the broker drops the older of two connections on
+  one client id, so a second Home Assistant, the command line tool or a script
+  on the same login and this one keep dropping each other about once a second.
+  The warning is not repeated until 10 minutes have passed without a loss. The
+  reason code cannot tell this case from a network fault, so it goes by the
+  pattern. Tested against a loopback broker, not seen on the vendor's.
+
 ### Changed
 - **An SDES camera's `http://` serve no longer holds an early pull.** This is
   for `aidot-go2rtc <id> http://...` and for library callers that give
