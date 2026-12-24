@@ -6,6 +6,18 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.6.0]
+
+**What you will notice:** an A000088 that dropped out about 20 s into a view,
+again and again, no longer does. When one does reopen its session, the picture
+is away for about 3 s in place of 5, and a view that used to freeze goes on.
+
+Changes on a default path, all on DTLS cameras (A000088): which network path is
+confirmed to the camera, and the publish that stays connected between two of
+its sessions. Battery and PTZ cameras stream as before when published over
+`rtsp://`, as Home Assistant does; their `http://` serve changes (below).
+Fourteen settings are retired: if you set `AIDOT_*` variables, read that entry.
+
 ### Fixed
 - **An A000088 no longer hangs up 20 s into a view because it was not told which
   network path was in use.** When the camera also offers an address that never
@@ -32,8 +44,10 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   is kept for 10 s at most, and ended at once when the camera is not
   straight back: a reopen that is refused or fails, a paced wait, a serve that
   goes dormant or is stopped. Sound and picture start together again in each
-  session, as in a new publish. Not yet seen on a camera. SDES cameras (battery,
-  PTZ) publish as before.
+  session, as in a new publish. On an A000088 made to close its sessions
+  the picture was away for 3.2 to 3.5 s in three reopens, against 5.1 s in three
+  that published anew, and sound stayed within about 0.1 s of it. SDES cameras
+  (battery, PTZ) publish as before.
 
 ### Added
 - **A lost connection to the vendor's message broker is logged.** Every

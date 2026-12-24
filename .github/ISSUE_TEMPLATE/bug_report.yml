@@ -47,7 +47,7 @@ body:
       description: |
         python-aidot-cameras and the upstream python-aidot it resolved:
         `python -c "from importlib.metadata import version; print(version('python-aidot-cameras'), version('python-aidot'))"`
-      placeholder: python-aidot-cameras 1.5.15, python-aidot 0.3.59
+      placeholder: python-aidot-cameras 1.6.0, python-aidot 0.3.59
     validations:
       required: true
 
