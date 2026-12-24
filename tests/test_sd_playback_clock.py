@@ -145,8 +145,6 @@ def test_a_playback_serve_keeps_the_camera_s_timestamps():
             sdp_path="in.sdp", output_path="out.ts", **kw
         )
 
-    if not client._SERVE_ARRIVAL_TS:
-        pytest.skip("arrival stamping is off in this environment")
     assert "-use_wallclock_as_timestamps" in argv()
     assert "-use_wallclock_as_timestamps" not in argv(keep_probe_packets=True)
 

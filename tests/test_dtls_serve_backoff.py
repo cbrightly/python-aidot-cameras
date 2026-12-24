@@ -1209,22 +1209,19 @@ def test_a_keyframe_landing_during_the_stats_await_counts(
     assert not any("delivered no video" in m for m in msgs), msgs
 
 
-@pytest.mark.parametrize("gop_pli", [None, "0.05"], ids=["default", "cadence set"])
-def test_the_serve_sends_no_periodic_keyframe_request_by_default(
-    monkeypatch, make_camera_device_client, gop_pli
+@pytest.mark.parametrize("retired", [None, "0.05"], ids=["default", "retired settings"])
+def test_the_serve_asks_for_a_keyframe_only_as_a_cycle_starts(
+    monkeypatch, make_camera_device_client, retired
 ):
-    """By default a serve cycle asks for a keyframe once, as it starts: the
-    A000088 keeps its own 3.0 s keyframe interval and answers each request by
-    replaying everything since its last keyframe, which is dropped as re-sent
-    video. AIDOT_GOP_PLI_S restores the periodic request."""
+    """The A000088 keeps its own 3.0 s keyframe interval and answers each
+    request by replaying everything since its last keyframe, which is dropped
+    as re-sent video. The settings that asked more often are ignored."""
     monkeypatch.setenv("AIDOT_DIRECT_PUBLISH", "1")
-    if gop_pli is None:
-        monkeypatch.delenv("AIDOT_GOP_PLI_S", raising=False)
-        from aidot_cameras import settings
-
-        assert settings.read("AIDOT_GOP_PLI_S") == 0
-    else:
-        monkeypatch.setenv("AIDOT_GOP_PLI_S", gop_pli)
+    for name in ("AIDOT_GOP_PLI_S", "AIDOT_STALL_PLI_S"):
+        if retired is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, retired)
     run, cam = _canary_run(
         monkeypatch,
         make_camera_device_client,
@@ -1241,7 +1238,4 @@ def test_the_serve_sends_no_periodic_keyframe_request_by_default(
     run.run()
     cycles = len(run.mux_targets)
     assert cycles >= 1
-    if gop_pli is None:
-        assert plis["n"] == cycles, (plis, cycles)
-    else:
-        assert plis["n"] > cycles + 2, (plis, cycles)
+    assert plis["n"] == cycles, (plis, cycles)
