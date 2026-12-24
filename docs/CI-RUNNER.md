@@ -356,11 +356,12 @@ The gate streams and records; it never opens a talk. Nothing it runs sends
 `SPEAKERSTART`, pumps talk audio, or sends anything to a camera through the
 library's own TURN allocation. So a green run says nothing about a change to
 the talk pump, to the bridge's speaker commands or to its relay-aware sender
-(1.5.13 and 1.5.14 changed all three): those are covered by the suite, which
+(1.5.13 to 1.5.15 changed all three): those are covered by the suite, which
 drives the real bridge thread over loopback with a stand-in TURN server, and
 by listening. A talk test plays sound in a house, so it is asked for each
 time and run on one camera of a model, with a second camera's microphone as
-the witness - a camera's own microphone cancels what its speaker plays.
+the witness: a camera's own microphone may cancel what its speaker plays, and
+may let the overtones through.
 
 ## Which account should CI use?
 

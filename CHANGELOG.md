@@ -6,6 +6,17 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.5.15]
+
+**What you will notice:** nothing on a camera that streams and talks today.
+Two of 1.5.14's talk fixes for battery and PTZ cameras were incomplete and
+are finished here, and a talk cancelled while it starts no longer plays on.
+
+Fixes found by reviewing 1.5.14, none of them for something seen on a camera
+here. A camera reached directly is sent the same bytes as before. No setting
+or default changed. Tested on loopback and in the suite; the live gate streams
+every model and does not talk.
+
 ### Fixed
 - **A talk, a PTZ move and the keep-alive reach a battery or PTZ camera whose
   media comes through our relay.** 1.5.14 wrapped the talk's audio for such a
@@ -35,6 +46,11 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   about 0.1 s and sent none back. A spoken sentence the same day, twice
   through each camera, was heard whole and came back from neither, so what
   returns seems to be steady tones and not speech.
+
+### Internal
+- The sender bound to one packet's route, and the end of a talk, were each
+  written out three or four times in the SDES bridge and session; each is one
+  function.
 
 ## [1.5.14]
 

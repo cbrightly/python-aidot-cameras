@@ -656,15 +656,20 @@ A-law (PCMA, PT=8) - the codec the camera negotiates.
   silence when nothing is being said - because that is what the vendor's app
   sends: one audio track for the whole view, which still sends silence while
   it is switched off. Fed packets only while a talk had audio, an A001513
-  played each talk with a hole before its last half second and sent some
-  talks back through its own microphone (measured 2026-12-20 with a second
-  camera listening; see the changelog). `AIDOT_SDES_TALK_FILL=0` restores the
-  old stream. From 1.5.14 a `SPEAKERSTART` the command channel refused is
-  sent again on the bridge's next pass instead of being counted as sent, and
-  the talk packets go out through the bridge's relay-aware sender, so they
-  reach a camera whose media arrives through the library's own TURN
-  allocation. Both were found by reading and are tested on loopback only: no
-  camera here has refused the command or streamed through that allocation.
+  played each talk with a hole before its last half second (measured
+  2026-12-20 with a second camera listening). `AIDOT_SDES_TALK_FILL=0`
+  restores the old stream. Fed that way an A001513 plays a tone in one piece
+  but can still send it back through its own microphone, which it did with
+  three of three on 2026-12-23, one only as an overtone; a spoken sentence
+  the same day came back from neither it nor an A001064. The A001064 plays a
+  tone with breaks of about 0.1 s. From 1.5.14 a `SPEAKERSTART` that did not
+  go out is sent again on the bridge's next pass, from 1.5.15 under the same
+  SCTP numbers, so it leaves no gap for the camera to wait on. Commands
+  (from 1.5.15) and talk packets (from 1.5.14) go out through the bridge's
+  relay-aware sender, so they reach a camera whose media arrives through the
+  library's own TURN allocation. Those were found by reading and are tested
+  on loopback only: no camera here has had a command fail to leave or
+  streamed through that allocation.
 
 **Releasing the speaker on teardown:** when a session that used talk is stopped,
 the library sends `SPEAKERSTOP(849)` and gives the transport a brief flush window
