@@ -35,14 +35,12 @@ earlier in this investigation.
 
 Three live failures before this worked were all defects in the wiring, not in
 the server or in go2rtc: a `proc.returncode` dereference when there is no
-ffmpeg process, binding an ephemeral port instead of the advertised one when no
-relay holds it, and the missing join-awareness below. The first server
+ffmpeg process, binding an ephemeral port instead of the advertised one, and the missing join-awareness below. The first server
 described cleanly against real go2rtc (`rc: 0, h264,video`).
 
 The server is now `ts_fanout.TsServer`: the camera's `TsChannel` on the
 advertised port, bound for the whole stream so an eager pull connects and
-waits through the camera's handshake (the job the serve relay did for the
-ffmpeg serve). These drive it directly, so they announce keyframes the way the
+waits through the camera's handshake. These drive it directly, so they announce keyframes the way the
 mux does (`mark_keyframe`). The container's random_access_indicator is not a
 trigger: it is per-PID, AAC audio sets it ~50x/s, and syncing on it spliced a
 late joiner onto audio with video mid-GOP.
@@ -63,7 +61,8 @@ from aidot_cameras.camera.ts_fanout import TsServer
 
 @pytest.fixture(autouse=True)
 def _real_sockets():
-    """Real localhost sockets in this module (see test_serve_relay.py)."""
+    """Real localhost sockets in this module, which pytest-socket (installed
+    with the Home Assistant test plugin) would otherwise refuse."""
     try:
         import pytest_socket
     except ImportError:

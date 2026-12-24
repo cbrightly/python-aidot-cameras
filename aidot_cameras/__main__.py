@@ -115,11 +115,11 @@ def _env_bool(name: str) -> bool | None:
     turning ``AIDOT_SDES_SERVE_AUDIO=`` - an ordinary empty-value shape in a
     systemd unit or a compose file - into a silent loss of audio.
 
-    Not every knob is safe to route through this.  One still compares against
-    a bare ``"0"`` (``AIDOT_SERVE_RELAY``), where
-    a word spelling reads as true whatever it says; passing that one through
-    here would hand the library an override it disagrees with.  Check the
-    resolver before adding a knob to ``cmd_stream``."""
+    Not every knob is safe to route through this.  A few boolean knobs still
+    read one literal only (the ``bool_one`` and ``bool_nonempty`` kinds in
+    ``settings.py``), so a word spelling means something else there; passing
+    one of those through here would hand the library an override it disagrees
+    with.  Check the knob's kind before adding one to ``cmd_stream``."""
     # Unset and unreadable are the same answer; the registry's tri-state reader
     # also refuses a name it does not know.
     return settings.tristate(name)
@@ -227,7 +227,9 @@ async def cmd_stream(dev_id: str, output_url: str) -> int:
             _LOGGER.warning(
                 "SDES camera but output %r is not rtsp:// - only an http(s) "
                 "output is served for a consumer to pull; anything else is "
-                "treated as a publish target and will fail. For go2rtc exec, "
+                "treated as a publish target and will fail. A pull before the "
+                "camera's first media is refused, so the consumer has to retry. "
+                "For go2rtc exec, "
                 "pass {output} and let go2rtc substitute its own rtsp:// URL.",
                 output_url,
             )

@@ -246,7 +246,7 @@ streams:
 | --- | --- | --- |
 | `{output}` | any camera | go2rtc fills in its own publish URL. The library publishes into it directly (no ffmpeg): the camera's G.711 A-law plus an in-process AAC track. Quote it in a shell; run by hand, the literal text fails, so give a real `rtsp://` URL there instead. |
 | `-` | DTLS only | MPEG-TS with 48 kHz AAC on stdout. An SDES camera given `-` exits with a message telling you to use `{output}`. |
-| `http://127.0.0.1:8555/cam.ts` | any camera | the process serves MPEG-TS and waits for a consumer to pull. It must keep running to hold the port, so it holds a camera session whether or not anyone watches; prefer the `exec:` forms. |
+| `http://127.0.0.1:8555/cam.ts` | any camera | the process serves MPEG-TS for a consumer to pull. It must keep running to hold the port, so it holds a camera session whether or not anyone watches; prefer the `exec:` forms. A DTLS camera's port is open from the start and a pull waits for the picture. An SDES camera's opens only with its first media (often 16-25 s, up to 70 s) and closes between sessions: a pull before that is refused, so the consumer has to retry. For an SDES camera `{output}`, or any `rtsp://` URL a server accepts a publish on, is the better route. |
 
 go2rtc must have the same `AIDOT_*` variables in its environment (its shell,
 service unit or container definition). A stream that fails at once with an

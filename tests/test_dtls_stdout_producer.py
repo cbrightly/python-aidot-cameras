@@ -118,7 +118,6 @@ def _which_loop(monkeypatch, url, *, sdes=False):
     obj = types.SimpleNamespace(
         is_sdes_camera=sdes,
         _stream_task=None,
-        _serve_relay_opt=None,
         _start_keepalive_renew=lambda: None,
         _sdes_keepalive_loop=lambda: (picked.append("sdes"), _noop())[1],
         _dtls_serve_loop=lambda: (picked.append("serve"), _noop())[1],

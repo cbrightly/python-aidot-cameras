@@ -128,7 +128,6 @@ class SdesKeepaliveRun:
 
         client._streaming_active = True
         client._keepalive_rtsp_url = url
-        client._serve_relay = None
 
         fake_time = types.SimpleNamespace(
             **{
@@ -315,8 +314,6 @@ class DtlsServeRun:
 
         client._streaming_active = True
         client._keepalive_rtsp_url = url
-        client._serve_relay = None
-        client._serve_relay_opt = False
 
         real_sleep = asyncio.sleep
 

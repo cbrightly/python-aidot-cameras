@@ -37,11 +37,9 @@ and the parsing moved.
 The boolean knobs keep their conventions on purpose (see ``__main__``): one
 that defaults on turns off only on a recognised falsy token (``bool_on``); one
 that defaults off turns on only on a recognised truthy token (``bool_off``).
-Three older shapes are registered as what they are rather than quietly
-changed: ``bool_zero`` (anything but the literal ``"0"`` is on, so
-``AIDOT_SERVE_RELAY=false`` has meant "on" since it shipped), ``bool_one``
-(only the literal ``"1"`` is on) and ``bool_nonempty`` (any non-empty value
-is on).
+Two older shapes are registered as what they are rather than quietly
+changed: ``bool_one`` (only the literal ``"1"`` is on) and ``bool_nonempty``
+(any non-empty value is on).
 
 ``env`` is injectable everywhere so a test never has to touch ``os.environ``.
 
@@ -67,7 +65,6 @@ KINDS = (
     "int",
     "bool_on",
     "bool_off",
-    "bool_zero",
     "bool_one",
     "bool_nonempty",
     "bool_on_blank_off",
@@ -77,7 +74,6 @@ KINDS = (
 BOOL_KINDS = (
     "bool_on",
     "bool_off",
-    "bool_zero",
     "bool_one",
     "bool_nonempty",
     "bool_on_blank_off",
@@ -240,8 +236,6 @@ def read_knob(knob: Knob, env: Optional[Mapping[str, str]] = None) -> Any:
         return raw.strip().lower() not in (*_FALSY, "")
     if kind == "bool_off":
         return raw.strip().lower() in _TRUTHY
-    if kind == "bool_zero":
-        return raw != "0"
     if kind == "bool_one":
         return raw == "1"
     if kind == "bool_nonempty":
@@ -423,7 +417,7 @@ KNOBS: "dict[str, Knob]" = _registry(
         "AIDOT_INCLUDE_SHARED_HOUSES",
         False,
         "bool_off",
-        note="1/true/yes/on enables; was bool_zero, where false meant on",
+        note="1/true/yes/on enables; before 1.0.0rc71 any value but 0 did",
         tier=DEPLOYMENT,
     ),
     # --- camera streaming / tuning (README) ---------------------------------
@@ -599,19 +593,14 @@ KNOBS: "dict[str, Knob]" = _registry(
     Knob("AIDOT_PUBLISH_GAP_WARN_S", 1.0, "float", minimum=0.0, tier=TUNING),
     Knob(
         "AIDOT_SERVE_RELAY",
-        True,
-        "bool_zero",
+        None,
+        "str",
+        deprecated=(
+            "the relay is gone: ffmpeg serves an SDES camera's http:// port itself,"
+            " from the first media on; publish over rtsp:// to have a pull held"
+        ),
         tier=ESCAPE_HATCH,
         since="0.10.0",
-        keep=Keep(
-            reason=(
-                "In use: the Home Assistant integration sets it to 0 as it"
-                " loads, because the relay's accept loop was seen dead under"
-                " Home Assistant 2026.7. Retire it with the relay itself, or"
-                " once the integration no longer sets it"
-            ),
-            review="1.7",
-        ),
     ),
     Knob("AIDOT_DTLS_VIDEO_GRACE_S", 30.0, "float", tier=TUNING),
     Knob("AIDOT_DTLS_SERVE_OPEN_TIMEOUT_S", 75.0, "float", tier=TUNING),

@@ -69,11 +69,9 @@ from .protocol import (
     parse_avio_response,
     _build_stun_binding_success_response,
     _extract_param_sets_from_rtp,
-    _grab_free_port,
     _inject_sprop,
     _load_sprop,
     _make_sdp_tempfile,
-    _rewrite_serve_port,
     _save_sprop,
     _write_text_file,
 )
@@ -8729,23 +8727,15 @@ class _SdesOpenMixin:
             _SDES_BACKGROUND_TASKS.add(_trickle_task)
             _trickle_task.add_done_callback(_SDES_BACKGROUND_TASKS.discard)
 
-        if ps.rtsp_push_url and ps.rtsp_push_url.startswith("http"):
-            # Cold-start relay: when the keepalive loop is holding the public
-            # serve port, point ffmpeg at a fresh internal port and let the relay
-            # splice the public port to it - so an early go2rtc pull waits through
-            # this handshake instead of being refused.  set_backend retries the
-            # dial until ffmpeg's -listen socket binds (only after input frames).
-            _relay = getattr(self, "_serve_relay", None)
-            if _relay is not None:
-                _ff_port = _grab_free_port()
-                ps.rtsp_push_url = _rewrite_serve_port(ps.rtsp_push_url, _ff_port)
-                _relay.set_backend(_ff_port)
-            # PULL model: SERVE the decrypted stream over an HTTP-listen socket so
-            # go2rtc / HA's stream integration pull it the standard way - the only
-            # per-camera side effect here is the cold-start serve-relay rewrite
-            # above; the destination + audio args (and the PMT-stall rationale for
-            # audio being opt-in) live in _build_sdes_serve_cmd, built once below.
-        elif output_path:
+        # An http(s) push URL is the PULL model: ffmpeg SERVES the decrypted
+        # stream over an HTTP-listen socket and go2rtc / HA's stream
+        # integration pulls it. That socket opens with the first media, so a
+        # pull during this handshake is refused and the reader tries again.
+        # The destination + audio args (and the PMT-stall rationale for audio
+        # being opt-in) live in _build_sdes_serve_cmd, built once below.
+        if output_path and not (
+            ps.rtsp_push_url and ps.rtsp_push_url.startswith("http")
+        ):
             # Ensure the output directory exists before ffmpeg opens the file
             # (ffmpeg fails with "No such file or directory" otherwise).
             out_dir = os.path.dirname(output_path)

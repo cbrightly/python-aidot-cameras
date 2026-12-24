@@ -228,7 +228,7 @@ def test_the_rule_reaches_every_live_hatch_in_the_registry():
     ahead, every live escape hatch is due and nothing else is."""
     due = settings.due_for_review("99.0.0")
     assert due == _hatches(live_only=True)
-    assert due  # five when 1.6.0 retired ten; the count only has to be a real one
+    assert due  # four when 1.6.0 retired eleven; the count only has to be a real one
 
 
 # ------------------------------------------------------------------ the docs

@@ -12,7 +12,7 @@ Pinned here:
 * a session that fails - ends short, or is known to have delivered no video -
   is paced on its own pacer, apart from the open-failure pacer: the loop waits
   30 s after the first, then jittered in [30, 45] s - never less than 30 s,
-  never more than 45 s, so a pull the serve relay holds (90 s) is still there
+  never more than 45 s, so a pull the serve holds (90 s) is still there
   for the reopen; after AIDOT_DTLS_FUTILE_VIDEO_LIMIT failures in a row the
   serve goes dormant;
 * a session that lasted and delivered video resets that pacer, however its
@@ -402,7 +402,7 @@ def test_sessions_that_keep_dying_fast_wait_30_then_never_more_than_45(
 ):
     """At the top of the jitter: 30 s, then 45 s for as long as it goes on.
     45 s + a 16-25 s cold open + ~8 s to serve-ready stays inside the 90 s a
-    pull is held by the serve relay."""
+    pull is held by the serve."""
     monkeypatch.setenv("AIDOT_DTLS_FUTILE_VIDEO_LIMIT", "0")
     run = _Run(monkeypatch, cam, [_Sess(5.0) for _ in range(8)]).run()
     assert run.gaps() == [30.0] + [45.0] * 7

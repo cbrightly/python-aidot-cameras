@@ -95,9 +95,6 @@ from .protocol import (  # noqa: F401 - used here and/or by the webrtc_open mixi
     sdes_ice_teardown,
     _serve_host,
     _warn_lan_serve,
-    _ServeRelay,
-    _rewrite_serve_port,
-    _grab_free_port,
     _tcp_table_has_established_on_port,
     _idle_release_due,
     _busy_yield_due,
@@ -469,8 +466,8 @@ def _mqtt_publish_delivered(status) -> bool:
 # [30, 45] s, never more than 45 s. On its own ReconnectPacer on the loop
 # state, kept apart from the open-failure pacer, so failed sessions neither
 # inherit open failures from before a session nor push the open pacer up.
-# Capped at 45 s, not the open pacer's 600 s, for the viewer: the serve relay
-# holds a pull for up to 90 s. In the typical case a pull that arrives during
+# Capped at 45 s, not the open pacer's 600 s, for the viewer: the serve
+# (TsServer) holds a pull for up to 90 s. In the typical case a pull that arrives during
 # the wait is still held when the serve comes back: at most 45 s of wait, then
 # a 16-25 s cold open and about 8 s to serve-ready. The worst case can exceed
 # 90 s - a slow open (up to AIDOT_DTLS_SERVE_OPEN_TIMEOUT_S), up to 12 s to
@@ -1191,7 +1188,7 @@ def _build_sdes_serve_cmd(
     (``normalize=0`` -> the 0-valued silence is a no-op whenever real audio is
     present): the encoder is fed from t=0 so the PMT writes promptly and any gaps
     are filled with silence.  go2rtc/HA pulls this mpegts the same way as the
-    video-only serve, so the pull model + cold-start relay are unchanged.
+    video-only serve, so the pull model is unchanged.
     ``volume`` is the stateless hot-mic trim (dynamic normalizers regressed the
     pipe in testing).  The RTSP push uses the SAME silence-base mix, for a second
     reason as well as the sparse-battery one: it publishes G.711 otherwise, and
@@ -2728,7 +2725,7 @@ async def _dtls_serve_loop_session_end(
     #
     # Not serving while it waits, and say so: a consumer that asks now
     # (stream_source, async_wait_serve_ready) must not be told the serve is
-    # ready; the next serve sets it again. The serve relay keeps holding a
+    # ready; the next serve sets it again. The TsServer keeps holding a
     # pull, and the wait is short enough for the reopen to land inside its
     # 90 s (see _SHORT_SESSION_CAP_S). Battery keep-alive renewals carry on:
     # letting the camera's ~25 s low-power timer run out would turn the reopen
@@ -2795,10 +2792,6 @@ async def _sdes_keepalive_open_attempt(
     through ``ps`` (a ``_SdesKeepaliveState``) and returns a sentinel for a
     ``continue``, ``break`` or ``return`` of the loop, else None.
     """
-    if self._serve_relay is not None:
-        # Clear any stale backend from a prior session; the open below
-        # points the relay at this session's fresh internal ffmpeg port.
-        self._serve_relay.set_backend(None)
     if ps._peer_reuses >= _PEERID_MAX_REUSE:
         ps._loop_peer_id = self.generate_webrtc_peer_id(
             live_type=2, stream_id=0, sdes=True, device_id=self.device_id
@@ -3513,9 +3506,6 @@ class CameraMixin(
         # camera.stream_source() can wait and hand HA a ready URL (avoids HA's
         # ~40s connection-refused retry gap on cold start).
         self._serve_ready: "asyncio.Event" = asyncio.Event()
-        # Cold-start serve-port relay (holds the public port connectable through
-        # the handshake so an eager go2rtc pull waits instead of being refused).
-        self._serve_relay: "Optional[_ServeRelay]" = None
         self._ts_serve: "Optional[TsServer]" = None
         # The DTLS serve loop's failed-session pacer (_session_end_wait). On
         # the device, not the serve: the failure count survives a dormant
@@ -6818,10 +6808,14 @@ class CameraMixin(
     ) -> None:
         """Start a persistent stream that keeps the camera session alive.
 
-        ``sdes_skip_turn`` and ``sdes_adaptive`` are accepted and ignored: the
-        experiments they drove were removed in 1.0.0rc44 (connection mode
-        ``lan`` is the TURN pre-allocation skip now), and a caller built
-        against an older release must not break on upgrade.
+        ``sdes_skip_turn``, ``sdes_adaptive`` and ``serve_relay`` are accepted
+        and ignored: a caller built against an older release must not break on
+        upgrade. The first two drove experiments removed in 1.0.0rc44
+        (connection mode ``lan`` is the TURN pre-allocation skip now); the
+        third switched a relay removed in 1.6.0, which held an SDES camera's
+        ``http://`` serve port open until the camera's first media. ffmpeg now
+        always serves that port itself, so a pull that comes sooner is refused
+        and has to be tried again.
 
         For SDES cameras (A001064/A001513): opens an indefinite ffmpeg stream and
         optionally pushes it to an RTSP server (e.g. go2rtc at rtsp://127.0.0.1:8554).
@@ -6845,13 +6839,6 @@ class CameraMixin(
         the only ones it applied to, i.e. exactly the ones it breaks, so the
         decision is now made once in ``_resolve_live_stream_param`` and is "no".
         Stop passing it; live video does not depend on it.
-
-        ``serve_relay`` toggles the cold-start serve-port relay (holds the public
-        serve port connectable through the WebRTC handshake so an eager go2rtc
-        pull waits instead of getting connection-refused).  Overrides the
-        ``AIDOT_SERVE_RELAY`` env var (default on); set False to serve ffmpeg
-        directly on the public port (the pre-0.7.18 behaviour). SDES serves
-        only: a DTLS pull serve holds its port for the whole stream itself.
 
         ``go2rtc_url`` points at a go2rtc API base.  It does two things: register
         the local serve with go2rtc (exposing its low-latency pull URL), and let
@@ -6889,14 +6876,16 @@ class CameraMixin(
             self._sdes_audio_gain_opt = sdes_audio_gain_db
         if live_stream_param is not None:
             self._live_stream_param_opt = live_stream_param
-        if serve_relay is not None:
-            self._serve_relay_opt = serve_relay
         if stream_idle_s is not None:
             self._stream_idle_opt = stream_idle_s
         if sdes_skip_turn is not None or sdes_adaptive is not None:
             _LOGGER.debug(
                 "camera %s: sdes_skip_turn/sdes_adaptive are ignored since 1.0.0rc44",
                 self.device_id,
+            )
+        if serve_relay is not None:
+            _LOGGER.debug(
+                "camera %s: serve_relay is ignored since 1.6.0", self.device_id
             )
         if sdes_fast_liveplay is not None:
             self._sdes_fast_liveplay_opt = sdes_fast_liveplay
@@ -7496,29 +7485,13 @@ class CameraMixin(
             )
 
     async def _sdes_keepalive_loop(self) -> None:
-        """Keep the cold-start serve relay alive around the SDES keepalive loop.
-
-        The relay holds the public serve port connectable through every (re)open
-        so an eager go2rtc pull waits instead of getting connection-refused while
-        the SDES handshake runs (the same race fixed for the DTLS serve)."""
-        self._serve_relay = None
+        """Run the SDES keepalive loop; an error in it releases the camera."""
         try:
-            try:
-                # Inside the try: a relay that cannot start (the host is out
-                # of threads) releases the camera like any other loop error.
-                self._serve_relay = self._maybe_start_serve_relay(
-                    self._keepalive_rtsp_url
-                )
-                await self._sdes_keepalive_loop_inner()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                await self._release_after_loop_error("SDES keepalive", exc)
-        finally:
-            _relay = self._serve_relay
-            self._serve_relay = None
-            if _relay is not None:
-                _relay.close()
+            await self._sdes_keepalive_loop_inner()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await self._release_after_loop_error("SDES keepalive", exc)
 
     async def _sdes_keepalive_loop_inner(self) -> None:
         """Background task: keep SDES stream alive; push to go2rtc via RTSP."""
@@ -8239,42 +8212,6 @@ class CameraMixin(
             return (0.0, False)
         delay = _not_ready_burst_delay(burst, burst_max)
         return (delay, True) if delay is not None else (15.0, False)
-
-    def _maybe_start_serve_relay(
-        self, serve_url: Optional[str]
-    ) -> "Optional[_ServeRelay]":
-        """Hold the public serve port via a _ServeRelay so an eager go2rtc pull
-        connects-and-waits instead of hitting ECONNREFUSED during the ~16-25s
-        cold handshake (ffmpeg only binds its -listen socket after input frames).
-
-        Returns the started relay, or None when disabled / not an http serve /
-        the bind fails - in which case the caller serves ffmpeg directly on the
-        public port (the pre-relay behaviour, so a bind clash never breaks
-        streaming)."""
-        if not (serve_url and serve_url.startswith("http")):
-            return None
-        opt = getattr(self, "_serve_relay_opt", None)
-        if opt is None:
-            opt = settings.read("AIDOT_SERVE_RELAY")
-        if not opt:
-            return None
-        port = _sdes_serve_port(serve_url)
-        if port is None:
-            return None
-        relay = _ServeRelay(port)
-        try:
-            relay.start()
-        except OSError as exc:
-            _LOGGER.warning(
-                "serve relay: bind :%s failed (%s) - serving ffmpeg directly",
-                port,
-                exc,
-            )
-            return None
-        _LOGGER.debug(
-            "serve relay: holding public port :%s for %s", port, self.device_id
-        )
-        return relay
 
     def _start_ts_serve(self, serve_url: Optional[str]) -> "TsServer":
         """Bind a DTLS camera's pull serve on the port its URL advertises.

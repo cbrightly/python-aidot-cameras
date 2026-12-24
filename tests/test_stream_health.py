@@ -653,7 +653,7 @@ class TestALoopThatCannotStartIsNotLeftConnecting:
         assert cam.stream_health.last_end_reason == "error"
         assert cam._streaming_active is False
 
-    def test_an_sdes_relay_that_fails_to_start_reads_as_idle_with_the_reason(
+    def test_an_sdes_loop_that_fails_reads_as_idle_with_the_reason(
         self, make_camera_device_client
     ):
         cam = make_camera_device_client("A001064")
@@ -663,16 +663,15 @@ class TestALoopThatCannotStartIsNotLeftConnecting:
         async def _deregister():
             return None
 
-        def _no_threads(url):
+        async def _no_threads():
             raise RuntimeError("can't start new thread")
 
         cam._deregister_go2rtc = _deregister
-        cam._maybe_start_serve_relay = _no_threads
+        cam._sdes_keepalive_loop_inner = _no_threads
         cam._stream_health_tracker.starting()
         asyncio.run(cam._sdes_keepalive_loop())
         assert cam.stream_health.state == "idle"
         assert cam.stream_health.last_end_reason == "error"
-        assert cam._serve_relay is None
 
 
 def test_a_loop_error_reads_as_idle_with_the_reason(make_camera_device_client):

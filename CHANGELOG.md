@@ -7,11 +7,33 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ## [Unreleased]
 
 ### Changed
-- **Thirteen `AIDOT_*` settings are retired.** Each is still accepted, does
-  nothing, and logs one warning that says what replaced it. None changes what
-  happens where it was not set, and the Home Assistant integration sets none
-  of them. Four were decided in 1.5.14; the rest are switches whose question
-  has since been answered:
+- **An SDES camera's `http://` serve no longer holds an early pull.** This is
+  for `aidot-go2rtc <id> http://...` and for library callers that give
+  `start_keepalive` an `http://` URL, with a battery or PTZ camera (A001513,
+  A001064). A relay used to keep that port open while the camera was being
+  reached, so a reader that came early connected and waited. The relay is
+  gone, and ffmpeg serves the port itself, from the camera's first media on.
+  Until then, often 16 to 25 s and up to 70 s, and again whenever the session
+  reopens, a pull is refused, so the reader has to retry. While one reader is
+  connected a second is refused at once too, where it used to wait. The better
+  route is to publish: pass `{output}` in a go2rtc `exec:` source, or an
+  `rtsp://` URL.
+  - The port now listens on the address the URL names. The relay listened on
+    127.0.0.1 whatever the URL said, so `http://0.0.0.0:8555/cam.ts` could not
+    be read from another machine; now it can, without authentication, and the
+    warning about that is logged as before.
+  - Not affected: Home Assistant (the integration had the relay off), a DTLS
+    camera (A000088), whose serve holds its own port and still makes an early
+    pull wait, and anything published over `rtsp://`.
+  - Why: the thread that accepted connections had been seen dead under Home
+    Assistant with the port still open, so readers hung. One failed accept,
+    such as a host out of file descriptors, was enough to end it for good.
+- **Fourteen `AIDOT_*` settings are retired.** Each is still accepted, does
+  nothing, and logs one warning that says what replaced it. None but
+  `AIDOT_SERVE_RELAY` changes what happens where it was not set, and that is
+  the only one a Home Assistant integration sets, up to 2.51.1, which does not
+  install with this release. Four were decided in 1.5.14; the rest are switches
+  whose question has since been answered:
   - *Keyframe requests*: `AIDOT_GOP_PLI_S`, `AIDOT_STALL_PLI_S`,
     `AIDOT_DTLS_LOSS_PLI`, `AIDOT_SDES_PLI_GAPS`, `AIDOT_SDES_PLI_S`,
     `AIDOT_SDES_STALL_PLI`, `AIDOT_SDES_LOSS_PLI`. All off by default since
@@ -30,11 +52,13 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
     SDES camera.
   - `AIDOT_SDES_STALL_NUDGE` (`AIDOT_SDES_STALL_NUDGE_AFTER_S` stays) and
     `AIDOT_SERVE_ARRIVAL_TS`: the default is the only behaviour.
+  - `AIDOT_SERVE_RELAY`, with the relay (above). The `serve_relay` argument of
+    `start_keepalive` is accepted and ignored too.
 
-  Five escape hatches are left, all reviewed at 1.7: `AIDOT_DTLS_PIN_LEARN`,
-  `AIDOT_SDES_NACK`, `AIDOT_SDES_DEDUP`, `AIDOT_SDES_TALK_FILL` and
-  `AIDOT_SERVE_RELAY`. The code only the retired settings could reach is gone
-  with them, about 500 lines, and so are the statistics it fed:
+  Four escape hatches are left, all reviewed at 1.7: `AIDOT_DTLS_PIN_LEARN`,
+  `AIDOT_SDES_NACK`, `AIDOT_SDES_DEDUP` and `AIDOT_SDES_TALK_FILL`. The code
+  only the retired settings could reach is gone with them, about 800 lines, and
+  so are the statistics it fed:
   `pli_loss_sent` in the retransmission counts, and `damaged_episodes`,
   `damaged_dropped` and `damaged_hold_expired` in the publisher's.
 

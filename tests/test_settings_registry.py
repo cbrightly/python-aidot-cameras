@@ -249,16 +249,7 @@ def test_read_bool_default_off_is_a_truthy_allowlist(raw, expected):
     assert settings.read_knob(knob, env) is expected
 
 
-def test_the_three_legacy_bool_shapes_are_kept_as_they_are():
-    zero = settings.Knob("AIDOT_Z", True, "bool_zero")
-    assert settings.read_knob(zero, {}) is True
-    assert settings.read_knob(zero, {"AIDOT_Z": "0"}) is False
-    assert (
-        settings.read_knob(zero, {"AIDOT_Z": "false"}) is True
-    )  # has meant on since it shipped
-    zero_off = settings.Knob("AIDOT_Z", False, "bool_zero")
-    assert settings.read_knob(zero_off, {}) is False
-    assert settings.read_knob(zero_off, {"AIDOT_Z": "1"}) is True
+def test_the_two_legacy_bool_shapes_are_kept_as_they_are():
     one = settings.Knob("AIDOT_O", False, "bool_one")
     assert settings.read_knob(one, {"AIDOT_O": "1"}) is True
     assert settings.read_knob(one, {"AIDOT_O": "true"}) is False
@@ -515,7 +506,7 @@ def test_tristate_reader():
 
 def test_a_deprecated_knob_says_what_replaced_it_and_has_no_value():
     deprecated = [k for k in settings.KNOBS.values() if k.deprecated]
-    assert len(deprecated) == 21
+    assert len(deprecated) == 22
     for knob in deprecated:
         assert knob.default is None and knob.kind == "str", knob.name
 
