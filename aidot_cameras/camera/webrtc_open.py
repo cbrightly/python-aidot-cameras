@@ -68,6 +68,7 @@ from .protocol import (
     answer_inserted_a_section,
     ice_wait_timeout,
     select_answer_section,
+    _names_another_peer,
     _terminal_webrtc_ack,
     _upgrade_sctp,
     _webrtc_consume_video,
@@ -1037,6 +1038,34 @@ def make_mqtt_message_handler(
     verbatim; the open registers the returned function on the MQTT stream
     exactly as before.
     """
+    # True once this open has said that it ignored another peer's answer.
+    foreign_peer_said = [False]
+
+    def _for_another_peer(method, topic: str, msg, inner) -> bool:
+        """Whether this is our camera answering somebody else's open.
+
+        Another client on the same account (the phone app, a second Home
+        Assistant), or an earlier open of ours. The answers arrive on the
+        account's topic with our camera's devId, so the devId rules below
+        would take them. Another camera's messages are left to those rules,
+        which refuse them: with several opens at once they are routine and
+        not worth a line.
+        """
+        if method not in ("webrtcResp", "iceCandidateReq", "livePlayResp"):
+            return False
+        if not _names_another_peer(inner.get("peerid"), peer_id):
+            return False
+        if device_id not in (inner.get("devId"), _signal_device_id(topic, msg)):
+            return False
+        if not foreign_peer_said[0]:
+            foreign_peer_said[0] = True
+            loop.call_soon_threadsafe(
+                _status,
+                f"{method} IGNORED - camera {device_id} answered another peer id:"
+                " another client on this account, or an earlier open of ours"
+                " (said once per open)",
+            )
+        return True
 
     def _trace_reply(method, topic: str, msg) -> None:
         # The origin is read here, on the MQTT thread; only the trace line
@@ -1101,6 +1130,9 @@ def make_mqtt_message_handler(
                 loop.call_soon_threadsafe(
                     lambda: _spawn_bg(self._async_set_keep_alive())
                 )
+        # After the evidence above: a camera that answers somebody else is awake.
+        if _for_another_peer(method, topic, msg, inner):
+            return
         # livePlayResp: explicit camera ack/nack for start-play command.
         # The camera echoes our peer_id (verified live); its payload has NO
         # devId, so the old devId-only match never fired and this future never
@@ -1160,12 +1192,13 @@ def make_mqtt_message_handler(
             if resp_pid == peer_id:
                 pass  # exact peerid match - accept (fast path)
             elif inner.get("devId") == device_id and inner.get("dstAddr") == user_id:
-                # Camera replied with its own stable session peerid rather than
-                # echoing back our peerid.  Accept only if BOTH devId and dstAddr
-                # match - dstAddr alone matches every message to our account.
+                # No peerid, or one in a form _names_another_peer cannot read
+                # (a readable one that is not ours left above).  Accept only if
+                # BOTH devId and dstAddr match - dstAddr alone matches every
+                # message to our account.
                 loop.call_soon_threadsafe(
                     lambda rp=resp_pid: _status(
-                        f"webrtcResp accepted (camera peerid) -"
+                        f"webrtcResp accepted (by devId) -"
                         f" got {rp!r}"
                         f" expected ...{peer_id[-12:]}"
                     )

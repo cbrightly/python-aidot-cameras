@@ -208,6 +208,29 @@ def _terminal_webrtc_ack(msg: dict):
     return None
 
 
+#: ``{install}_{per-open random}_{digit}_{digit}_{digit}``, split the way the
+#: cameras' firmware splits it (``%[^_]_%[^_]_%d_%d_%d``).
+_PEER_ID_SHAPE = re.compile(r"\s*([^_\s]+)_([^_\s]+)_\d+_\d+_\d+\s*")
+
+
+def _peer_identity(peer_id) -> "Optional[tuple[str, str]]":
+    """The two fields of a peer id that say whose it is, or None when it is
+    missing or not in the peer id's shape. The three digits after them say what
+    was asked for, not by whom."""
+    m = _PEER_ID_SHAPE.fullmatch(peer_id) if isinstance(peer_id, str) else None
+    return (m.group(1).lower(), m.group(2).lower()) if m else None
+
+
+def _names_another_peer(answered, ours) -> bool:
+    """Whether a camera's message names a peer id other than ``ours``.
+
+    Only a peer id that can be read says so. One that is missing, or in some
+    other form, names nobody, and the caller's other rules decide as if this
+    check were not there."""
+    theirs, own = _peer_identity(answered), _peer_identity(ours)
+    return theirs is not None and own is not None and theirs != own
+
+
 def _highport_nomination_decision(check_list, pair):
     """A000088 two-port DTLS nomination fix - return the USE-CANDIDATE decision for
     ``pair`` once more than one remote candidate is known, else ``None``.

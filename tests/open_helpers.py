@@ -58,11 +58,12 @@ class _Loop:
         self.calls.append((fn, args))
 
 
-def mqtt_handler(*, peer_id="pid-1", device_id="dev-1", user_id="user-1"):
+def mqtt_handler(*, peer_id="pid-1", device_id="dev-1", user_id="user-1", **over):
     """The DTLS open's MQTT handler, built on fakes.
 
     Returns ``(handler, owner, loop, ice_cands_seen)``; ``owner`` stands in
-    for the client the handler stamps the answer marker on.
+    for the client the handler stamps the answer marker on. ``over`` replaces
+    any of the handler's collaborators by name.
     """
     from aidot_cameras.camera.webrtc_open import make_mqtt_message_handler
 
@@ -76,7 +77,7 @@ def mqtt_handler(*, peer_id="pid-1", device_id="dev-1", user_id="user-1"):
         def done(self):
             return False
 
-    handler = make_mqtt_message_handler(
+    collaborators = dict(
         self=owner,
         _spawn_bg=lambda *a, **k: None,
         _status=lambda *a, **k: None,
@@ -99,4 +100,5 @@ def mqtt_handler(*, peer_id="pid-1", device_id="dev-1", user_id="user-1"):
         user_id=user_id,
         webrtc_req_echo_fut=_Fut(),
     )
+    handler = make_mqtt_message_handler(**{**collaborators, **over})
     return handler, owner, loop, seen

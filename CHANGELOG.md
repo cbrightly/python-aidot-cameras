@@ -49,6 +49,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   no longer reported ready while nothing has arrived. The log line says what
   became of the data channel, since why the camera does this is not known. Not
   yet tried on a camera.
+- **A camera's answer to another client is no longer taken for ours.** Two
+  clients on one AiDot account get a camera's answers on the same topic, and an
+  open took any that named its camera. It now refuses a `webrtcResp`, an ICE
+  candidate or a `livePlayResp` that names another open's peer id, on SDES and
+  DTLS cameras alike, and says so once per open at INFO. That covers a late
+  answer to an earlier open of our own, and another client's "camera is full",
+  which used to end our open. An answer with no peer id, or one that cannot be
+  read, is taken as before. Tested against the fake camera; two clients on one
+  real account have not been tried.
 
 ### Changed
 - **`AIDOT_SDES_DEDUP` is retired.** It is still accepted, does nothing, and

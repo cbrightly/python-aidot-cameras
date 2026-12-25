@@ -127,6 +127,17 @@ don't have to be re-discovered):
   carries **no `devId`** - it echoes back our `peerid`. Matching on `devId` (an
   earlier bug) means the match never fires and the wait runs to its full timeout
   every time. Match on the echoed `peerid` (with a `devId` fallback).
+- **An answer that names another peer id is refused.** Another client on the
+  same account gets its answers on the same topic, with the same `devId` and
+  `dstAddr`, so the peer id is all that tells them apart. A `webrtcResp` (a
+  refusal such as `-50002` included), `iceCandidateReq` or `livePlayResp` from
+  this camera whose `peerid` differs from the open's in its first two fields is
+  dropped, and the open logs `IGNORED - camera ... answered another peer id`
+  once at INFO. Upper and lower case and the three trailing digits do not
+  count. An answer with no `peerid`, or one not in that form, is matched on
+  `devId` and `dstAddr` as before. From 1.7.0; tested against the fake camera
+  only. In two days of one installation's log (189 opens on the three models)
+  no `webrtcResp` was taken with a peer id other than the open's own.
 - **Reject codes:** `livePlay=0` is an unambiguous refusal - fast-fail on it.
   Other non-OK `code` values are **transient and recoverable**, most importantly
   `-50019` ("not ready"), which battery cameras emit routinely and recover from

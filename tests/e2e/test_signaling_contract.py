@@ -78,6 +78,36 @@ async def test_busy_ack_raises_promptly_without_retry_storm(
         cam.stop()
 
 
+async def test_a_refusal_for_another_client_does_not_end_the_open(
+    e2e_device_client, fake_broker
+):
+    """The camera is full for another client on the account, not for us.
+
+    Its refusal arrives on the account's topic with our camera's devId and the
+    account's id, as ours would; only the peer id says whose it is.
+    """
+    dc = e2e_device_client("A001513")
+
+    class BusyForSomebodyElse(FakeCameraSignaling):
+        def on_webrtc_req(self, inner, body):
+            self._publish(
+                "webrtcResp",
+                {"peerid": "0123456789abcdef0123456789abcdef_0a1b2c_0_0_0"},
+                ack={"code": -50002, "desc": "max streams reached"},
+            )
+
+    cam = BusyForSomebodyElse(
+        fake_broker.url, device_id=dc.device_id, user_id=dc.user_id
+    )
+    await cam.start()
+    try:
+        exc = await _open_expecting_failure(dc, timeout=12.0)
+        assert "webrtcResp" in [body["method"] for _topic, body in cam.published]
+        assert not isinstance(exc, AidotCameraBusy), "took another client's refusal"
+    finally:
+        cam.stop()
+
+
 async def test_battery_camera_gets_the_smarthome_wake(
     e2e_device_client, fake_broker, fake_cloud
 ):
