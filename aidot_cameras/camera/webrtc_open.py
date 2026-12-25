@@ -852,6 +852,25 @@ def hold_loss_pli(receiver) -> bool:
 START_PLI_SENT_ATTR = "_aidot_start_pli_sent"
 
 
+#: RTO.Initial of RFC 9260 (section 16). aiortc has RFC 4960's 3 s.
+_SCTP_RTO_INITIAL_S = 1.0
+
+
+def _resend_handshake_sooner(pc) -> None:
+    """Have ``pc``'s data channel handshake repeat a lost packet after 1 s.
+
+    A DTLS camera sends nothing before SESSION_MODE has reached it on the data
+    channel, so each packet lost on the way there costs a viewer one timeout:
+    of 111 sessions in two days of a log 13 had their picture about 3 s late,
+    and of 50 provoked reopens (2026-12-24) five came 3 s late and one 6 s. Once a round
+    trip has been measured aiortc sets the timer from that, to 1 s at least.
+    Set on the connection: the vendored aiortc stays as upstream has it.
+    """
+    sctp = getattr(pc, "sctp", None)
+    if hasattr(sctp, "_rto"):
+        sctp._rto = _SCTP_RTO_INITIAL_S
+
+
 def watch_first_keyframe(receiver, event: asyncio.Event) -> bool:
     """Set ``event`` when this video receiver assembles its first H.264
     keyframe (an IDR or SPS), whether or not anything decodes it. Returns
@@ -3257,6 +3276,7 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
         # absence (per BaseKVSCameraView.k():805-815, the official client
         # only sends LIVING for PreCon cameras).
         ps._kvs_dc = ps.pc.createDataChannel(_dc_label, negotiated=True, id=0)
+        _resend_handshake_sooner(ps.pc)
         ps._trace(
             f"offer: including SCTP datachannel label={_dc_label!r}"
             f" (pre-negotiated; KVS opens SCTP regardless)"
