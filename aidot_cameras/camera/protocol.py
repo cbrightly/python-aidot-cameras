@@ -2903,6 +2903,25 @@ def build_nack(sender_ssrc: int, media_ssrc: int, lost_seqs: "list") -> bytes:
     return pkt[:2] + struct.pack("!H", len(pkt) // 4 - 1) + pkt[4:]
 
 
+#: How long a lost video packet is worth waiting for, and so worth asking for.
+LOSS_PATIENCE_S = 0.5
+#: The same for a loss noticed within START_WINDOW_S of a stream's first
+#: packet. A battery camera opens with everything since its last keyframe in
+#: one burst; when part of that is lost there is no picture yet to hold up, and
+#: moving on costs a wait for the next whole keyframe.
+START_PATIENCE_S = 1.5
+START_WINDOW_S = 3.0
+
+
+def loss_patience(first_packet: float, noticed: float) -> float:
+    """Seconds to wait for a loss ``noticed`` in a stream that began at
+    ``first_packet``. One rule for the NackTracker and the publisher's reorder
+    buffer, so that what one still asks for the other still waits for."""
+    if noticed - first_packet < START_WINDOW_S:
+        return START_PATIENCE_S
+    return LOSS_PATIENCE_S
+
+
 class NackTracker:
     """Decide which video sequence numbers are worth asking for again.
 
@@ -2919,18 +2938,25 @@ class NackTracker:
     * A number that turns up late is dropped from the list rather than
       requested again, so reordering costs nothing.
     * A request is repeated at most ``max_requests`` times, ``retry_after``
-      apart, and abandoned once it is ``max_behind`` packets old. Asking for a
-      packet the decoder has already given up on spends bandwidth to fix
-      nothing.
-    * A jump larger than ``max_gap`` in either direction is a new stream, not
-      a loss. The camera republishes with a fresh random sequence base
-      (RFC 3550 s5.1), and treating that as a 40000-packet loss would emit a
-      NACK storm at the exact moment the stream is trying to start.
-    * One report is capped at ``max_report`` numbers, which is also what fits
-      in a single FCI entry, and reports are at least ``min_report_interval``
-      apart. This link is bandwidth-limited -- measured on the reference
-      camera, loss rises monotonically with offered load (2.21 Mbps -> 0.37%,
-      3.90 Mbps -> 7.25%) -- so a request costs the very resource it is trying
+      apart, and abandoned once it is ``max_behind`` packets old or has been
+      missing for ``loss_patience()``. Asking for a packet the decoder has
+      already given up on spends bandwidth to fix nothing.
+    * The camera answers a request in order, so while answers keep coming the
+      numbers after the latest one are on their way, not lost again: they are
+      not asked for a second time yet.
+    * A jump forward larger than ``max_gap`` is a new stream, not a loss. The
+      camera republishes with a fresh random sequence base (RFC 3550 s5.1),
+      and treating that as a 40000-packet loss would emit a NACK storm at the
+      exact moment the stream is trying to start. ``max_gap`` still has to
+      cover the opening burst (up to 4 s of an A001513, an estimated 700
+      packets). A number further back than anything asked for can be is a
+      new stream too.
+    * One report names everything due, up to ``max_report`` numbers. It was 17
+      until 1.7.0, which spread the requests for a wide gap over so long that
+      the answers came after the reorder buffer had moved on.
+    * Reports are at least ``min_report_interval`` apart. This link is
+      bandwidth-limited -- measured on the reference camera, loss rises
+      monotonically with offered load (2.21 Mbps -> 0.37%, 3.90 Mbps -> 7.25%) -- so a request costs the very resource it is trying
       to repair. Without the interval a single wide gap fires a full report on
       each of the next several packets (measured: 12 sends across 31 packets),
       which is a burst of extra load at the moment the link is worst. The
@@ -2941,11 +2967,11 @@ class NackTracker:
     def __init__(
         self,
         *,
-        max_gap: int = 250,
-        max_behind: int = 200,
+        max_gap: int = 1000,
+        max_behind: int = 1500,
         retry_after: float = 0.15,
         max_requests: int = 3,
-        max_report: int = 17,
+        max_report: int = 1000,
         min_report_interval: float = 0.02,
     ) -> None:
         self.max_gap = max_gap
@@ -2956,6 +2982,8 @@ class NackTracker:
         self.max_requests = max_requests
         self.max_report = max_report
         self._highest = None
+        self._first_ts = 0.0  # when this stream's first packet came
+        self._answer = None  # (seq, when) of the latest answer to a request
         # seq -> [requests_sent, last_request_ts, first_missed_ts].
         # Insertion-ordered, so the oldest loss is always reported first.
         # first_missed_ts is what `repeat_age` measures from: the decoder has
@@ -2969,9 +2997,10 @@ class NackTracker:
         #: recovered_asked by time since the loss was first noticed:
         #: <=0.1, <=0.25, <=0.5, <=1 s, longer.
         self.recovered_asked_by_s = [0, 0, 0, 0, 0]
-        self.abandoned = 0  # asked max_requests times, never came
+        self.abandoned = 0  # asked for until it was no longer worth it
         self.pruned = 0  # fell max_behind behind while outstanding
         self.cleared = 0  # dropped by a jump past max_gap
+        self.jumps = 0  # those jumps: taken for a new stream, never asked for
 
     def stats(self) -> dict:
         """What became of the losses this tracker noticed (diagnostics)."""
@@ -2983,6 +3012,7 @@ class NackTracker:
             "abandoned": self.abandoned,
             "pruned": self.pruned,
             "cleared": self.cleared,
+            "jumps": self.jumps,
             "outstanding": len(self._pending),
         }
 
@@ -3002,6 +3032,7 @@ class NackTracker:
         seq &= 0xFFFF
         if self._highest is None:
             self._highest = seq
+            self._first_ts = now
             return []
         # The overwhelming common case is an in-order packet with nothing
         # outstanding, on a path that runs ~300 times a second per camera.
@@ -3017,8 +3048,11 @@ class NackTracker:
         delta = (seq - self._highest) & 0xFFFF
         signed = delta if delta < 0x8000 else delta - 0x10000
 
-        if abs(signed) > self.max_gap:
+        if signed > self.max_gap or -signed > self.max_gap + self.max_behind:
             self._highest = seq
+            self._first_ts = now
+            self._answer = None
+            self.jumps += 1
             self.cleared += len(self._pending)
             self._pending.clear()
             return []
@@ -3033,6 +3067,8 @@ class NackTracker:
             self._highest = seq
         arrived = self._pending.pop(seq, None)
         if arrived is not None:
+            if arrived[0]:
+                self._answer = (seq, now)
             self._note_arrival(arrived, now)
 
         self._prune()
@@ -3071,6 +3107,12 @@ class NackTracker:
             del self._pending[s]
         self.pruned += len(stale)
 
+    def _still_coming(self, seq: int, now: float) -> bool:
+        """Is the camera still answering, and not yet as far as ``seq``?"""
+        if self._answer is None or now - self._answer[1] >= self.retry_after:
+            return False
+        return 0 < (seq - self._answer[0]) & 0xFFFF < 0x8000
+
     def _due(self, now: float) -> "list":
         if (
             self._last_report_ts is not None
@@ -3081,12 +3123,18 @@ class NackTracker:
         for s, state in list(self._pending.items()):
             if len(out) >= self.max_report:
                 break
-            sent, last = state[0], state[1]
-            if sent >= self.max_requests:
+            sent, last, noticed = state
+            if now - noticed > loss_patience(self._first_ts, noticed):
                 del self._pending[s]
                 self.abandoned += 1
                 continue
-            if last is not None and now - last < self.retry_after:
+            if last is not None and (
+                now - last < self.retry_after or self._still_coming(s, now)
+            ):
+                continue
+            if sent >= self.max_requests:
+                del self._pending[s]
+                self.abandoned += 1
                 continue
             state[0] = sent + 1
             state[1] = now

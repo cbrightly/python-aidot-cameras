@@ -11,6 +11,7 @@ import ast
 
 from aidot_cameras.camera.sdes_open import (
     _MEDIA_HOLD_MAX,
+    _LiveMediaHold,
     _MediaHold,
     _new_media_hold,
 )
@@ -25,9 +26,11 @@ class _Sock:
         self.log.append((pkt, addr[1]))
 
 
-def test_live_opens_do_not_hold():
-    assert _new_media_hold(None) is None
-    assert isinstance(_new_media_hold(object()), _MediaHold)
+def test_a_live_open_holds_without_the_recordings_filters():
+    # Until 1.7.0 a live open held nothing: see
+    # test_sdes_first_picture_survives_loss.py.
+    assert isinstance(_new_media_hold(None), _LiveMediaHold)
+    assert type(_new_media_hold(object())) is _MediaHold
 
 
 def test_held_until_released_then_in_order_before_anything_new():

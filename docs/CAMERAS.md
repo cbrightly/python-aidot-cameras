@@ -13,7 +13,7 @@ This is the one table for both projects; the two READMEs link here.
 | Model (`LK.IPC.*`) | Type | Transport | Power | Tested | Notes |
 | --- | --- | --- | --- | --- | --- |
 | A000088 | M3 Pro (incl. A000088-1) | DTLS-SRTP | Wired/mains | **Live, daily** (three units on the reference account; every release is validated against them) | Advertises two consecutive ICE ports; the high-port nomination fix applies. Keeps a fixed 3.0 s keyframe interval and never sends a keyframe on request: each keyframe request (PLI) makes it replay everything since its last keyframe, which the library drops as re-sent video. So by default the library sends none after the session starts and relies on NACK, which it does answer. |
-| A001513 | "L2" battery cam | SDES-SRTP | Battery | **Live, daily** (one unit; validated end-to-end, including wake and release) | AVIO keepalive + cloud keep-alive renew; woken on demand. Must **not** get the `liveStreamParam` pre-connect (see below). Keeps a fixed 3.0-3.3 s keyframe interval and opens on a keyframe; a keyframe request (PLI) brings none sooner and often makes it replay everything since its last keyframe, which the library drops as re-sent video. So by default a live session sends none (1.5.9) and relies on NACK. SD playback keeps its requests. |
+| A001513 | "L2" battery cam | SDES-SRTP | Battery | **Live, daily** (one unit; validated end-to-end, including wake and release) | AVIO keepalive + cloud keep-alive renew; woken on demand. Must **not** get the `liveStreamParam` pre-connect (see below). Keeps a fixed 3.0-3.3 s keyframe interval and opens on a keyframe; a keyframe request (PLI) brings none sooner and often makes it replay everything since its last keyframe, which the library drops as re-sent video. So by default a live session sends none (1.5.9) and relies on NACK. SD playback keeps its requests. Opens with everything since that keyframe in one burst (1 to 4 s of video, sequence number 0 on); see "The opening burst of an SDES camera" below. |
 | A001064 | PTZ | SDES-SRTP | Wired/mains | **Live, daily** (one unit) | Role-reversal handshake; excluded from SDES fast-liveplay for correctness. Answers H.265 in about one pinned open in seven; see "A pinned camera that sends H.265" below. Keeps a fixed 1.0 s keyframe interval and opens on a keyframe; it answers every keyframe request (PLI) with a replay of everything since its last keyframe, never a sooner one, so a live session sends none by default (1.5.9, as for the A001513). |
 | A001108, A001360 | battery cams | SDES-SRTP | Battery | Recognised only (cloud profile; no unit on the reference account) | Same battery handling as A001513. |
 | other `LK.IPC.*` | - | SDES-SRTP | - | Untested | Falls through to the generic SDES path. Reports welcome. |
@@ -396,6 +396,28 @@ What go2rtc needs, and what goes wrong without it:
 | The stream exists before the publish (`PUT /api/streams`; go2rtc cannot create an empty one, so use a placeholder source that fails fast) | go2rtc answers 200 through RECORD and then closes the connection; the log says `the RTSP server closed the publish (does the stream exist in go2rtc?)` |
 | TCP-interleaved transport | UDP is refused with 461 (the publisher always uses TCP) |
 | Traffic at least every 15 s | go2rtc drops the publisher; the publisher sends `OPTIONS` every 5 s |
+
+#### The opening burst of an SDES camera
+
+An SDES camera starts a session with its parameter sets and a keyframe. A
+battery camera (A001513) sends with them all it has filmed since, faster than
+real time. A hole in that keyframe costs the viewer a wait for the next whole
+one. Since 1.7.0:
+
+- the bridge holds what arrives before the publisher has bound its ports (9 to
+  105 ms in 47 opens) and hands it over then, instead of losing it;
+- one round of requests (NACK) asks for every missing packet, up to 1000,
+  17 to a packet. Until 1.7.0 the log's `sent RTCP NACK #1 for 17 packet(s)`
+  meant 17 **or more**, and a gap over 250 was not asked for at all;
+- a resent packet is decrypted however far behind the newest it is;
+- a gap in the first 3 s of video is waited for up to 1.5 s, later ones 0.5 s
+  as before.
+
+A session that lost video packets says so once as it ends: `SDES: video
+packets missing this session: N (N came by themselves, N after asking, N given
+up), sequence jumps too wide to ask about: N`. `given up` well above 0 means a
+weak link: it is counted where the packets come in, before anything the
+publisher does.
 
 Useful log lines (logger `aidot_cameras.camera.rtsp_publish`):
 `direct publish: publishing audio PCMA, video H264, audio MPEG4-GENERIC to ...`

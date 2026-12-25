@@ -51,7 +51,7 @@ from .aac_track import (
     aac_fmtp,
     make_aac_track,
 )
-from .protocol import _repeat_log_level, is_resent_video_frame
+from .protocol import _repeat_log_level, is_resent_video_frame, loss_patience
 from .agc import (  # re-exported: the publishers' callers and tests use these names here
     AlawAgc as AlawAgc,
     _alaw_encode as _alaw_encode,
@@ -77,6 +77,9 @@ REQUEST_TIMEOUT_S = 5.0
 #: Packets held while the RTSP handshake is still running, so the first
 #: keyframe of a cold open is not lost. ~4 s of a 1 Mbit/s camera.
 PREROLL_MAX_PACKETS = 1500
+#: Packets a gap in a camera's opening burst may hold back, in place of the
+#: usual 500: the burst alone is an estimated 700 on an A001513.
+START_MAX_PACKETS = 2000
 #: RTP payload budget for the DTLS H.264 packetizer.
 H264_MTU = 1200
 #: The largest backward step of a video track's unwrapped position treated as
@@ -870,6 +873,10 @@ class RtpReorderBuffer:
     not - it arrived after its gap was given up on (``skipped``). A jump of
     more than ``reset_span`` resynchronises (a new sender, not a gap).
 
+    ``patient_start`` (video, whose losses the bridge asks for again) holds a
+    gap in a sender's opening burst for longer and behind more packets: see
+    ``protocol.loss_patience``.
+
     The two used to be one count, ``late``: a session whose network delivered
     about 94% of its packets twice reported 12969 late, which reads as loss
     but was harmless. Only ``late`` and ``skipped`` are media the viewer
@@ -882,7 +889,10 @@ class RtpReorderBuffer:
         max_packets: int = 500,
         reset_span: int = 3000,
         late_run_resync: int = 50,
+        patient_start: bool = False,
     ):
+        self.patient_start = patient_start
+        self._began: Optional[float] = None  # the sender's first packet
         self.max_delay_s = max_delay_s
         self.max_packets = max_packets
         self.reset_span = reset_span
@@ -924,6 +934,7 @@ class RtpReorderBuffer:
                 return self._resync(seq, item, arrival)
         if self._next is None:
             self._next = seq
+            self._began = arrival
         d = self._delta(seq, self._next)
         if d < 0:
             if -d > self.reset_span:
@@ -944,16 +955,28 @@ class RtpReorderBuffer:
             return []
         self._held[seq] = (item, arrival)
         out = self._drain()
-        if len(self._held) > self.max_packets:
+        if len(self._held) > self.max_packets and not (
+            len(self._held) <= START_MAX_PACKETS and self._starting()
+        ):
             out += self._skip_gap()
         return out
+
+    def _starting(self) -> bool:
+        """Did the gap being waited for open in the sender's first seconds?"""
+        return self._patience() > self.max_delay_s
+
+    def _patience(self) -> float:
+        if not self.patient_start or self._began is None:
+            return self.max_delay_s
+        since = min(a for _, a in self._held.values())
+        return max(self.max_delay_s, loss_patience(self._began, since))
 
     def expire(self, now: float) -> list:
         """Release past a gap whose oldest held packet waited too long."""
         out: list = []
         while (
             self._held
-            and now - min(a for _, a in self._held.values()) >= self.max_delay_s
+            and now - min(a for _, a in self._held.values()) >= self._patience()
         ):
             out += self._skip_gap()
         return out
@@ -991,6 +1014,7 @@ class RtpReorderBuffer:
             self._note_released(sq)
         self._note_released(seq)
         self._next = (seq + 1) & 0xFFFF
+        self._began = arrival
         return [*(it for _, (it, _a) in held), item]
 
 
@@ -1426,7 +1450,9 @@ class LoopbackRtpPublisher:
         self._port_track: List[Optional[int]] = [
             announced_ports.index(p) if p in announced_ports else None for p in ports
         ]
-        self._reorder = [RtpReorderBuffer() for _ in self._tracks]
+        self._reorder = [
+            RtpReorderBuffer(patient_start=t.kind == "video") for t in self._tracks
+        ]
         self._input_timeout = input_timeout_s
         # Same conditioning as the DTLS publisher, then the caller's trim as
         # an offset on top of the normalized level. The AAC track is fed the

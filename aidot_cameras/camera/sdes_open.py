@@ -796,6 +796,20 @@ def _video_repeat_too_late(
     return age is not None and age > budget
 
 
+def _video_loss_summary(tracker) -> "Optional[str]":
+    """One line on the video packets a session lost, or None if it lost none."""
+    st = tracker.stats() if tracker is not None else {}
+    if not (st.get("missed") or st.get("jumps")):
+        return None
+    return (
+        f"SDES: video packets missing this session: {st['missed']}"
+        f" ({st['recovered_unasked']} came by themselves,"
+        f" {st['recovered_asked']} after asking,"
+        f" {st['abandoned'] + st['pruned'] + st['cleared']} given up),"
+        f" sequence jumps too wide to ask about: {st['jumps']}"
+    )
+
+
 class _PliPlan(NamedTuple):
     """When an SDES bridge asks its camera for a keyframe (RTCP PLI)."""
 
@@ -905,6 +919,10 @@ def _video_nack_seqs(
     return tracker.observe(seq, now)
 
 
+#: Sequence numbers one NACK packet asks for: what a single FCI entry holds.
+_NACK_SEQS = 17
+
+
 def _send_video_nack(
     send, srtcp_sess, sender_ssrc: int, media_ssrc: int, lost_seqs: "list"
 ) -> bool:
@@ -934,9 +952,18 @@ def _send_video_nack(
     """
     if not lost_seqs:
         return False
-    return _send_rtcp_fb(
-        send, srtcp_sess, build_nack(sender_ssrc, media_ssrc, lost_seqs)
-    )
+    # One packet per 17 numbers, which is one FCI entry for a run of losses:
+    # the form these cameras are known to answer. Every packet is sent even if
+    # one before it was refused.
+    sent = [
+        _send_rtcp_fb(
+            send,
+            srtcp_sess,
+            build_nack(sender_ssrc, media_ssrc, lost_seqs[i : i + _NACK_SEQS]),
+        )
+        for i in range(0, len(lost_seqs), _NACK_SEQS)
+    ]
+    return any(sent)
 
 
 #: How long to wait for the broker to echo our own livePlayReq back before
@@ -1396,6 +1423,11 @@ def _session_mode_echoed(frame: bytes) -> "Optional[int]":
     return session_mode_of(resp.payload)
 
 
+#: How many packets a live open holds for its serve: a battery camera's opening
+#: burst (an estimated 700) and some seconds more.
+_LIVE_HOLD_MAX = 1500
+
+
 #: How many packets a playback open holds for its serve (see _new_media_hold).
 #: The serve is up within a second; ~70 packets/s on an A001064 recording.
 #: The hold is released once the serve binds or 4.5 s after it is launched
@@ -1426,6 +1458,10 @@ class _MediaHold:
     every repeat was written too and the clip's sound ran twice as long as its
     picture.
     """
+
+    #: For the warning when the hold overflows.
+    _what = "SD playback"
+    _cost = "the clip has a gap after its opening"
 
     def __init__(self, limit: int = 0) -> None:
         self._held: "Optional[list]" = []
@@ -1464,7 +1500,8 @@ class _MediaHold:
     def pending_flush(self) -> bool:
         return self._released and self._held is not None
 
-    def send(self, sock, pkt: bytes, port: int, *, pace=None, log=None) -> None:
+    def _unwanted(self, pkt: bytes, port: int, log) -> bool:
+        """Is ``pkt`` one the serve must not get, held or not?"""
         was_ended = self.clock.ended
         if self.clock.observe(pkt):
             # After its last frame the camera marks packets as the end of the
@@ -1474,7 +1511,7 @@ class _MediaHold:
                     log("bridge: the camera marked the end of the recording")
                 except Exception:
                     pass
-            return
+            return True
         if self._repeat(pkt, port):
             self.duplicates += 1
             if self.duplicates == 1 and log is not None:
@@ -1482,13 +1519,21 @@ class _MediaHold:
                     log("bridge: dropping RTP packets that arrive twice")
                 except Exception:
                     pass
+            return True
+        return False
+
+    def _overflow(self, item) -> None:
+        self.dropped += 1
+
+    def send(self, sock, pkt: bytes, port: int, *, pace=None, log=None) -> None:
+        if self._unwanted(pkt, port, log):
             return
         if self._held is not None:
             if not self._released:
                 if len(self._held) < self._limit:
                     self._held.append((sock, pkt, port))
                 else:
-                    self.dropped += 1
+                    self._overflow((sock, pkt, port))
                 return
             self.flush(pace=pace, log=log)
         sock.sendto(pkt, ("127.0.0.1", port))
@@ -1500,11 +1545,12 @@ class _MediaHold:
         held, self._held = self._held or [], None
         if self.dropped:
             _LOGGER.warning(
-                "SD playback: %d packet(s) over the %d-packet hold were"
-                " dropped before the serve listened; the clip has a gap"
-                " after its opening",
+                "%s: %d packet(s) over the %d-packet hold were"
+                " dropped before the serve listened; %s",
+                self._what,
                 self.dropped,
                 self._limit,
+                self._cost,
             )
         sent = 0
         for i, (sock, pkt, port) in enumerate(held):
@@ -1531,21 +1577,47 @@ class _MediaHold:
         return sent
 
 
-def _new_media_hold(sd_playback) -> "Optional[_MediaHold]":
+class _LiveMediaHold(_MediaHold):
+    """The same for a live view, whose packets carry no recording clock and are
+    already rid of repeats by the bridge (_rtp_dedup).
+
+    Past the limit - the RTSP server is not up yet, say after a restart - the
+    view starts at what is live by then: everything held is dropped, not the
+    newest packets.
+    """
+
+    _what = "live view"
+    _cost = "the view starts later in the stream"
+
+    def __init__(self, limit: int = 0) -> None:
+        super().__init__(limit or _LIVE_HOLD_MAX)
+
+    def _unwanted(self, pkt: bytes, port: int, log) -> bool:
+        return False
+
+    def _overflow(self, item) -> None:
+        self.dropped += len(self._held)
+        self._held[:] = [item]
+
+
+def _new_media_hold(sd_playback) -> _MediaHold:
     """A buffer the bridge holds the serve's packets in until it is listening.
 
-    SD playback only. The camera starts the clip the moment PLAY_START lands,
+    SD playback: the camera starts the clip the moment PLAY_START lands,
     and the serve is launched on the first video packet, so the opening
     packets - the H265 parameter sets and first keyframe among them - reached
     a loopback port nothing had bound yet. Nothing then decoded until the
     camera repeated them: the first served frame was ~4 s into a clip whose
     raw capture starts 2 s before the record's time (A001064, 2026-10-27).
-    A live session joins a stream already running and keeps forwarding as
-    before (None).
+
+    A live view: the serve is launched on the first video packet here too, and
+    both SDES models begin with their parameter sets and a keyframe (sequence
+    number 0). In all 47 opens of an A001513 in two days of one log
+    (2026-12-24) the serve's port was bound 9 to 105 ms after that first
+    packet, and everything in between was lost without a trace: it is after
+    the point where losses are counted and before the publisher starts to.
     """
-    if sd_playback is None:
-        return None
-    return _MediaHold()
+    return _MediaHold() if sd_playback is not None else _LiveMediaHold()
 
 
 def _sdes_dedup_enabled() -> bool:
@@ -3965,6 +4037,30 @@ def _first_media_stall_report(
     )
 
 
+#: How far behind the newest packet one may arrive and still be decrypted.
+#: libsrtp's own 128 refused what the camera resends of a wide gap ("index too
+#: old"), and the bridge passed the ciphertext on in its place. More than the
+#: NackTracker asks back for; under libsrtp's limit of 32768.
+_SRTP_RX_WINDOW = 4096
+
+
+def _srtp_rx_session(key_b64: str):
+    """The SRTP session that decrypts the camera's media. pylibsrtp is imported
+    here because it lives in the optional "webrtc" extra."""
+    import base64
+
+    import pylibsrtp
+
+    pol = pylibsrtp.Policy(
+        key=base64.b64decode(key_b64),
+        ssrc_type=pylibsrtp.Policy.SSRC_ANY_INBOUND,
+        srtp_profile=pylibsrtp.Policy.SRTP_PROFILE_AES128_CM_SHA1_80,
+    )
+    pol.allow_repeat_tx = True
+    pol.window_size = _SRTP_RX_WINDOW
+    return pylibsrtp.Session(policy=pol)
+
+
 def _ensure_srtp_rx_session(holder, key, build, *, on_built=None, on_error=None):
     """Return the bridge's SRTP receive session, rebuilt when ``key`` changes.
 
@@ -4266,8 +4362,8 @@ def make_sdes_bridge(
         _lo_v = _socket_br.socket(_socket_br.AF_INET, _socket_br.SOCK_DGRAM)
 
         def _br_lo_send(_sock, _pkt, _port):
-            """Send one packet to the serve's loopback port - or, while a
-            playback open waits for the serve to listen, hold it."""
+            """Send one packet to the serve's loopback port - or, while the
+            open waits for the serve to listen, hold it."""
             if _media_hold is None:
                 _sock.sendto(_pkt, ("127.0.0.1", _port))
             else:
@@ -6540,6 +6636,9 @@ def make_sdes_bridge(
             )
         finally:
             _unregister_open(self.device_id, _open_number)
+            _loss = _video_loss_summary(getattr(_bridge_fn, "_nack_tracker", None))
+            if _loss:
+                _status(_loss)
             try:
                 _lo_a.close()
             except Exception:
@@ -8594,21 +8693,7 @@ class _SdesOpenMixin:
 
         # SRTP receive side: the bridge is the only decryptor.  Defined once per open
         # rather than per packet; the bridge calls _ensure_srtp_rx_session with
-        # these deep inside its receive loop.  pylibsrtp is imported here, not at
-        # module scope, because it lives in the optional "webrtc" extra.
-        def _build_srtp_rx(_rx_key):
-            import base64 as _b64_srx
-
-            import pylibsrtp as _plsrtp_rx
-
-            _rx_pol = _plsrtp_rx.Policy(
-                key=_b64_srx.b64decode(_rx_key),
-                ssrc_type=_plsrtp_rx.Policy.SSRC_ANY_INBOUND,
-                srtp_profile=_plsrtp_rx.Policy.SRTP_PROFILE_AES128_CM_SHA1_80,
-            )
-            _rx_pol.allow_repeat_tx = True
-            return _plsrtp_rx.Session(policy=_rx_pol)
-
+        # these deep inside its receive loop.
         def _on_srtp_rx_built(_first):
             # first-media marks the cold-start timeline; a re-key mid-open is a
             # rebuild, not a second first packet.
@@ -8640,8 +8725,8 @@ class _SdesOpenMixin:
             # read there too, so no cross-thread ordering to reason about.
             "prflx": [],
         }
-        # SD playback: the bridge holds what it would forward to the serve
-        # until the serve is listening (released after the bind wait below).
+        # The bridge holds what it would forward to the serve until the serve
+        # is listening (released after the bind wait below).
         _media_hold = _new_media_hold(ps.sd_playback)
 
         _bridge_fn = make_sdes_bridge(
@@ -8684,7 +8769,7 @@ class _SdesOpenMixin:
             _ufrag_a=ps._ufrag_a,
             _ufrag_v=ps._ufrag_v,
             _video_sock=ps._video_sock,
-            _build_srtp_rx=_build_srtp_rx,
+            _build_srtp_rx=_srtp_rx_session,
             _dcep_open_msg=ps._dcep_open_msg,
             _is_self_peer_ip=ps._is_self_peer_ip,
             _on_srtp_rx_built=_on_srtp_rx_built,
@@ -9552,7 +9637,7 @@ class _SdesOpenMixin:
             _bound = await _await_ports_bound(
                 _udp_port_bound,
                 _ports,
-                _BIND_EXTRA_S if _media_hold is None else _BIND_EXTRA_HELD_S,
+                _BIND_EXTRA_S if ps.sd_playback is None else _BIND_EXTRA_HELD_S,
             )
 
         _bind_ms = int((time.monotonic() - _t0) * 1000)
@@ -9568,10 +9653,9 @@ class _SdesOpenMixin:
                 f"camera {self.device_id}: ffmpeg ports not bound after"
                 f" {_bind_ms} ms - going on without"
             )
-        if _media_hold is not None:
-            # The serve is listening (or the wait for its ports ran out):
-            # the bridge hands it what it held, then forwards as usual.
-            _media_hold.release()
+        # The serve is listening (or the wait for its ports ran out):
+        # the bridge hands it what it held, then forwards as usual.
+        _media_hold.release()
 
         # --- Wait for SDP answer -------------------------------------------- #
         # Wait for the camera's SDP answer.  True SDES cameras (e.g.
@@ -9702,7 +9786,7 @@ class _SdesOpenMixin:
             playback_waiter=_sd_start_waiter,
             playback_end_waiter=_sd_end_waiter,
             playback=ps.sd_playback,
-            playback_clock=_media_hold.clock if _media_hold is not None else None,
+            playback_clock=_media_hold.clock if ps.sd_playback is not None else None,
             playback_output=_record_to if ps.sd_playback is not None else None,
             recording_capture=_capture,
             recording_output=output_path if _capture is not None else None,

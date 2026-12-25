@@ -6,6 +6,38 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **A battery camera's first picture survives a hole in its opening burst.** An
+  A001513 normally shows a picture 6 to 8 s after it is opened, and now and then
+  took about 14 s: part of the first keyframe was missing, so the viewer waited
+  for another. In the log each of those opens asked the camera for exactly 17
+  lost packets. That was a limit of ours, not the loss, and four things kept a
+  wide gap from being repaired. All SDES cameras (battery, PTZ) are affected:
+  - One request named 17 packets at most, so of a gap of 200 many answers came
+    after the publisher had stopped waiting (205 and 213 `late` in two such
+    sessions). A gap of more than 250 was not asked for at all. Now all of it
+    is asked for at once, and what the camera is still sending is not asked for
+    twice.
+  - A resent packet more than 127 behind the newest was refused by our own
+    SRTP session, whose window was the default 128, and went into the picture
+    still encrypted. The window is 4096 now.
+  - The publisher waited 0.5 s for a gap, and not even that once 500 packets
+    were queued behind it, which the burst alone can be. In the first 3 s of
+    video it now waits up to 1.5 s.
+  - The publisher binds its ports on the first video packet, 9 to 105 ms after
+    it in all 47 opens of the log, and what came in between was lost without a
+    trace on every open. The bridge now holds it.
+
+  Measured on loopback with a camera that answers after 126 ms: gaps of 200 and
+  400 packets in a 700-packet burst are published whole, and each of the four
+  alone brings the hole back. Not yet seen on a camera. Where the packets are
+  lost is not changed: one A001513 lost hundreds in a session while another, on
+  the same code and the same evening, lost next to none, so it is that camera's link.
+
+### Added
+- **A session that lost video packets says how many**, how many came after
+  asking and how many were given up, in one line as it ends.
+
 ## [1.6.0]
 
 **What you will notice:** an A000088 that dropped out about 20 s into a view,
