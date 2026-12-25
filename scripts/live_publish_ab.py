@@ -684,7 +684,7 @@ def main() -> int:
         default=[],
         metavar="NAME=VALUE",
         help="set an AIDOT_* setting for this run (repeatable), e.g."
-        " AIDOT_SDES_NACK=0; recorded in the report",
+        " AIDOT_SDES_TALK_FILL=0; recorded in the report",
     )
     p.add_argument("--report", default="/tmp/aidot-publish-ab.json")
     args = p.parse_args()

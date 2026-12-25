@@ -151,7 +151,7 @@ def test_registry_entries_are_well_formed():
             assert isinstance(knob.default, (int, float)), name
         if knob.kind in settings.BOOL_KINDS:
             assert isinstance(knob.default, bool), name
-        if knob.kind in ("bool_on", "bool_on_blank_off"):
+        if knob.kind == "bool_on":
             assert knob.default is True, name
         if knob.kind in ("bool_off", "bool_one", "bool_nonempty"):
             assert knob.default is False, name
@@ -264,14 +264,6 @@ def test_reject_below_reads_as_the_default_where_minimum_clamps():
     assert settings.read_knob(rej, {"AIDOT_R": "0"}) == 0.0
     rej_i = settings.Knob("AIDOT_R", 2, "int", reject_below=0)
     assert settings.read_knob(rej_i, {"AIDOT_R": "-3"}) == 2
-
-
-def test_blank_turns_nack_off_as_it_always_has():
-    knob = settings.KNOBS["AIDOT_SDES_NACK"]
-    assert settings.read_knob(knob, {"AIDOT_SDES_NACK": ""}) is False
-    assert settings.read_knob(knob, {"AIDOT_SDES_NACK": "off"}) is False
-    assert settings.read_knob(knob, {"AIDOT_SDES_NACK": "junk"}) is True
-    assert settings.read_knob(knob, {}) is True
 
 
 def test_read_or_none_distinguishes_unset_from_any_value():
@@ -506,7 +498,7 @@ def test_tristate_reader():
 
 def test_a_deprecated_knob_says_what_replaced_it_and_has_no_value():
     deprecated = [k for k in settings.KNOBS.values() if k.deprecated]
-    assert len(deprecated) == 23
+    assert len(deprecated) == 24
     for knob in deprecated:
         assert knob.default is None and knob.kind == "str", knob.name
 

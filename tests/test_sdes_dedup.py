@@ -301,7 +301,7 @@ def _drain(sock, quiet_s=0.5):
 def _run_bridge(monkeypatch, stream):
     """Send ``stream`` (plaintext RTP) through a real bridge thread as SRTP,
     each packet twice, and return (video, audio) as the serve received them."""
-    monkeypatch.setenv("AIDOT_SDES_NACK", "0")
+    monkeypatch.setattr(sdes_open, "_video_nack_seqs", lambda *a, **k: [])
     tx, build_rx, key_b64 = _srtp_pair()
     cam_media = _udp()  # the bridge's camera-facing socket (BUNDLE: one)
     cam_other = _udp()

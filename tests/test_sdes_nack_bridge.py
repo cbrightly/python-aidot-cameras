@@ -18,7 +18,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.rtcp_decode import decode_nack_seqs
 from aidot_cameras.camera.sdes_open import (
-    _sdes_nack_enabled,
     _send_video_nack,
     _video_nack_seqs,
 )
@@ -55,20 +54,6 @@ class _Sess:
         return b"SRTCP" + raw
 
 
-# --- the switch ------------------------------------------------------------ #
-
-
-def test_nack_is_on_by_default(monkeypatch):
-    monkeypatch.delenv("AIDOT_SDES_NACK", raising=False)
-    assert _sdes_nack_enabled() is True
-
-
-def test_nack_can_be_turned_off(monkeypatch):
-    for val in ("0", "false", "no", "off", ""):
-        monkeypatch.setenv("AIDOT_SDES_NACK", val)
-        assert _sdes_nack_enabled() is False, val
-
-
 # --- deciding what to ask for ---------------------------------------------- #
 
 
@@ -89,12 +74,6 @@ def test_the_tracker_survives_between_packets():
     for seq in range(1000, 1010):
         _video_nack_seqs(h, seq, now=0.0)
     assert _video_nack_seqs(h, 1012, now=0.1) == [1010, 1011]
-
-
-def test_nothing_is_asked_for_while_the_switch_is_off():
-    h = _Holder()
-    _video_nack_seqs(h, 1000, now=0.0, enabled=False)
-    assert _video_nack_seqs(h, 1003, now=0.01, enabled=False) == []
 
 
 # --- sending it ------------------------------------------------------------ #

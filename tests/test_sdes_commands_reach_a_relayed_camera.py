@@ -235,7 +235,7 @@ class _Camera:
 
 @pytest.fixture
 def camera(monkeypatch):
-    monkeypatch.setenv("AIDOT_SDES_NACK", "0")
+    monkeypatch.setattr(sdes_open, "_video_nack_seqs", lambda *a, **k: [])
     made = []
 
     def make(**kw):

@@ -77,8 +77,8 @@ def _seed(h, first, then, now=0.0):
     the gap. _video_repeat_too_late only reads. Seeding through the reader left
     the tracker empty and made two of the assertions below pass vacuously.
     """
-    _video_nack_seqs(h, first, now, enabled=True)
-    _video_nack_seqs(h, then, now, enabled=True)
+    _video_nack_seqs(h, first, now)
+    _video_nack_seqs(h, then, now)
 
 
 def test_a_repeat_inside_the_window_is_still_forwarded():
@@ -100,9 +100,9 @@ def test_a_repeat_past_the_window_is_dropped():
 
 def test_an_ordinary_in_order_packet_is_never_dropped():
     h = _Holder()
-    _video_nack_seqs(h, 1000, 0.0, enabled=True)
+    _video_nack_seqs(h, 1000, 0.0)
     for seq in range(1001, 1010):
-        _video_nack_seqs(h, seq, 1.0, enabled=True)
+        _video_nack_seqs(h, seq, 1.0)
         assert _video_repeat_too_late(h, seq, now=1.0) is False
 
 
@@ -116,7 +116,7 @@ def test_the_tracker_is_shared_with_the_nack_decision():
     # It has to be the SAME tracker: a second one would have no idea which
     # packets were ever missing, so nothing would ever look late.
     h = _Holder()
-    _video_nack_seqs(h, 1000, 0.0, enabled=True)
+    _video_nack_seqs(h, 1000, 0.0)
     seen_by_nack = h._nack_tracker
     _video_repeat_too_late(h, 1001, now=0.0)
     assert h._nack_tracker is seen_by_nack

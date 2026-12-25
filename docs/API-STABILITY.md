@@ -186,4 +186,5 @@ Deprecated now:
 | `AIDOT_SDES_FAST_LIVEPLAY`, `AIDOT_DTLS_FAST_LIVEPLAY` | 1.6.0 | accepted and ignored, with one warning per process when any is set; opens do not wait for `livePlayResp`; `sdes_fast_liveplay=` still decides it for one SDES camera |
 | `AIDOT_SERVE_RELAY`, and `serve_relay=` to `start_keepalive` | 1.6.0 | accepted and ignored, the variable with one warning per process when it is set; an SDES camera's `http://` serve is ffmpeg's own port, open from the first media on, so an earlier pull is refused instead of held (docs/ENVIRONMENT.md) |
 | `AIDOT_SDES_STALL_NUDGE`, `AIDOT_SERVE_ARRIVAL_TS`, `AIDOT_PUBLISH_DROP_DAMAGED`, `AIDOT_REMB_TARGET_BPS` | 1.6.0 | accepted and ignored, with one warning per process when any is set; the behaviour that was the default is the only one (docs/ENVIRONMENT.md) |
+| `AIDOT_SDES_NACK` | 1.8.0 | accepted and ignored, with one warning per process when it is set; lost video packets are always asked for again (docs/ENVIRONMENT.md) |
 | `AIDOT_SDES_DEDUP` | 1.7.0 | accepted and ignored, with one warning per process when it is set; the SDES bridge always drops a packet that arrives twice (docs/ENVIRONMENT.md) |

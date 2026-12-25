@@ -726,29 +726,6 @@ def _sdes_offer_candidate_lines(
     return host + srflx + relay
 
 
-def _sdes_nack_enabled() -> bool:
-    """Whether to ask the camera to resend video packets that never arrived.
-
-    ON by default, unlike REMB. REMB ships off because it was measured to do
-    nothing; this was measured to be needed. An A001064 over SDES loses ~0.7%
-    of its video RTP packets on the air -- 37 of 56 losses landing INSIDE a
-    frame, same RTP timestamp either side of the sequence gap -- and its
-    keyframes are ~155 packets each, so roughly two thirds of them arrive
-    damaged. ffmpeg reassembles the truncated slice and forwards it; a
-    browser's WebRTC decoder conceals that, and Media Source Extensions kills
-    the pipeline outright (``PIPELINE_ERROR_DECODE``, always on a keyframe).
-
-    The default is ON rather than opt-in because, unlike a bitrate cap, a NACK
-    cannot degrade a camera that ignores it: unsupported feedback is dropped,
-    and a camera on a clean link generates no requests at all -- driveway,
-    measured the same day on the same bridge, has 0.05% loss and zero
-    mid-frame losses. The cost on a healthy fleet is nothing sent.
-
-    Read per call, not at import, so it can be flipped without a restart.
-    """
-    return settings.read("AIDOT_SDES_NACK")
-
-
 #: How long a retransmission has to arrive in to still be worth forwarding.
 #: The serve runs ``-max_delay 500000``; a repeat later than that is discarded
 #: by ffmpeg anyway, having already emitted the damaged frame.  Same env var as
@@ -898,20 +875,20 @@ def _rtcp_tx_session(bridge_fn, key_b64: str):
     return sess
 
 
-def _video_nack_seqs(
-    bridge_fn, seq: int, now: float, enabled: "Optional[bool]" = None
-) -> "list":
+def _video_nack_seqs(bridge_fn, seq: int, now: float) -> "list":
     """Sequence numbers to ask the camera to resend, given one forwarded packet.
+
+    An A001064 loses about 0.7% of its video packets on the air, most of them
+    inside a frame, and its keyframes are ~155 packets each, so two thirds of
+    them arrived damaged: a browser's WebRTC decoder conceals that, and Media
+    Source Extensions ends the view. An A001513 on a weak link got 217 of 225
+    back in one session (2026-12-25). A camera on a clean link is sent nothing.
 
     The tracker is cached on ``bridge_fn`` (the same place the PLI and REMB
     state lives) because it has to see the whole sequence: one rebuilt per
     packet would never observe a gap, which is the quiet way this could ship
     doing nothing at all.
     """
-    if enabled is None:
-        enabled = _sdes_nack_enabled()
-    if not enabled:
-        return []
     tracker = getattr(bridge_fn, "_nack_tracker", None)
     if tracker is None:
         tracker = NackTracker()
@@ -6325,11 +6302,6 @@ def make_sdes_bridge(
                             )
                             # SD playback's start-up burst starts from here.
                             _bridge_fn._last_pli_ts = 0.0
-                            # Resolve the NACK switch ONCE per session: the
-                            # per-packet path runs ~300x/s per camera and
-                            # os.environ.get costs ~250ns of it.  A flip
-                            # now takes effect on the next stream open.
-                            _bridge_fn._nack_on = _sdes_nack_enabled()
                         # A copy of a packet already forwarded: the camera is
                         # reached by two routes and every packet comes twice.
                         # Dropped here, before decryption - libsrtp's replay
@@ -6484,7 +6456,6 @@ def make_sdes_bridge(
                                     _bridge_fn,
                                     _nk_seq,
                                     _time_br.time(),
-                                    enabled=getattr(_bridge_fn, "_nack_on", True),
                                 )
                                 if _nk_lost and _send_video_nack(
                                     _br_sender(_bs, _bsrc, _br_cam_peer),

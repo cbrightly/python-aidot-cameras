@@ -34,6 +34,7 @@ import types
 import pylibsrtp
 import pytest
 
+from aidot_cameras.camera import sdes_open
 from aidot_cameras.camera.sdes import _run_sdes_talk_pump
 from aidot_cameras.camera.sdes_open import (
     _arm_talk_pump,
@@ -220,7 +221,7 @@ class _Session:
     the bridge holds an allocation on, and a camera socket of its own."""
 
     def __init__(self, monkeypatch, session_mode=1):
-        monkeypatch.setenv("AIDOT_SDES_NACK", "0")
+        monkeypatch.setattr(sdes_open, "_video_nack_seqs", lambda *a, **k: [])
         self.tx, build_rx, key_b64 = _srtp_pair()
         self.media, self.other = _udp(), _udp()
         self.lo_video, self.lo_audio = _udp(), _udp()

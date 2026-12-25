@@ -6,6 +6,14 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.8.0]
+
+**What you will notice:** nothing by itself. A recording on a camera's SD card
+can now be watched while it is being fetched, which Home Assistant uses to start
+it within seconds instead of after a minute.
+
+No default path changes: `growing` has to be asked for. One setting is retired.
+
 ### Added
 - **A card recording can be watched while it is fetched.**
   `async_open_sd_playback(..., growing=True)` with a `.ts` target writes a file
@@ -16,6 +24,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   fast as it plays, by day and by night. Without
   `growing` the file is as before. A DTLS camera's (A000088) always was like
   that.
+
+### Changed
+- **`AIDOT_SDES_NACK` is retired.** It is still accepted, does nothing, and logs
+  one warning. Lost video packets of a battery or PTZ camera are always asked
+  for again, as they have been by default since 1.0. It was kept while an
+  A001513's loss was unexplained; that was found and mended in 1.7.0, and in one
+  session on a weak link 217 of 225 lost packets came back.
+- `AIDOT_SDES_TALK_FILL` stays, to be looked at again for 1.9: comparing its two
+  ways on an A001064 takes a test with sound, which has not been made.
 
 ## [1.7.0]
 

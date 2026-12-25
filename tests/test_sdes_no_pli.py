@@ -141,7 +141,6 @@ def _run(monkeypatch, env, *, seconds=1.2, session_mode=1, gap_at=None):
     return (bridge, feedback the camera received, status lines)."""
     for name in _RETIRED:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("AIDOT_SDES_NACK", "1")
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     tx, build_rx, key_b64, rtcp_rx = _srtp_sessions()

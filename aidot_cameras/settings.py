@@ -67,7 +67,6 @@ KINDS = (
     "bool_off",
     "bool_one",
     "bool_nonempty",
-    "bool_on_blank_off",
     "str",
     "list",
 )
@@ -76,7 +75,6 @@ BOOL_KINDS = (
     "bool_off",
     "bool_one",
     "bool_nonempty",
-    "bool_on_blank_off",
 )
 
 _FALSY = ("0", "false", "no", "off")
@@ -232,8 +230,6 @@ def read_knob(knob: Knob, env: Optional[Mapping[str, str]] = None) -> Any:
         return _parse_int(raw, knob)
     if kind == "bool_on":
         return raw.strip().lower() not in _FALSY
-    if kind == "bool_on_blank_off":
-        return raw.strip().lower() not in (*_FALSY, "")
     if kind == "bool_off":
         return raw.strip().lower() in _TRUTHY
     if kind == "bool_one":
@@ -571,24 +567,15 @@ KNOBS: "dict[str, Knob]" = _registry(
     ),
     Knob(
         "AIDOT_SDES_NACK",
-        True,
-        "bool_on_blank_off",
-        note="an empty value turns it off",
+        None,
+        "str",
+        deprecated=(
+            "lost video packets are always asked for again: on a weak link it is"
+            " what makes the first picture whole, and a camera that loses none is"
+            " asked for nothing"
+        ),
         tier=ESCAPE_HATCH,
         since="1.0.0b23",
-        keep=Keep(
-            reason=(
-                "0, or an empty value, stops the retransmission requests."
-                " Nothing recorded shows off was ever needed, and nobody sets"
-                " it. Kept again for 1.7 (decided 2026-12-25) because it"
-                " changes what the camera is sent, and the packets a battery"
-                " A001513 loses from the first picture of a cold open are"
-                " being looked into: off is the comparison that shows what"
-                " the requests do there. Deprecate it at 1.8 unless a run"
-                " with it off showed something better"
-            ),
-            review="1.8",
-        ),
     ),
     Knob(
         "AIDOT_SDES_DEDUP",
@@ -612,9 +599,10 @@ KNOBS: "dict[str, Knob]" = _registry(
                 "It changes what the camera is sent, and the unbroken stream was"
                 " compared with the old one on an A001513 only. An A001064 plays"
                 " a tone with breaks of about 0.1 s, and off is the comparison"
-                " that shows whether the stream has a part in them"
+                " that shows whether the stream has a part in them. That takes a"
+                " test with sound, not made yet"
             ),
-            review="1.8",
+            review="1.9",
         ),
     ),
     Knob("AIDOT_HLS_TS_PORT", 0, "int", minimum=0, tier=DEPLOYMENT),
