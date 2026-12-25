@@ -50,6 +50,22 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   became of the data channel, since why the camera does this is not known. Not
   yet tried on a camera.
 
+### Changed
+- **`AIDOT_SDES_DEDUP` is retired.** It is still accepted, does nothing, and
+  logs one warning. The SDES bridge always drops a packet that arrives twice,
+  as it has by default since 1.5.8. The second copy cannot be decrypted, so all
+  `0` could do was put bytes nothing can play into the stream. Nothing sent to
+  the camera changes.
+- **The other three settings due for review at 1.7 stay.** `AIDOT_DTLS_PIN_LEARN`
+  is not an escape hatch any more but a deployment setting, with no review date:
+  whether a camera's certificate is learned and pinned is a security choice, and
+  `0` still streams a camera whose certificate changed, for a host that cannot
+  call `forget_dtls_pin()`. `AIDOT_SDES_NACK` and
+  `AIDOT_SDES_TALK_FILL` change what the camera is sent and are each the
+  comparison for something not yet explained: the packets a battery A001513
+  loses at the start of a cold open, and the 0.1 s breaks in a tone played by an
+  A001064. Both come up again at 1.8.
+
 ## [1.6.0]
 
 **What you will notice:** an A000088 that dropped out about 20 s into a view,

@@ -1,4 +1,4 @@
-"""The SDES bridge forwards each RTP packet once (AIDOT_SDES_DEDUP).
+"""The SDES bridge forwards each RTP packet once.
 
 A camera reached by two routes (the TURN relay and a NAT path) delivers every
 packet twice. libsrtp's replay check rejects the second copy, and the bridge
@@ -30,7 +30,6 @@ from aidot_cameras.camera import sdes_open
 from aidot_cameras.camera.sdes import SdesSession
 from aidot_cameras.camera.sdes_open import (
     _RtpDuplicateFilter,
-    _sdes_dedup_enabled,
     make_sdes_bridge,
 )
 
@@ -182,25 +181,7 @@ def test_a_packet_costs_constant_work():
     assert per_pkt < 50e-6
 
 
-# --- the switch ------------------------------------------------------------ #
-
-
-def test_on_by_default(monkeypatch):
-    monkeypatch.delenv("AIDOT_SDES_DEDUP", raising=False)
-    assert _sdes_dedup_enabled() is True
-
-
-@pytest.mark.parametrize("val", ["0", "false", "no", "off"])
-def test_it_can_be_turned_off(monkeypatch, val):
-    monkeypatch.setenv("AIDOT_SDES_DEDUP", val)
-    assert _sdes_dedup_enabled() is False
-
-
-def test_the_knob_is_registered_on():
-    knob = settings.KNOBS["AIDOT_SDES_DEDUP"]
-    assert knob.default is True
-    assert settings.read_knob(knob, {"AIDOT_SDES_DEDUP": "0"}) is False
-    assert settings.read_knob(knob, {}) is True
+# --- the bridge has one ---------------------------------------------------- #
 
 
 def _bridge_kwargs(**over):
@@ -216,16 +197,11 @@ def _bridge_kwargs(**over):
     return kw
 
 
-def test_the_bridge_has_a_filter_by_default(monkeypatch):
-    monkeypatch.delenv("AIDOT_SDES_DEDUP", raising=False)
-    fn = make_sdes_bridge(**_bridge_kwargs())
-    assert isinstance(fn._rtp_dedup, _RtpDuplicateFilter)
-
-
-def test_zero_leaves_the_bridge_without_one(monkeypatch):
+def test_the_retired_setting_does_not_take_the_filter_away(monkeypatch):
     monkeypatch.setenv("AIDOT_SDES_DEDUP", "0")
     fn = make_sdes_bridge(**_bridge_kwargs())
-    assert fn._rtp_dedup is None
+    assert isinstance(fn._rtp_dedup, _RtpDuplicateFilter)
+    assert settings.KNOBS["AIDOT_SDES_DEDUP"].deprecated
 
 
 # --- where the counts show ------------------------------------------------- #
@@ -252,10 +228,9 @@ def test_media_stats_carries_the_duplicates_per_kind():
     assert (stats["duplicate_video"], stats["duplicate_audio"]) == (6326, 40)
 
 
-def test_media_stats_says_nothing_with_the_filter_off_or_no_bridge():
-    for bridge in (None, types.SimpleNamespace(_rtp_dedup=None)):
-        stats = _bare_session(bridge).media_stats()
-        assert "duplicate" not in stats and stats["packets"] == 10
+def test_media_stats_says_nothing_without_a_bridge():
+    stats = _bare_session(None).media_stats()
+    assert "duplicate" not in stats and stats["packets"] == 10
 
 
 def _snap(**kw):
@@ -323,10 +298,9 @@ def _drain(sock, quiet_s=0.5):
             return got
 
 
-def _run_bridge(monkeypatch, dedup: str, stream):
+def _run_bridge(monkeypatch, stream):
     """Send ``stream`` (plaintext RTP) through a real bridge thread as SRTP,
     each packet twice, and return (video, audio) as the serve received them."""
-    monkeypatch.setenv("AIDOT_SDES_DEDUP", dedup)
     monkeypatch.setenv("AIDOT_SDES_NACK", "0")
     tx, build_rx, key_b64 = _srtp_pair()
     cam_media = _udp()  # the bridge's camera-facing socket (BUNDLE: one)
@@ -423,7 +397,7 @@ def _stream():
 
 def test_the_bridge_forwards_each_packet_of_a_duplicated_stream_once(monkeypatch):
     stream = _stream()
-    fn, video, audio, statuses = _run_bridge(monkeypatch, "1", stream)
+    fn, video, audio, statuses = _run_bridge(monkeypatch, stream)
     sent_v = _seqs(p for p in stream if p[1] & 0x7F == 96)
     sent_a = _seqs(p for p in stream if p[1] & 0x7F == 8)
     assert _seqs(video) == sent_v  # in order, every one, once (across the wrap)
@@ -432,14 +406,3 @@ def test_the_bridge_forwards_each_packet_of_a_duplicated_stream_once(monkeypatch
     assert all(p[12:] == b"\xd5" * 160 for p in audio)
     assert fn._rtp_dedup.dropped == {"video": len(sent_v), "audio": len(sent_a)}
     assert any("arrive twice" in s for s in statuses)
-
-
-def test_with_the_filter_off_the_copies_reach_the_serve(monkeypatch):
-    # What the field saw: the second copy fails the SRTP replay check and is
-    # forwarded as it came, ciphertext under a sequence number already sent.
-    stream = _stream()
-    fn, video, audio, _ = _run_bridge(monkeypatch, "0", stream)
-    assert fn._rtp_dedup is None
-    n_audio = sum(1 for p in stream if p[1] & 0x7F == 8)
-    assert len(audio) == 2 * n_audio
-    assert sum(1 for p in audio if p[12:] != b"\xd5" * 160) == n_audio

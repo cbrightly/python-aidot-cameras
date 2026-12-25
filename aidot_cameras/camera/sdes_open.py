@@ -1620,14 +1620,6 @@ def _new_media_hold(sd_playback) -> _MediaHold:
     return _MediaHold() if sd_playback is not None else _LiveMediaHold()
 
 
-def _sdes_dedup_enabled() -> bool:
-    """Whether the bridge drops RTP packets that arrive twice (AIDOT_SDES_DEDUP).
-
-    On by default. Read once per open by the bridge, not per packet.
-    """
-    return settings.read("AIDOT_SDES_DEDUP")
-
-
 #: How many SSRC windows one bridge's duplicate filter keeps; past this the
 #: oldest is forgotten (a camera has one video and one audio SSRC, and a
 #: handful more only across a re-key).
@@ -4477,11 +4469,7 @@ def make_sdes_bridge(
                                         or getattr(_bridge_fn, "_nack_sent", 0),
                                         getattr(_bridge_fn, "_nack_seqs", 0),
                                         getattr(_bridge_fn, "_nack_late_drops", 0),
-                                        sum(
-                                            getattr(
-                                                _bridge_fn._rtp_dedup, "dropped", {}
-                                            ).values()
-                                        ),
+                                        sum(_bridge_fn._rtp_dedup.dropped.values()),
                                         "\n".join(_serr_why),
                                     )
                                 if _serr_tail:
@@ -6334,7 +6322,7 @@ def make_sdes_bridge(
                         # number ffmpeg already has. SRTCP left above; STUN,
                         # TURN and the data channel never reach this branch.
                         _dd = _bridge_fn._rtp_dedup
-                        if _dd is not None and _dd.repeat(_kind, _bpkt):
+                        if _dd.repeat(_kind, _bpkt):
                             if sum(_dd.dropped.values()) == 1:
                                 _status(
                                     "bridge: dropping RTP packets that arrive"
@@ -6658,10 +6646,9 @@ def make_sdes_bridge(
                     exc_info=True,
                 )
 
-    # The duplicate filter, resolved once per open (AIDOT_SDES_DEDUP) and
-    # published on the thread target so SdesSession.media_stats() can read
-    # its counts through _bridge_diag. None when the knob is off.
-    _bridge_fn._rtp_dedup = _RtpDuplicateFilter() if _sdes_dedup_enabled() else None
+    # The duplicate filter, one per open, published on the thread target so
+    # SdesSession.media_stats() can read its counts through _bridge_diag.
+    _bridge_fn._rtp_dedup = _RtpDuplicateFilter()
     return _bridge_fn
 
 

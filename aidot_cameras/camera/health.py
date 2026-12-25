@@ -125,7 +125,7 @@ def format_health_line(
         parts.append(f"late={_delta(prev, cur, 'late', reset)}")
     if "duplicate" in cur:
         # SDES: copies of packets the bridge had already forwarded, dropped
-        # there (AIDOT_SDES_DEDUP) - the camera's media reaches this host by
+        # there - the camera's media reaches this host by
         # two routes. Said only for a period that had some: on a single
         # route it is always zero.
         dup = _delta(prev, cur, "duplicate", reset)

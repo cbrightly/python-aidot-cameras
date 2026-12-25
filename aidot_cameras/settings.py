@@ -464,9 +464,12 @@ KNOBS: "dict[str, Knob]" = _registry(
         "AIDOT_DTLS_PIN_LEARN",
         True,
         "bool_on",
+        # An escape hatch until its review for 1.7, which found a choice with
+        # two right answers: 0 still streams a camera whose certificate changed
+        # after it was pinned, for a host with no way to call
+        # forget_dtls_pin(), at the price of accepting any certificate.
         note="learn and pin each DTLS camera's certificate (camera/dtls_pins.py)",
-        tier=ESCAPE_HATCH,
-        since="1.5.0",
+        tier=DEPLOYMENT,
     ),
     Knob(
         "AIDOT_ALLOW_PLAINTEXT_MQTT",
@@ -577,17 +580,32 @@ KNOBS: "dict[str, Knob]" = _registry(
             reason=(
                 "0, or an empty value, stops the retransmission requests."
                 " Nothing recorded shows off was ever needed, and nobody sets"
-                " it. Kept (decided 2026-12-22) as the one way to tell on an"
-                " installed release whether the requests have a part in a"
-                " camera's loss: one battery A001513 on the fleet loses"
-                " packets for a reason not yet found. Deprecate it once that"
-                " is explained, or at 1.7 if the switch has still not been"
-                " used to answer it"
+                " it. Kept again for 1.7 (decided 2026-12-25) because it"
+                " changes what the camera is sent, and the packets a battery"
+                " A001513 loses from the first picture of a cold open are"
+                " being looked into: off is the comparison that shows what"
+                " the requests do there. Deprecate it at 1.8 unless a run"
+                " with it off showed something better"
             ),
-            review="1.7",
+            review="1.8",
         ),
     ),
-    Knob("AIDOT_SDES_DEDUP", True, "bool_on", tier=ESCAPE_HATCH, since="1.5.8"),
+    Knob(
+        "AIDOT_SDES_DEDUP",
+        None,
+        "str",
+        deprecated=(
+            "a packet that arrives twice is always dropped: the second copy"
+            " cannot be decrypted and garbled the stream"
+        ),
+        tier=ESCAPE_HATCH,
+        since="1.5.8",
+    ),
+    # Looked at for 1.7 (2026-12-25): keep, to 1.8. It changes what the camera
+    # is sent, and the unbroken stream was compared with the old one on an
+    # A001513 only; an A001064 plays a tone with breaks of about 0.1 s, and
+    # off is the comparison that shows whether the stream has a part in them.
+    # The Keep goes in with the version bump, when the review comes up.
     Knob("AIDOT_SDES_TALK_FILL", True, "bool_on", tier=ESCAPE_HATCH, since="1.5.13"),
     Knob("AIDOT_HLS_TS_PORT", 0, "int", minimum=0, tier=DEPLOYMENT),
     Knob("AIDOT_PUBLISH_GAP_WARN_S", 1.0, "float", minimum=0.0, tier=TUNING),

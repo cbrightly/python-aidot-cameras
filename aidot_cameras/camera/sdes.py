@@ -311,8 +311,7 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         path has no such count and carries neither key, rather than a
         misleading zero.
 
-        While the bridge's duplicate filter is on (``AIDOT_SDES_DEDUP``, the
-        default) the snapshot also carries ``duplicate``, with
+        While a bridge is running the snapshot also carries ``duplicate``, with
         ``duplicate_video`` and ``duplicate_audio``: RTP packets the bridge
         dropped because it had already forwarded them, which happens when the
         camera's media reaches this host by two routes. Whatever reads the

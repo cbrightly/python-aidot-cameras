@@ -506,7 +506,7 @@ def test_tristate_reader():
 
 def test_a_deprecated_knob_says_what_replaced_it_and_has_no_value():
     deprecated = [k for k in settings.KNOBS.values() if k.deprecated]
-    assert len(deprecated) == 22
+    assert len(deprecated) == 23
     for knob in deprecated:
         assert knob.default is None and knob.kind == "str", knob.name
 

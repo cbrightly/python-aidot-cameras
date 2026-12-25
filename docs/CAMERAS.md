@@ -450,7 +450,7 @@ healthy LAN
 waiting for; `late`: one of them arriving after all). `duplicate` counts copies of packets
 already published - a network that delivers packets twice - and is
 harmless however large; on SDES the bridge drops those copies first (since
-1.5.8, `AIDOT_SDES_DEDUP`), so expect 0 there. The repair count is normally 0 or near it; a steered
+1.5.8), so expect 0 there. The repair count is normally 0 or near it; a steered
 snap or a filter reset adds one. `re-sent frames dropped` counts the
 camera's own already-served video frames (SDES mirrors the DTLS path's
 `is_resent_video_frame`); expect a few per second on an SDES camera that
@@ -674,7 +674,8 @@ The drops are counted per kind (`duplicate`, `duplicate_video`,
 `duplicate_audio` in `SdesSession.media_stats()`), shown as `dup=N (video=N
 audio=N)` on the health line for a period that had any, and in the
 ffmpeg-exit reason line; the bridge also notes the first one in its status
-log. `AIDOT_SDES_DEDUP=0` turns the drop off.
+log. Nothing turns the drop off: `AIDOT_SDES_DEDUP`, which did, is ignored from
+1.7.0.
 
 ## Two-way audio (push-to-talk)
 
