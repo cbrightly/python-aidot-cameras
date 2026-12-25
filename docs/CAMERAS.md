@@ -491,8 +491,28 @@ each session opens with a video backlog of its own size, and the head start it
 gives video would otherwise add up from session to session. A
 reopen that fails or is refused, a paced wait, an idle release or a stop ends
 it at once, so a camera that is not coming back is not listed as published.
-An SDES camera's publish still ends with its session: its keepalive waits about
-10 s before it reopens, by when a reader on another go2rtc has given up anyway.
+
+An SDES camera's publish (A001064, A001513) still ends with its session, on
+purpose. Such a session rarely ends by itself: in a two-day Home Assistant log
+(2026-12-23 and 24) none of 78 did - all ended by an idle release or a reload,
+as their timing shows - against 26 on the A000088s. That was 2 h of streaming,
+so it says rare, not never. When one does end, the outage is mostly noticing it
+(6 to 11 s when ICE goes, 10 s or more on a battery camera that falls silent)
+and the 10 s the keepalive waits before it reopens, then about 3 s to connect.
+Measured with two go2rtc on loopback (1.9.14 and 1.9.15) for 13 to 24 s without
+media: published anew, a reader on the second go2rtc has a picture 1 to 4 s
+after the camera is back, since it redials every 5 s or so by then; one on the
+first go2rtc never does and has to be reopened. A publish kept throughout
+serves both at once, but it has to be kept past go2rtc's limit of 15 s on a
+silent publisher, which takes an `OPTIONS` every few seconds (with them it was
+still listed after 60 s, without them it was dropped at 15.0 s), and for all
+that time a camera that sends nothing would be listed as published. The 10 s
+wait costs a viewer more than that. It stays because a refused reopen costs
+`AIDOT_BUSY_BACKOFF_S`: an A001064 that had not been told of the close refused
+one after 2 s and took one after 8 s, and a session whose path is gone cannot
+tell it. How soon either SDES model takes a reopen after a close it was told of
+has not been measured on purpose; the log has two on the A001064 that were
+taken 2.4 and 2.8 s after.
 
 ### A pinned camera that sends H.265 (in-sync HLS)
 
