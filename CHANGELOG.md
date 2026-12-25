@@ -37,6 +37,18 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ### Added
 - **A session that lost video packets says how many**, how many came after
   asking and how many were given up, in one line as it ends.
+- **An A000088 session that never sends anything no longer costs a viewer
+  about 55 s.** Now and then the camera connects and sends neither picture nor
+  sound (2 of 111 sessions in two days of one Home Assistant's log). The library
+  waited for the camera to close it, 21 s after connect, and then 30 s more as
+  after any failed session. It now ends a session that has brought no packet in
+  8 s and opens the next one 15 s after the first began, so the picture should
+  be there about 18 s after the view was opened. Healthy sessions in that log
+  had their first picture within 3.8 s. This applies to the first such session
+  in a row; a camera that does it again is paced as before. The stream is also
+  no longer reported ready while nothing has arrived. The log line says what
+  became of the data channel, since why the camera does this is not known. Not
+  yet tried on a camera.
 
 ## [1.6.0]
 

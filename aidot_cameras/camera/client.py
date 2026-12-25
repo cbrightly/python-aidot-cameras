@@ -499,6 +499,60 @@ _CAMERA_CLOSE_MIN_S = 10.0
 _CAMERA_CLOSE_RUN_MAX = 3
 
 
+# How long a serve cycle waits for a session's first frame. A session with no
+# RTP at all by then is ended (_dtls_session_silent): the camera never started
+# sending, and would close it 21 s after connect. In two days of one Home
+# Assistant's log (2026-12-23/24, 111 sessions of three A000088) 109 had their
+# first picture 0.2 to 0.8 s (96) or 3.2 to 3.8 s (13) after connect, and two
+# had none. 3 s is aiortc's SCTP retransmission timer, which does not back
+# off: one lost packet before SESSION_MODE arrives costs 3 s and a second one
+# 6 s, so this lets a session lose two. Waiting longer than a dead session
+# needs costs a viewer nothing here: the next open is held until 15 s after the
+# last one began (AIDOT_DTLS_RETRY_GATE_S), about 13 s after connect.
+_FIRST_MEDIA_WAIT_S = 8.0
+
+
+async def _dtls_session_silent(self, ps: "_DtlsServeLoopState") -> bool:
+    """Is it known that not one RTP packet has come in on this session?
+
+    Asked once _FIRST_MEDIA_WAIT_S has passed without a frame. Only silence
+    counts: audio alone, or pictures without a keyframe, stay with the
+    presence check (AIDOT_DTLS_VIDEO_GRACE_S), and so does a session whose
+    canary or packet counts cannot be read. That check's 0 turns this off
+    too."""
+    if settings.read("AIDOT_DTLS_VIDEO_GRACE_S") <= 0:
+        return False
+    canary = _current_video_canary(self, ps.pc)
+    if canary is None or canary.get("frames", 0) > 0:
+        return False
+    try:
+        stats = await ps.session.get_stats()
+    except Exception:
+        return False
+    # aiortc lists an inbound stream from its first packet on.
+    return (
+        "error" not in stats
+        and "inbound" in stats
+        and not any(row.get("packets_received") for row in stats["inbound"])
+    )
+
+
+def _data_channel_state(pc: Any) -> str:
+    """What became of a silent session's data channel, for its log line.
+
+    The camera sends only once SESSION_MODE has reached it there. This tells an
+    association that never came up, and messages the camera never took, from a
+    camera that took them and sent nothing. Best-effort: aiortc's privates."""
+    try:
+        sctp = pc.sctp
+        return "data channel %s, %d message(s) unacknowledged" % (
+            sctp._association_state.name.lower().replace("_", " "),
+            len(sctp._sent_queue) + len(sctp._outbound_queue),
+        )
+    except Exception:
+        return "data channel state unknown"
+
+
 def _camera_closed_session(pc: Any) -> bool:
     """Did the camera close ``pc``'s DTLS session itself (a close_notify)?
 
@@ -534,6 +588,7 @@ def _session_end_wait(
     threshold_s: float,
     limit: int,
     camera_closed: bool = False,
+    silent: bool = False,
 ) -> Optional[float]:
     """Seconds to wait before reopening after a DTLS session that lived
     ``lived_s``, on the loop's session ``pacer``; None to stop reopening.
@@ -545,16 +600,21 @@ def _session_end_wait(
     after video was SEEN and that the run of such closes is within
     _CAMERA_CLOSE_RUN_MAX. Any other session is a
     failure: 30 s the first time, then up to 45 s, and None once ``limit``
-    (0: no limit) failures have come in a row."""
+    (0: no limit) failures have come in a row. A ``silent`` session (ended for
+    want of any media, _dtls_session_silent) is counted the same, but as the
+    first failure in a row it reopens on the open gate too (0): the next
+    session normally streams. A camera that stays silent is paced from the
+    second one on."""
     if not no_video and (
         lived_s >= threshold_s or (camera_closed and lived_s >= _CAMERA_CLOSE_MIN_S)
     ):
         pacer.reset()
         return 0.0
+    first_failure = pacer.attempt == 0
     delay = pacer.fail_delay()
     if limit and pacer.attempt >= limit:
         return None
-    return delay
+    return 0.0 if silent and first_failure else delay
 
 
 def _open_gate_delay(last_open_at: float, now: float, open_gate: float) -> float:
@@ -566,7 +626,8 @@ def _open_gate_delay(last_open_at: float, now: float, open_gate: float) -> float
     gate has already elapsed (e.g. after a long healthy session that just died,
     so it reopens immediately), else the remaining gate time.  It is the floor:
     a fast death is spaced at least a full gate from its open-start
-    (anti-hammer).  A session that ended short has, before the loop gets here,
+    (anti-hammer), and so is the reopen after a silent one.  Any other session
+    that ended short has, before the loop gets here,
     already waited at least 30 s from its end (_dtls_serve_loop_session_end),
     so at the default gate (15 s, under that 30 s) it has elapsed; a gate set
     longer than 30 s still owes its remainder."""
@@ -1952,6 +2013,8 @@ def _dtls_end_reason(why: str, camera_closed: bool) -> str:
         return _sh.END_CAMERA_CLOSED
     if why.startswith("no video"):
         return _sh.END_NO_VIDEO
+    if why.startswith("no media"):
+        return _sh.END_NO_MEDIA
     if why.startswith("publish ended"):
         return _sh.END_SERVE_ENDED
     # "connection <state>", and a session whose connection was gone before a
@@ -2337,16 +2400,19 @@ async def _dtls_serve_loop_serve_cycle(
             ps.mux_thread.start()
             # Once the mux is feeding, signal "serve ready" so stream_source
             # can hand HA a working URL (no 40s connection-refused retry gap).
+            _silent = False
             if not self._serve_ready.is_set():
                 _p0 = progress[0]
                 _dead = False
-                for _ in range(40):  # up to ~8s for the first muxed frames
+                for _ in range(round(_FIRST_MEDIA_WAIT_S / 0.2)):
                     await asyncio.sleep(0.2)
                     # Also stamps when the PC went bad, so a session that
                     # dies in here is not measured as lasting until a poll.
                     _dead = ps._pc_dead()
                     if _dead or progress[0] > _p0:
                         break
+                else:
+                    _silent = await _dtls_session_silent(self, ps)
                 if not _dead and _video_has_started(_current_video_canary(self, ps.pc)):
                     # Video, by the test the no-video verdict below uses. Not
                     # progress: the mux writes audio too, and a session with
@@ -2356,9 +2422,9 @@ async def _dtls_serve_loop_serve_cycle(
                 # has been written (progress moved above) it is ready; the
                 # short margin below is kept from the ffmpeg serve, whose
                 # -listen socket needed it.
-                if not _dead:
+                if not _dead and not _silent:
                     # A dead session is not "serving": the cycle below ends
-                    # on its first check instead.
+                    # on its first check instead, and before it if silent.
                     await asyncio.sleep(0.3)
                     self._serve_ready.set()
                     self._cold_phase("serving (dtls)")
@@ -2386,7 +2452,7 @@ async def _dtls_serve_loop_serve_cycle(
             _vid_grace = settings.read("AIDOT_DTLS_VIDEO_GRACE_S")
             _connected_at = ps.loop.time()
             _first_video_at = None
-            _no_video = False
+            _no_video = _silent
             # One INFO line per AIDOT_HEALTH_LINE_S (camera/health.py):
             # aiortc's inbound packet and loss counts, the serve
             # canary's frames and keyframes, and this loop's viewer
@@ -2397,7 +2463,7 @@ async def _dtls_serve_loop_serve_cycle(
             # Serve until the peer connection dies, the view is released,
             # or the mux or publish thread ends on its own.
             _why = "serve stopped"
-            while self._streaming_active:
+            while self._streaming_active and not _silent:
                 await asyncio.sleep(0.5)
                 if ps._pc_dead():
                     _why = "connection " + str(
@@ -2547,6 +2613,8 @@ async def _dtls_serve_loop_serve_cycle(
                 _why,
                 max(0.0, ps._session_ended_at - progress[0]),
             )
+            if _silent:
+                ps._session_end_reason = "no media; " + _data_channel_state(ps.pc)
             # Tear down this cycle's serve and mux before the next.
             _mux_ended = not ps.mux_thread.is_alive()
             ps.stop_flag.set()
@@ -2636,7 +2704,8 @@ async def _dtls_serve_loop_session_end(
     Runs once per session, after it has been stopped - never per serve cycle,
     which would sleep with a live session held. An idle release returns from
     the loop before this, so it is never paced. A failed session (see
-    _session_end_wait) waits 30-45 s here before the loop reopens, and after
+    _session_end_wait) waits 30-45 s here before the loop reopens (not the
+    first in a row if it was silent), and after
     AIDOT_DTLS_FUTILE_VIDEO_LIMIT of them in a row the serve goes dormant.
 
     No idle check after the wait, by decision (2026-11-04 review): it released
@@ -2662,6 +2731,7 @@ async def _dtls_serve_loop_session_end(
         ps._session_end_reason = "camera closed the session; " + str(
             ps._session_end_reason
         )
+    _silent = str(ps._session_end_reason).startswith("no media")
     _wait = _session_end_wait(
         ps._session_pacer,
         _lived,
@@ -2669,6 +2739,7 @@ async def _dtls_serve_loop_session_end(
         threshold_s=_threshold,
         limit=_futile_video_limit(),
         camera_closed=_camera_close and ps._camera_close_run <= _CAMERA_CLOSE_RUN_MAX,
+        silent=_silent,
     )
     if not self._streaming_active:
         return None
@@ -2710,6 +2781,14 @@ async def _dtls_serve_loop_session_end(
                 _lived,
                 ps._session_end_reason,
                 ps._camera_close_run,
+            )
+        elif _silent:
+            _LOGGER.info(
+                "DTLS serve: session for %s brought nothing in %.0fs (%s)"
+                " - reopening once without a wait",
+                self.device_id,
+                _lived,
+                ps._session_end_reason,
             )
         return None
     _LOGGER.log(

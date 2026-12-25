@@ -284,7 +284,23 @@ after delivering video and living at least 10 s is not a failure: the serve
 reopens it at once (logged as "camera ... closed its session"), up to three in a
 row. Up to 1.5.15 an A000088 viewed from outside its network did that to about
 one session in three, 19.5-20.4 s after the handshake, for want of the
-nomination described above. Failed opens are paced on one backoff from 15 s up to 600 s,
+nomination described above.
+
+Now and then an A000088 connects and then sends nothing at all, neither picture
+nor sound; left alone it closes that session 21 s after connect. In two days of
+one Home Assistant's log (111 sessions of three cameras) two were like that; the
+other 109 had their first picture 0.2-0.8 s (96) or 3.2-3.8 s (13) after connect,
+the late ones being those that lost a data channel packet (it is sent again
+after 3 s). The serve ends a session that has brought no packet in 8 s, and the
+first one in a row is reopened without the 30 s wait, still
+`AIDOT_DTLS_RETRY_GATE_S` after its open began. It counts as a failed session,
+so a camera that does it again is paced as above. The log line is "brought
+nothing in ..." and says what became of the data channel. Why the camera does it
+is not known: in both logged cases the channel had opened and the request for
+live video had been sent. A session with sound and no picture is not this case;
+`AIDOT_DTLS_VIDEO_GRACE_S` covers it.
+
+Failed opens are paced on one backoff from 15 s up to 600 s,
 540-600 s at the cap; a camera the cloud reports offline waits the 600 s at
 once, ending early once it is back. A not-ready answer (encoder still cold)
 first gets four quick 3 s retries. After an open whose ICE never
