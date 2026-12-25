@@ -7,6 +7,27 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ## [Unreleased]
 
 ### Fixed
+- **An A000088 session that never sends anything no longer costs a viewer
+  about 55 s.** Now and then the camera connects and sends neither picture nor
+  sound (2 of 111 sessions in two days of one Home Assistant's log). The library
+  waited for the camera to close it, 21 s after connect, and then 30 s more as
+  after any failed session. It now ends a session that has brought no packet in
+  8 s and opens the next one 15 s after the first began, so the picture should
+  be there about 18 s after the view was opened. Healthy sessions in that log
+  had their first picture within 3.8 s. This applies to the first such session
+  in a row; a camera that does it again is paced as before. The stream is also
+  no longer reported ready while nothing has arrived. The log line says what
+  became of the data channel, since why the camera does this is not known. Not
+  yet tried on a camera.
+- **A night recording off an A001064's card comes with its sound.** The camera
+  sends such a recording four times faster than it was made and its sound in
+  real time, and stops when the picture has run out: a quarter of the sound came
+  through. `async_open_sd_playback(..., whole_sound=True)` with a `.ts` target
+  goes back for the rest, and passes on only what is new. @@NIGHT@@ It
+  takes about a minute, as a daytime recording does, where it took 15 s; a
+  recording sent in real time is fetched as before. The first 2 to 8 s stay
+  without sound, as the camera sends none there, and there are short gaps in the
+  last 10 s. `session.gathering_sound` is True meanwhile.
 - **A battery camera's first picture survives a hole in its opening burst.** An
   A001513 normally shows a picture 6 to 8 s after it is opened, and now and then
   took about 14 s: part of the first keyframe was missing, so the viewer waited
@@ -37,18 +58,6 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ### Added
 - **A session that lost video packets says how many**, how many came after
   asking and how many were given up, in one line as it ends.
-- **An A000088 session that never sends anything no longer costs a viewer
-  about 55 s.** Now and then the camera connects and sends neither picture nor
-  sound (2 of 111 sessions in two days of one Home Assistant's log). The library
-  waited for the camera to close it, 21 s after connect, and then 30 s more as
-  after any failed session. It now ends a session that has brought no packet in
-  8 s and opens the next one 15 s after the first began, so the picture should
-  be there about 18 s after the view was opened. Healthy sessions in that log
-  had their first picture within 3.8 s. This applies to the first such session
-  in a row; a camera that does it again is paced as before. The stream is also
-  no longer reported ready while nothing has arrived. The log line says what
-  became of the data channel, since why the camera does this is not known. Not
-  yet tried on a camera.
 - **A camera's answer to another client is no longer taken for ours.** Two
   clients on one AiDot account get a camera's answers on the same topic, and an
   open took any that named its camera. It now refuses a `webrtcResp`, an ICE

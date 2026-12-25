@@ -1463,7 +1463,7 @@ class _MediaHold:
     _what = "SD playback"
     _cost = "the clip has a gap after its opening"
 
-    def __init__(self, limit: int = 0) -> None:
+    def __init__(self, limit: int = 0, *, whole_sound: bool = False) -> None:
         self._held: "Optional[list]" = []
         self._released = False
         self._limit = limit or _MEDIA_HOLD_MAX
@@ -1474,7 +1474,7 @@ class _MediaHold:
         # (sd_playback.PlaybackClock); its end mark ends the recording.
         from .sd_playback import PlaybackClock
 
-        self.clock = PlaybackClock()
+        self.clock = PlaybackClock(whole_sound=whole_sound)
 
     def _repeat(self, pkt: bytes, port: int) -> bool:
         """Is ``pkt`` an RTP packet this hold has already passed on?"""
@@ -1500,10 +1500,10 @@ class _MediaHold:
     def pending_flush(self) -> bool:
         return self._released and self._held is not None
 
-    def _unwanted(self, pkt: bytes, port: int, log) -> bool:
-        """Is ``pkt`` one the serve must not get, held or not?"""
+    def _for_serve(self, pkt: bytes, port: int, log) -> "Optional[bytes]":
+        """``pkt`` as the serve gets it, held or not; None if it must not."""
         was_ended = self.clock.ended
-        if self.clock.observe(pkt):
+        if self.clock.end_mark(pkt):
             # After its last frame the camera marks packets as the end of the
             # recording; there is nothing more of it to serve.
             if not was_ended and log is not None:
@@ -1511,7 +1511,7 @@ class _MediaHold:
                     log("bridge: the camera marked the end of the recording")
                 except Exception:
                     pass
-            return True
+            return None
         if self._repeat(pkt, port):
             self.duplicates += 1
             if self.duplicates == 1 and log is not None:
@@ -1519,15 +1519,17 @@ class _MediaHold:
                     log("bridge: dropping RTP packets that arrive twice")
                 except Exception:
                     pass
-            return True
-        return False
+            return None
+        return self.clock.stitch(pkt)
 
     def _overflow(self, item) -> None:
         self.dropped += 1
 
     def send(self, sock, pkt: bytes, port: int, *, pace=None, log=None) -> None:
-        if self._unwanted(pkt, port, log):
+        served = self._for_serve(pkt, port, log)
+        if served is None:
             return
+        pkt = served
         if self._held is not None:
             if not self._released:
                 if len(self._held) < self._limit:
@@ -1592,8 +1594,8 @@ class _LiveMediaHold(_MediaHold):
     def __init__(self, limit: int = 0) -> None:
         super().__init__(limit or _LIVE_HOLD_MAX)
 
-    def _unwanted(self, pkt: bytes, port: int, log) -> bool:
-        return False
+    def _for_serve(self, pkt: bytes, port: int, log) -> "Optional[bytes]":
+        return pkt
 
     def _overflow(self, item) -> None:
         self.dropped += len(self._held)
@@ -1617,7 +1619,9 @@ def _new_media_hold(sd_playback) -> _MediaHold:
     packet, and everything in between was lost without a trace: it is after
     the point where losses are counted and before the publisher starts to.
     """
-    return _MediaHold() if sd_playback is not None else _LiveMediaHold()
+    if sd_playback is None:
+        return _LiveMediaHold()
+    return _MediaHold(whole_sound=getattr(sd_playback, "whole_sound", False))
 
 
 #: How many SSRC windows one bridge's duplicate filter keeps; past this the

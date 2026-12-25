@@ -987,11 +987,21 @@ marks the end of the recording. The library reads it off each packet (it is in
 the clear under SRTP) and moves the written `.ts` onto that clock when the
 session stops; `playback_ended` reports the end mark (1.0.0rc65).
 
-**Known limitation:** the sound after about the first quarter of such a clip is
-never sent to this library. The AiDot app plays these with continuous sound,
-so the camera paces the app's sessions some other way; transport-cc feedback,
-a REMB cap and the iOS client class were each tried without effect (details in
-the CHANGELOG under 1.0.0rc65 and rc66).
+**Such a clip's sound is had by going back for it** (`whole_sound=True` with a
+`.ts` `output_path`, since 1.7.0). In one pass only its first quarter is sent.
+A seek starts picture and sound again: over 38 of them on an A001064
+(2026-12-24, 60 s clips) the picture landed on the last keyframe at or before
+the time asked for (one every 4 s) and the sound started 2.05-2.09 s after that
+keyframe. Once the camera has reached the end it ignores a seek. So each time
+the picture comes within 3.5 s of the length the camera gave, the session seeks
+to the last keyframe whose sound joins what it has, and the bridge passes on only what no
+earlier pass brought (`PlaybackClock.stitch`). @@MEASURED@@
+Passes near the end bring less and less and leave short holes there. The first
+seconds have no sound either way: the camera's first pass starts it 4-8 s in.
+`gathering_sound` on the session is True meanwhile, and `playback_ended` only
+once it is done. Without `whole_sound` a playback is as before. Pacing the
+camera instead was tried without effect (transport-cc feedback, a REMB cap, the
+iOS client class; CHANGELOG 1.0.0rc65 and rc66).
 
 **The `.ts` of a recording played back over SDES carries the G.711 audio as an
 unlabelled data stream**, not an audio track, so a player sees video only. A

@@ -29,15 +29,20 @@ The reply (0x31b) is read the way the app's handler reads it:
     off 12  8B    the record's STimeDay, echoed
 """
 
+import asyncio
 import dataclasses
 import datetime
+import logging
 import struct
-from typing import Any, NamedTuple, Optional
+import time
+from typing import Any, Callable, NamedTuple, Optional
 
 from .constants import (
     IOTYPE_USER_IPCAM_RECORD_PLAYCONTROL,
     IOTYPE_USER_IPCAM_RECORD_PLAYCONTROL_RESP,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 #: Short names for the playback command ids, for the sdes_open and
 #: webrtc_open callers; this module uses the IOTYPE_* names.
@@ -85,6 +90,8 @@ class SdPlaybackStart:
     #: pause, resume and seek (they name the same record and channel).
     record: Any = None
     sd_channel: int = 1
+    #: Go back for the sound a recording sent too fast leaves out.
+    whole_sound: bool = False
 
 
 class PlaycontrolReply(NamedTuple):
@@ -269,6 +276,7 @@ class _CameraSdPlaybackMixin:
         status_callback: Any = None,
         timeout: float = 45.0,
         sd_channel: int = 1,
+        whole_sound: bool = False,
     ) -> Any:
         """Open a session that plays ``record`` instead of the live view.
 
@@ -286,6 +294,13 @@ class _CameraSdPlaybackMixin:
         taken raw into the MPEG-TS recorder; there is no ``on_frame`` decode or
         serve). Played live on all three models (2026-10-27): the A001064 and
         the A001513 over SDES, the A000088 over DTLS.
+
+        ``whole_sound`` is for a recording the camera sends faster than it was
+        made (an A001064's from the night: its 60 s in 15 s, with a quarter of
+        its sound). With a ``.ts`` ``output_path`` on an SDES camera the
+        session then goes back for the rest of the sound, and
+        ``playback_ended`` is True only once it is done, after about a minute.
+        A recording sent in real time takes no longer than without it.
 
         The session is not kept alive or reopened: a recording that ends or
         drops is reopened by calling this again. It needs the camera's one
@@ -309,6 +324,7 @@ class _CameraSdPlaybackMixin:
             request=playcontrol_payload(PLAY_START, record, sd_channel=sd_channel),
             record=record,
             sd_channel=sd_channel,
+            whole_sound=whole_sound and str(output_path or "").endswith(".ts"),
         )
         return await self.async_open_webrtc_stream(
             on_frame,
@@ -433,32 +449,171 @@ def frame_time_ms(value: "Optional[bytes]") -> "Optional[int]":
     return int.from_bytes(value[3:11], "big")
 
 
+class _Pass:
+    """One uninterrupted stretch of a stream: from the start, or from a seek."""
+
+    def __init__(self, first_seq: int, floor_ms: int) -> None:
+        self.first_seq = first_seq
+        self.floor_ms = floor_ms  # what earlier passes have brought already
+        self.newest_seq = first_seq
+        self.newest_ts = 0
+        self.newest_ms = 0
+        #: What is added to this pass's sequence numbers and timestamps; None
+        #: until something of it is new.
+        self.shift: "Optional[tuple[int, int]]" = None
+
+
+def _signed16(d: int) -> int:
+    d &= 0xFFFF
+    return d - 0x10000 if d >= 0x8000 else d
+
+
 class PlaybackClock:
-    """Pairs each stream's RTP timestamps with the recording's own time.
+    """The recording's own time on each stream, and one stream out of several
+    passes over the recording.
 
     Fed every packet the playback forwards; keeps one (rtp timestamp, ms)
     pair per change of recording time, per payload type. ``ended`` turns
     True on the first end-of-recording mark. ``timing()`` is what
     ``retime_playback_ts`` needs.
+
+    After a seek the camera goes back in the recording while its sequence
+    numbers and timestamps run on. With ``whole_sound``, ``stitch`` passes on
+    only what no earlier pass brought, numbered and stamped to follow it;
+    without it a caller's own seek is served as the camera sends it.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        now: "Callable[[], float]" = time.monotonic,
+        *,
+        whole_sound: bool = False,
+    ) -> None:
+        self._whole_sound = whole_sound
         self._pairs: "dict[int, list[tuple[int, int]]]" = {}
+        self._passes: "dict[int, list[_Pass]]" = {}
+        self._last_out: "dict[int, tuple[int, int, int]]" = {}  # seq, ts, ms
+        self._now = now
         self.ended = False
+        #: Per kind: the latest recording time passed on.
+        self.heads: "dict[str, int]" = {}
+        #: Recording times at which a decoder can start, from the first pass.
+        self.keyframes: "list[int]" = []
+        #: Where the video of the latest pass is, and when its last packet came.
+        self.video_at: "Optional[int]" = None
+        self.video_came = 0.0
+        #: How many seeks the video has landed from.
+        self.landings = 0
+        #: (recording time, arrival) of the first and last video of pass one.
+        self._video_span: "Optional[list[tuple[int, float]]]" = None
 
     def observe(self, pkt: bytes) -> bool:
         """Note ``pkt``; True if it is an end-of-recording packet (forward
         nothing of those: the recording is over)."""
+        if self.end_mark(pkt):
+            return True
+        self.stitch(pkt)
+        return False
+
+    def end_mark(self, pkt: bytes) -> bool:
+        """Whether ``pkt`` marks the end of the recording; noted if so."""
+        ms = frame_time_ms(rtp_extension(pkt, EXT_FRAME_TIME_ID))
+        if ms != FRAME_TIME_END:
+            return False
+        self.ended = True
+        return True
+
+    def stitch(self, pkt: bytes) -> "Optional[bytes]":
+        """``pkt`` as it is to be forwarded, or None: an earlier pass over the
+        recording brought it already."""
         ms = frame_time_ms(rtp_extension(pkt, EXT_FRAME_TIME_ID))
         if ms is None:
-            return False
-        if ms == FRAME_TIME_END:
-            self.ended = True
-            return True
-        pairs = self._pairs.setdefault(pkt[1] & 0x7F, [])
+            return pkt
+        pt = pkt[1] & 0x7F
+        seq, ts = struct.unpack_from("!HI", pkt, 2)
+        passes = self._passes.setdefault(pt, [])
+        newest = passes[-1] if passes else None
+        if newest is None or (self._whole_sound and self._landed(newest, pt, pkt, ms)):
+            newest = _Pass(seq, self._last_out[pt][2] if newest else -1)
+            passes.append(newest)
+        if _signed16(seq - newest.newest_seq) >= 0:
+            newest.newest_seq, newest.newest_ts, newest.newest_ms = seq, ts, ms
+        # A packet sent again late belongs to the pass it was first sent in.
+        of = next(
+            (p for p in reversed(passes) if _signed16(seq - p.first_seq) >= 0),
+            passes[0],
+        )
+        kind = "audio" if pt in _AUDIO_CLOCKS else "video"
+        if kind == "video":
+            self.landings = len(passes) - 1
+            # A late packet of an earlier pass says nothing of where this one is.
+            if of is newest:
+                self._saw_video(ms, first_pass=len(passes) == 1, pkt=pkt)
+        if ms <= of.floor_ms:
+            return None
+        if of is not passes[0]:
+            if of.shift is None:
+                last_seq, last_ts, last_ms = self._last_out[pt]
+                step = round((ms - last_ms) * self._ticks_per_ms(pt))
+                of.shift = last_seq + 1 - seq, last_ts + step - ts
+            seq = (seq + of.shift[0]) & 0xFFFF
+            ts = (ts + of.shift[1]) & 0xFFFFFFFF
+            pkt = pkt[:2] + struct.pack("!HI", seq, ts) + pkt[8:]
+        last = self._last_out.get(pt)
+        if last is None or _signed16(seq - last[0]) > 0:
+            self._last_out[pt] = seq, ts, max(ms, last[2] if last else ms)
+        self.heads[kind] = max(ms, self.heads.get(kind, ms))
+        pairs = self._pairs.setdefault(pt, [])
         if not pairs or pairs[-1][1] != ms:
-            pairs.append((int.from_bytes(pkt[4:8], "big"), ms))
-        return False
+            pairs.append((ts, ms))
+        return pkt
+
+    @staticmethod
+    def _landed(newest: _Pass, pt: int, pkt: bytes, ms: int) -> bool:
+        """Whether a seek landed between ``newest``'s last packet and this one:
+        a later packet that is back in the recording (one out of order is
+        earlier in both), or whose sound is further on than its timestamp."""
+        seq, ts = struct.unpack_from("!HI", pkt, 2)
+        if _signed16(seq - newest.newest_seq) <= 0:
+            return False
+        if ms < newest.newest_ms:
+            return True
+        clock = _AUDIO_CLOCKS.get(pt)
+        if clock is None:
+            return False
+        stamped = ((ts - newest.newest_ts) & 0xFFFFFFFF) * 1000 / clock
+        return ms - newest.newest_ms - stamped > 20
+
+    def _saw_video(self, ms: int, *, first_pass: bool, pkt: bytes) -> None:
+        now = self._now()
+        self.video_at, self.video_came = ms, now
+        if not first_pass:
+            return
+        if self._video_span is None:
+            self._video_span = [(ms, now), (ms, now)]
+        elif ms > self._video_span[1][0]:
+            self._video_span[1] = ms, now
+        if (not self.keyframes or ms > self.keyframes[-1]) and _opens_a_picture(
+            rtp_payload(pkt)
+        ):
+            self.keyframes.append(ms)
+
+    def _ticks_per_ms(self, pt: int) -> float:
+        """RTP ticks per ms of recording, as the first pass had them."""
+        pairs = self._pairs[pt]
+        (r0, m0), (r1, m1) = pairs[0], pairs[-1]
+        if m1 > m0:
+            return ((r1 - r0) & 0xFFFFFFFF) / (m1 - m0)
+        return _AUDIO_CLOCKS.get(pt, 90000) / 1000
+
+    @property
+    def video_speed(self) -> float:
+        """How many times faster than it was recorded the first pass's video
+        came; 0.0 while that cannot be told."""
+        if self._video_span is None:
+            return 0.0
+        (m0, t0), (m1, t1) = self._video_span
+        return (m1 - m0) / 1000 / (t1 - t0) if t1 - t0 > 1.0 else 0.0
 
     def timing(self) -> "dict[str, tuple[float, float]]":
         """Per stream kind (``"video"``, ``"audio"``): (scale, start_s) - each
@@ -487,6 +642,136 @@ class PlaybackClock:
         return out
 
 
+# --- The sound of a recording sent faster than real time ---------------------
+#
+# The camera sends such a recording's sound in real time and stops it when the
+# video, four times as fast, has run out: a quarter of it arrives. A seek starts
+# both again. Measured on an A001064 over 38 seeks (2026-12-24, 60 s clips made
+# at 5 fps): the video lands on the last keyframe at or before the time asked
+# for, and the sound starts 2.05-2.09 s after that keyframe, always. So the rest
+# of the sound is had by seeking, each time the video is about to run out, to the
+# last keyframe whose sound joins what is there.
+
+#: How long after the keyframe a seek lands on the camera's sound starts.
+SEEK_SOUND_LAG_MS = 2100
+#: A pass that would bring less new sound than this is not made.
+_MIN_GAIN_MS = 400
+#: What is left without sound when no more passes are made.
+_SOUND_SHORT_MS = 1500
+
+
+def next_sound_seek(
+    keyframes: "list[int]", sound_ms: int, end_ms: int, speed: float
+) -> "Optional[int]":
+    """The keyframe to seek to for the sound after ``sound_ms``, or None when
+    what is left is not worth a pass. ``speed`` is how many times faster than
+    real time the video comes."""
+    if speed <= 1.5 or end_ms - sound_ms < _SOUND_SHORT_MS:
+        return None
+
+    def reach(key: int) -> float:
+        return key + SEEK_SOUND_LAG_MS + (end_ms - key) / speed
+
+    joins = [k for k in keyframes if k + SEEK_SOUND_LAG_MS <= sound_ms]
+    if joins and reach(joins[-1]) >= sound_ms + _MIN_GAIN_MS:
+        return joins[-1]
+    # Near the end a pass that joins ends before it brings anything new: the
+    # next keyframe leaves a gap and still has some.
+    for key in keyframes:
+        starts = key + SEEK_SOUND_LAG_MS
+        if starts > sound_ms:
+            gain = min(reach(key), end_ms) - starts
+            return key if gain >= _MIN_GAIN_MS else None
+    return None
+
+
+#: How long before a recording's end to go back. The camera ignores a seek once
+#: it has reached the end (measured 2026-12-24: two of two), and the picture can
+#: run out up to 1.5 s before the length the camera gives.
+_TURN_MS = 3500
+#: Video this long gone quiet has run out, for a camera that marks no end.
+_VIDEO_QUIET_S = 1.5
+#: How long a seek's first video may take, and all the passes together.
+_LANDING_S = 6.0
+WHOLE_SOUND_LIMIT_S = 100.0
+
+
+async def gather_sound(
+    seek: "Callable[[int], Any]",
+    clock: "PlaybackClock",
+    start_ms: int,
+    length_s: "Callable[[], int]",
+    *,
+    device_id: Any = "?",
+    limit_s: float = WHOLE_SOUND_LIMIT_S,
+    poll_s: float = 0.05,
+) -> int:
+    """Seek until ``clock`` has the recording's sound as far as it can be had;
+    how many seeks it took.
+
+    ``seek`` sends one seek (seconds from the record's start, ``start_ms``) and
+    returns the camera's reply; ``length_s`` gives the recording's length, 0
+    while the camera has not said. Returns at the end of a recording sent in
+    real time without a seek: all of its sound came with it.
+    """
+    began = time.monotonic()
+    seeks, landings, last_key = 0, 0, -1
+    sought_at: "Optional[float]" = None
+    while time.monotonic() - began < limit_s:
+        await asyncio.sleep(poll_s)
+        now = time.monotonic()
+        if sought_at is not None:
+            if clock.landings > landings:
+                sought_at = None  # this pass is under way
+                _LOGGER.debug(
+                    "camera %s: SD playback: landed at %d ms",
+                    device_id,
+                    clock.video_at - clock.keyframes[0],
+                )
+            elif now - sought_at > _LANDING_S:
+                break  # the camera did not go back
+            continue
+        if clock.video_at is None or not clock.keyframes:
+            continue
+        if clock.ended or now - clock.video_came > _VIDEO_QUIET_S:
+            break  # there is no going back from the end
+        sound_ms, length_ms = clock.heads.get("audio"), length_s() * 1000
+        turn_ms = clock.keyframes[0] + length_ms - _TURN_MS
+        if sound_ms is None or not length_ms or clock.video_at < turn_ms:
+            continue
+        # A keyframe gone back to once has nothing more to give.
+        keys = [k for k in clock.keyframes if k > last_key]
+        key = next_sound_seek(keys, sound_ms, turn_ms, clock.video_speed)
+        if key is None:
+            continue  # nothing more to go back for: this pass runs to the end
+        _LOGGER.debug(
+            "camera %s: SD playback: sound to %d ms, video at %d: back to the"
+            " keyframe at %d (after the first)",
+            device_id,
+            *(t - clock.keyframes[0] for t in (sound_ms, clock.video_at, key)),
+        )
+        landings, sought_at, last_key = clock.landings, time.monotonic(), key
+        seeks += 1
+        # Whole seconds, rounded up: the camera lands at or before them.
+        await seek(max(0, -((start_ms - key) // 1000)))
+    if seeks:
+        first = clock.keyframes[0]
+        _LOGGER.info(
+            "camera %s: SD playback: sound up to %.0f of %d s, in %d more passes",
+            device_id,
+            (clock.heads["audio"] - first) / 1000,
+            length_s(),
+            seeks,
+        )
+    return seeks
+
+
+def record_start_ms(record: Any) -> int:
+    """The Unix time in ms a recording's list entry gives (UTC)."""
+    start = datetime.datetime(*_record_ymdhms(record), tzinfo=datetime.UTC)
+    return int(start.timestamp() * 1000)
+
+
 def retime_argv(
     binary: str, src: str, dst: str, timing: "dict[str, tuple[float, float]]"
 ) -> "list[str]":
@@ -501,7 +786,9 @@ def retime_argv(
         return f"setts=pts={at('PTS')}:dts={at('DTS')}"
 
     argv = [binary, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
-    argv += ["-i", src, "-map", "0", "-c", "copy"]
+    # Sound had by seeking comes after all of the video: sort it back in,
+    # however far apart they are.
+    argv += ["-i", src, "-map", "0", "-c", "copy", "-max_interleave_delta", "0"]
     if "video" in timing:
         argv += ["-bsf:v", setts(*timing["video"])]
     if "audio" in timing:
@@ -577,6 +864,30 @@ def answer_h265_pt(sdp: str) -> "Optional[int]":
             if head.isdigit():
                 return int(head)
     return None
+
+
+def rtp_payload(pkt: bytes) -> bytes:
+    """The payload of RTP packet ``pkt``: b"" if it has none."""
+    off = 12 + 4 * (pkt[0] & 0x0F)
+    if pkt[0] & 0x10:
+        if len(pkt) < off + 4:
+            return b""
+        off += 4 + 4 * int.from_bytes(pkt[off + 2 : off + 4], "big")
+    return pkt[off:]
+
+
+def _opens_a_picture(payload: bytes) -> bool:
+    """Whether an H264 or H265 RTP payload is where a decoder can start."""
+    if starts_h265_stream(payload):
+        return True
+    if len(payload) < 4:
+        return False
+    t = payload[0] & 0x1F  # an H265 header's low bits never read as 5 or 7
+    if t == 24:
+        t = payload[3] & 0x1F
+    elif t == 28:
+        t = payload[1] & 0x1F if payload[1] & 0x80 else 0
+    return t in (5, 7)
 
 
 def _h265_header_ok(b0: int, b1: int) -> bool:

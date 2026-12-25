@@ -50,6 +50,11 @@ def _end_talk(state: dict) -> None:
     state["spk_eligible_ts"] = None
 
 
+#: RFC 3550 6.6, for one source; with a reason, since ffmpeg takes nothing
+#: under 12 bytes.
+_RTCP_BYE = b"\x81\xcb\x00\x02\x00\x00\x00\x00\x03end"
+
+
 class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
     """Active SDES-SRTP stream session managed by an ffmpeg subprocess.
 
@@ -164,6 +169,11 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         # stop() moves onto that clock.
         self._playback_clock = playback_clock
         self._playback_output = playback_output
+        #: Goes back for the rest of a recording's sound (gather_sound).
+        self._sound_task: "Optional[asyncio.Task]" = None
+        self._sound_gathering = asyncio.Event()
+        if playback_clock is not None and getattr(playback, "whole_sound", False):
+            self._sound_task = asyncio.ensure_future(self._gather_sound())
         # An MP4/QuickTime recording: the MPEG-TS ffmpeg writes beside the
         # target, and the target. stop() copies the one into the other last,
         # once the camera is let go (recording.convert_capture).
@@ -287,8 +297,17 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         """True once the camera has marked the end of the recording this
         session plays (False for live, and before the end)."""
         # Either signal: the all-ones frame time on the media, or PLAY_END.
+        # Each pass for more sound ends with both: only the last one counts.
+        if self._sound_task is not None and not self._sound_task.done():
+            return False
         clock = self._playback_clock
         return bool(clock is not None and clock.ended) or super().playback_ended
+
+    @property
+    def gathering_sound(self) -> bool:
+        """True while ``whole_sound`` is going back over a recording for the
+        sound the first pass left out: the picture is had, the end not yet."""
+        return self._sound_gathering.is_set() and not self.playback_ended
 
     def media_stats(self) -> dict:
         """Snapshot of media actually forwarded to ffmpeg by the bridge.
@@ -450,6 +469,47 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             await asyncio.sleep(0.5)
         return self._proc.returncode
 
+    async def _gather_sound(self) -> None:
+        """Go back for the sound the first pass over a recording left out."""
+        from .sd_playback import (
+            WHOLE_SOUND_LIMIT_S,
+            decode_playcontrol_reply,
+            gather_sound,
+            record_start_ms,
+        )
+
+        clock = self._playback_clock
+
+        async def seek(offset_s: int) -> None:
+            self._sound_gathering.set()
+            await self.async_sd_seek(offset_s)
+
+        async def ask_length() -> None:
+            resp = await self.playback_reply(WHOLE_SOUND_LIMIT_S)
+            said = decode_playcontrol_reply(bytes(resp.payload)) if resp else None
+            length[0] = said.clip_seconds if said else 0
+
+        length = [0]
+        asking = asyncio.ensure_future(ask_length())
+        try:
+            await gather_sound(
+                seek,
+                clock,
+                record_start_ms(self._sd_playback.record),
+                lambda: length[0],
+                device_id=self._device_id,
+            )
+        except Exception:
+            _LOGGER.warning(
+                "camera %s: the rest of a recording's sound could not be had",
+                self._device_id,
+                exc_info=True,
+            )
+        finally:
+            asking.cancel()
+            # Whatever ended it, the recording is over.
+            clock.ended = True
+
     async def _retime_playback(self) -> None:
         """Move a played recording's .ts onto the recording's own clock.
 
@@ -506,7 +566,31 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             ", ".join(f"{k} x{s:.2f} from +{o:.1f}s" for k, (s, o) in timing.items()),
         )
 
+    async def _end_playback_writer(self) -> None:
+        """Let ffmpeg finish the file of a played recording: an RTCP BYE on
+        each of its streams is the end of its input.
+
+        It answers a SIGTERM only at the next packet, and after a recording's
+        end there is none: it was killed 5 s later, and lost what its muxer
+        still held, up to 10 s of sound with no picture to sort it by."""
+        import socket
+
+        try:
+            with open(self._sdp_path) as f:
+                ports = [int(ln.split()[1]) for ln in f if ln.startswith("m=")]
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                for port in ports:
+                    sock.sendto(_RTCP_BYE, ("127.0.0.1", port))
+        except (OSError, ValueError, IndexError):
+            return  # stopped as any other session is
+        for _ in range(40):
+            if self._proc.poll() is not None:
+                return
+            await asyncio.sleep(0.05)
+
     async def _stop_once(self) -> None:
+        if self._sound_task is not None:
+            self._sound_task.cancel()
         if self._talk_state is not None:
             # Ask the bridge to close the camera speaker, then give it a brief
             # window to emit SPEAKERSTOP(849) on the still-live SCTP channel BEFORE
@@ -554,6 +638,8 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         # the bridge thread's observe loop never races a look at a stale False
         # if it polls the exit code immediately after terminate()/kill().
         self._teardown_requested[0] = True
+        if self._sd_playback is not None:
+            await self._end_playback_writer()
         self._proc.terminate()
         _stop_loop = asyncio.get_running_loop()
         try:
