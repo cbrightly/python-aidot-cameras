@@ -6,6 +6,17 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Added
+- **A card recording can be watched while it is fetched.**
+  `async_open_sd_playback(..., growing=True)` with a `.ts` target writes a file
+  that can be read from the start at any time: picture and AAC sound side by side
+  on the recording's own clock, where an SDES camera's file was put on it only
+  at the end and its sound was a data stream no player reads. On an A001064 a
+  60 s clip could be read from 6 s after the open on, and from then grew about as
+  fast as it plays, by day and by night. Without
+  `growing` the file is as before. A DTLS camera's (A000088) always was like
+  that.
+
 ## [1.7.0]
 
 **What you will notice:** a battery camera on weak Wi-Fi shows its first picture

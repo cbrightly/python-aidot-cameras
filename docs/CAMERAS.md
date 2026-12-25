@@ -1035,7 +1035,22 @@ timestamp, with silence in its holes: copying the bytes straight through left
 the sound 1.2 s ahead of the picture over a 25 s clip (A001064, 2026-10-27).
 A live recording to `.ts` carries AAC on either transport - over SDES the
 bridge encodes it, as it does for MP4 and MOV - so only playback, whose audio
-timing that data stream holds, is left in this shape.
+timing that data stream holds, is left in this shape, unless it is opened with
+`growing=True`.
+
+**A recording can be watched while it is written** (`growing=True` with a `.ts`
+`output_path`, since 1.8.0). Otherwise an SDES recording's file is put on its
+own clock only when the session stops. With `growing` the bridge stamps every
+packet with its recording time on the way to ffmpeg (`RecordingFeed`), and
+ffmpeg encodes the sound and puts it beside its picture as it comes, silence
+where there is none. The file is only ever added to, and can be read from the
+start at any time. A recording's sound is sent in real time, by day and by
+night, so the file grows about as fast as it plays. On an A001064 (2026-12-25)
+a daytime clip of 60 s was written about 3 s behind real time throughout, and a
+night clip, for whose sound the session goes back, never more than 6 s behind;
+both could be read from 6 s after the open on. A recording the camera
+sends without any sound gets silence once none has come for 4 s. A DTLS camera's
+file is like that already.
 
 ## Local (LAN-direct) streaming
 

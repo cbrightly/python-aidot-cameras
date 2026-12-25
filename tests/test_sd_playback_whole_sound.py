@@ -22,7 +22,7 @@ from aidot_cameras.camera import sd_playback as sp
 from aidot_cameras.camera.client import _build_sdes_serve_cmd
 from aidot_cameras.camera.sd_events import SdEvent
 from aidot_cameras.camera.sdes import SdesSession
-from aidot_cameras.camera.sdes_open import _MediaHold
+from aidot_cameras.camera.sdes_open import _alloc_ffmpeg_rx_ports, _MediaHold
 from tests.test_sd_playback_clock import _rtp
 
 RECORD = SdEvent(2026, 12, 24, 6, 0, 0, 1, 1, 0)
@@ -283,12 +283,7 @@ def test_which_keyframe_the_next_pass_starts_from(sound_ms, expected):
 def test_sound_after_the_last_picture_is_in_the_file_when_it_is_stopped(tmp_path):
     """The command the open runs, stopped as a session is: 12 s of sound alone.
     ffmpeg had to be killed, and the last 10 s of it were lost."""
-    socks = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
-    for s in socks:
-        s.bind(("127.0.0.1", 0))
-    vport, aport = (s.getsockname()[1] for s in socks)
-    for s in socks:
-        s.close()
+    vport, aport = _alloc_ffmpeg_rx_ports()
     sdp, ts = tmp_path / "a.sdp", tmp_path / "a.ts"
     sdp.write_text(
         "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=-\nc=IN IP4 127.0.0.1\nt=0 0\n"

@@ -1463,7 +1463,9 @@ class _MediaHold:
     _what = "SD playback"
     _cost = "the clip has a gap after its opening"
 
-    def __init__(self, limit: int = 0, *, whole_sound: bool = False) -> None:
+    def __init__(
+        self, limit: int = 0, *, whole_sound: bool = False, growing: bool = False
+    ) -> None:
         self._held: "Optional[list]" = []
         self._released = False
         self._limit = limit or _MEDIA_HOLD_MAX
@@ -1472,8 +1474,9 @@ class _MediaHold:
         self._seen: "dict" = {}
         # The recording's own clock, from each packet's frame-time extension
         # (sd_playback.PlaybackClock); its end mark ends the recording.
-        from .sd_playback import PlaybackClock
+        from .sd_playback import PlaybackClock, RecordingFeed
 
+        self.feed = RecordingFeed() if growing else None
         self.clock = PlaybackClock(whole_sound=whole_sound)
 
     def _repeat(self, pkt: bytes, port: int) -> bool:
@@ -1529,7 +1532,13 @@ class _MediaHold:
         served = self._for_serve(pkt, port, log)
         if served is None:
             return
-        pkt = served
+        if self.feed is None:
+            self._pass_on(sock, served, port, pace, log)
+            return
+        for out, to in self.feed.take(served, port):
+            self._pass_on(sock, out, to, pace, log)
+
+    def _pass_on(self, sock, pkt: bytes, port: int, pace, log) -> None:
         if self._held is not None:
             if not self._released:
                 if len(self._held) < self._limit:
@@ -1621,7 +1630,10 @@ def _new_media_hold(sd_playback) -> _MediaHold:
     """
     if sd_playback is None:
         return _LiveMediaHold()
-    return _MediaHold(whole_sound=getattr(sd_playback, "whole_sound", False))
+    return _MediaHold(
+        whole_sound=getattr(sd_playback, "whole_sound", False),
+        growing=getattr(sd_playback, "growing", False),
+    )
 
 
 #: How many SSRC windows one bridge's duplicate filter keeps; past this the
@@ -9462,6 +9474,7 @@ class _SdesOpenMixin:
             ),
             # A recording's first seconds are the clip, not probe overhead.
             keep_probe_packets=ps.sd_playback is not None,
+            growing=getattr(ps.sd_playback, "growing", False),
             capture_audio_aac=_recording_audio_is_encoded(
                 _record_to, _capture, ps.sd_playback
             ),
@@ -9509,6 +9522,10 @@ class _SdesOpenMixin:
                     "_open_sdes_stream_impl",
                     exc_info=True,
                 )
+        if _media_hold.feed is not None:
+            # Where silence goes if the recording has no sound; ffmpeg takes
+            # the first payload type its SDP names.
+            _media_hold.feed.silence = _lo_audio_port, _keep_a or 0
         _direct_audio = bool(_serve_audio and _keep_a is not None)
         _direct_timeout = _resolve_serve_input_timeout_s(
             bool(getattr(self, "is_battery_camera", False))
@@ -9778,7 +9795,12 @@ class _SdesOpenMixin:
             playback_end_waiter=_sd_end_waiter,
             playback=ps.sd_playback,
             playback_clock=_media_hold.clock if ps.sd_playback is not None else None,
-            playback_output=_record_to if ps.sd_playback is not None else None,
+            # Put on the recording's clock at the stop, unless it was on the way.
+            playback_output=(
+                _record_to
+                if ps.sd_playback is not None and not ps.sd_playback.growing
+                else None
+            ),
             recording_capture=_capture,
             recording_output=output_path if _capture is not None else None,
         )

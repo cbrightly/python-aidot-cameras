@@ -92,6 +92,8 @@ class SdPlaybackStart:
     sd_channel: int = 1
     #: Go back for the sound a recording sent too fast leaves out.
     whole_sound: bool = False
+    #: Write a file that can be played while it grows (RecordingFeed).
+    growing: bool = False
 
 
 class PlaycontrolReply(NamedTuple):
@@ -277,6 +279,7 @@ class _CameraSdPlaybackMixin:
         timeout: float = 45.0,
         sd_channel: int = 1,
         whole_sound: bool = False,
+        growing: bool = False,
     ) -> Any:
         """Open a session that plays ``record`` instead of the live view.
 
@@ -302,6 +305,11 @@ class _CameraSdPlaybackMixin:
         ``playback_ended`` is True only once it is done, after about a minute.
         A recording sent in real time takes no longer than without it.
 
+        ``growing`` makes the ``.ts`` at ``output_path`` one to play while it
+        is written: sound (AAC, silence where there is none) and picture side by
+        side on the recording's clock from the first second, only ever added
+        to. On a DTLS camera it always is.
+
         The session is not kept alive or reopened: a recording that ends or
         drops is reopened by calling this again. It needs the camera's one
         media slot, so it raises the same error while this client is streaming
@@ -325,6 +333,7 @@ class _CameraSdPlaybackMixin:
             record=record,
             sd_channel=sd_channel,
             whole_sound=whole_sound and str(output_path or "").endswith(".ts"),
+            growing=growing and str(output_path or "").endswith(".ts"),
         )
         return await self.async_open_webrtc_stream(
             on_frame,
@@ -778,6 +787,151 @@ def record_start_ms(record: Any) -> int:
     """The Unix time in ms a recording's list entry gives (UTC)."""
     start = datetime.datetime(*_record_ymdhms(record), tzinfo=datetime.UTC)
     return int(start.timestamp() * 1000)
+
+
+# --- A file to play while it is written -------------------------------------
+#
+# Copied as the camera sends it, a recording's file is put on its own clock only
+# when the session stops. To be played before that, every packet is stamped with
+# its recording time on the way to ffmpeg, and the sound is encoded, so that the
+# muxer can put it beside its picture as it comes. ffmpeg starts each stream at
+# its first packet, so the sound is led by 40 ms of silence at the first picture.
+# (Telling it by RTCP sender reports moved every picture but the first by one.)
+
+#: Where the timestamps begin, ms: ffmpeg takes an RTP timestamp of 0 for none,
+#: and starts the stream at the next one.
+_CLOCK_BASE_MS = 1000
+#: No sound from the camera for this long, and there is none to wait for.
+_SOUNDLESS_S = 4.0
+#: 40 ms, as the cameras' own packets.
+_SILENCE_MS = 40
+_G711_SILENCE = {0: b"\xff", 8: b"\xd5"}
+
+
+class RecordingFeed:
+    """A playback's packets as a growing file wants them: on the recording's
+    clock, both streams from the first picture on.
+
+    Takes what ``PlaybackClock`` passes on. ``silence`` (loopback port, payload
+    type) is where to send silence when the camera sends no sound: the muxer
+    waits for both streams, and would hold the picture back for it. A recording
+    sent too fast has its sound behind its picture, and more of it to come from
+    the next seek: once it has had any, it is waited for.
+
+    A camera that sends no recording times is taken at its RTP timestamps.
+    """
+
+    def __init__(self, now: "Callable[[], float]" = time.monotonic) -> None:
+        self._now = now
+        self.silence: "Optional[tuple[int, int]]" = None
+        self._origin: "Optional[int]" = None  # ms of the first picture
+        self._early: "list[tuple[bytes, int, int]]" = []  # sound from before it
+        self._linear: "Optional[tuple[int, int]]" = None  # sound: ts in, ts out
+        self._sound_ms: "Optional[int]" = None  # sent up to, silence included
+        self._sound_came = 0.0
+        self._sound_seq = 0  # the last number sent
+        self._shift: "Optional[int]" = None  # from the camera's numbers to ours
+        self._heard = False  # the camera has sent sound
+        self._first_video: "Optional[tuple[int, int]]" = None  # ts in, ms
+        self._fast = False  # the picture comes faster than it was recorded
+        self._untimed: "Optional[dict[int, tuple[int, int]]]" = None
+
+    def _time_of(self, pkt: bytes) -> "Optional[int]":
+        """Where in the recording ``pkt`` belongs, ms."""
+        ms = frame_time_ms(rtp_extension(pkt, EXT_FRAME_TIME_ID))
+        if ms is not None:
+            return ms
+        pt, ts = pkt[1] & 0x7F, int.from_bytes(pkt[4:8], "big")
+        if self._untimed is None:
+            if self._origin is not None or pt in _AUDIO_CLOCKS:
+                return None  # one without, among others that have it
+            _LOGGER.info("SD playback: no recording times; taking the RTP timestamps")
+            self._untimed = {}
+        # Unwrapped by steps; both streams begin with the first picture.
+        last_ts, ticks = self._untimed.get(pt, (ts, 0))
+        step = (ts - last_ts) & 0xFFFFFFFF
+        ticks += step - 0x100000000 if step >= 0x80000000 else step
+        self._untimed[pt] = ts, ticks
+        return 1 + max(0, ticks * 1000 // _AUDIO_CLOCKS.get(pt, 90000))
+
+    def take(self, pkt: bytes, port: int) -> "list[tuple[bytes, int]]":
+        """What to send for ``pkt``: (packet, loopback port) in order."""
+        ms = self._time_of(pkt)
+        if ms is None:
+            return []  # nothing says where in the recording it belongs
+        if pkt[1] & 0x7F in _AUDIO_CLOCKS:
+            if self._origin is None:
+                self._early = [*self._early[-200:], (pkt, port, ms)]
+                return []
+            return self._sound(pkt, port, ms)
+        first = self._origin is None
+        ts_in = int.from_bytes(pkt[4:8], "big")
+        if first:
+            self._origin, self._sound_came = ms, self._now()
+            self._first_video = ts_in, ms
+        assert self._first_video is not None
+        sent_ms = ((ts_in - self._first_video[0]) & 0xFFFFFFFF) / 90
+        if 0 < sent_ms < 0x7FFFFFFF / 90:
+            self._fast = ms - self._first_video[1] > 1.5 * sent_ms
+        out = [(self._stamp(pkt, self._ts(ms, 90)), port)]
+        if first:
+            for early in self._early:
+                out += self._sound(*early)
+            if self._sound_ms is None and self.silence is not None:
+                out.append(self._silent(*self.silence, 0))
+        return out + self._silence_up_to(ms - 1000)
+
+    def _ts(self, ms: int, per_ms: int) -> int:
+        assert self._origin is not None
+        return (ms - self._origin + _CLOCK_BASE_MS) * per_ms
+
+    @staticmethod
+    def _stamp(pkt: bytes, ts: int) -> bytes:
+        return pkt[:4] + struct.pack("!I", ts & 0xFFFFFFFF) + pkt[8:]
+
+    def _sound(self, pkt: bytes, port: int, ms: int) -> "list[tuple[bytes, int]]":
+        assert self._origin is not None
+        self._sound_came, self._heard = self._now(), True
+        if ms < self._origin or (self._shift is None and ms <= (self._sound_ms or 0)):
+            return []  # from before the picture, or silence went out for it
+        out = [] if self._sound_ms else [self._silent(port, pkt[1] & 0x7F, 0)]
+        seq, was = struct.unpack_from("!HI", pkt, 2)
+        if self._shift is None:
+            self._shift = self._sound_seq + 1 - seq
+        # The camera's times are to 1 ms, its timestamps to the sample.
+        ts = self._ts(ms, 8)
+        first_in, first_out = self._linear or (was, ts)
+        exact = first_out + ((was - first_in) & 0xFFFFFFFF)
+        if abs(exact - ts) >= 160:
+            first_in, first_out, exact = was, ts, ts
+        self._linear = first_in, first_out
+        self._sound_ms = max(self._sound_ms or 0, ms)
+        seq = (seq + self._shift) & 0xFFFF
+        if _signed16(seq - self._sound_seq) > 0:
+            self._sound_seq = seq
+        pkt = pkt[:2] + struct.pack("!H", seq) + pkt[4:]
+        return [*out, (self._stamp(pkt, exact), port)]
+
+    def _silent(self, port: int, pt: int, after_ms: int) -> "tuple[bytes, int]":
+        """40 ms of silence, ``after_ms`` after the first picture."""
+        assert self._origin is not None
+        self._sound_seq = (self._sound_seq + 1) & 0xFFFF
+        self._sound_ms = self._origin + after_ms
+        ts = self._ts(self._sound_ms, 8)
+        head = struct.pack("!BBHII", 0x80, pt, self._sound_seq, ts, 1)
+        return head + _G711_SILENCE[pt] * (_SILENCE_MS * 8), port
+
+    def _silence_up_to(self, ms: int) -> "list[tuple[bytes, int]]":
+        if self.silence is None or self._now() - self._sound_came < _SOUNDLESS_S:
+            return []
+        if self._heard and self._fast:
+            return []
+        assert self._origin is not None
+        out: "list[tuple[bytes, int]]" = []
+        self._shift = self._linear = None  # sound that comes after it is new
+        while (at := (self._sound_ms or self._origin - _SILENCE_MS)) + 80 <= ms:
+            out.append(self._silent(*self.silence, at + _SILENCE_MS - self._origin))
+        return out
 
 
 def retime_argv(

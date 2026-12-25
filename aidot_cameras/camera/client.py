@@ -1230,6 +1230,7 @@ def _build_sdes_serve_cmd(
     input_timeout_s: Optional[int] = None,
     keep_probe_packets: bool = False,
     capture_audio_aac: bool = False,
+    growing: bool = False,
 ) -> list:
     """Build the ffmpeg argv for the SDES bridge serve.
 
@@ -1336,6 +1337,19 @@ def _build_sdes_serve_cmd(
             "-rtsp_transport",
             "tcp",
             rtsp_push_url,
+        ]
+    elif output_path and growing:
+        # A played SD recording that is watched while it is written
+        # (sd_playback.RecordingFeed). Sound may come long after its picture
+        # (whole_sound), and the muxer waits for it however long that is; what
+        # it has goes to the file at once.
+        dest_args = [
+            *["-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy"],
+            *["-af", "aresample=async=1:first_pts=0"],
+            *["-c:a", "aac", "-ar", "48000", "-b:a", "64k"],
+            *time_args,
+            *["-max_interleave_delta", "0", "-flush_packets", "1"],
+            *["-f", "mpegts", output_path],
         ]
     elif output_path and capture_audio_aac:
         # A live recording into MPEG-TS: a .ts target, or the capture of an
