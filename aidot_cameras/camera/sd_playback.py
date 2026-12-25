@@ -689,7 +689,8 @@ def next_sound_seek(
 #: it has reached the end (measured 2026-12-24: two of two), and the picture can
 #: run out up to 1.5 s before the length the camera gives.
 _TURN_MS = 3500
-#: Video this long gone quiet has run out, for a camera that marks no end.
+#: Video this long gone quiet near the end has run out, for a camera that marks
+#: no end. Anywhere else it is a stall, or a caller's pause.
 _VIDEO_QUIET_S = 1.5
 #: How long a seek's first video may take, and all the passes together.
 _LANDING_S = 6.0
@@ -712,12 +713,14 @@ async def gather_sound(
     ``seek`` sends one seek (seconds from the record's start, ``start_ms``) and
     returns the camera's reply; ``length_s`` gives the recording's length, 0
     while the camera has not said. Returns at the end of a recording sent in
-    real time without a seek: all of its sound came with it.
+    real time without a seek: all of its sound came with it. ``limit_s`` counts
+    from the first seek. Whether the recording is over is not said here: that
+    is ``clock.ended``, the camera's mark.
     """
-    began = time.monotonic()
+    began: "Optional[float]" = None
     seeks, landings, last_key = 0, 0, -1
     sought_at: "Optional[float]" = None
-    while time.monotonic() - began < limit_s:
+    while began is None or time.monotonic() - began < limit_s:
         await asyncio.sleep(poll_s)
         now = time.monotonic()
         if sought_at is not None:
@@ -731,13 +734,17 @@ async def gather_sound(
             elif now - sought_at > _LANDING_S:
                 break  # the camera did not go back
             continue
+        if clock.ended:
+            break  # there is no going back from the end
         if clock.video_at is None or not clock.keyframes:
             continue
-        if clock.ended or now - clock.video_came > _VIDEO_QUIET_S:
-            break  # there is no going back from the end
         sound_ms, length_ms = clock.heads.get("audio"), length_s() * 1000
         turn_ms = clock.keyframes[0] + length_ms - _TURN_MS
-        if sound_ms is None or not length_ms or clock.video_at < turn_ms:
+        if not length_ms or clock.video_at < turn_ms:
+            continue
+        if now - clock.video_came > _VIDEO_QUIET_S:
+            break
+        if sound_ms is None:
             continue
         # A keyframe gone back to once has nothing more to give.
         keys = [k for k in clock.keyframes if k > last_key]
@@ -751,6 +758,7 @@ async def gather_sound(
             *(t - clock.keyframes[0] for t in (sound_ms, clock.video_at, key)),
         )
         landings, sought_at, last_key = clock.landings, time.monotonic(), key
+        began = began or sought_at
         seeks += 1
         # Whole seconds, rounded up: the camera lands at or before them.
         await seek(max(0, -((start_ms - key) // 1000)))
@@ -1128,6 +1136,9 @@ class _PlaybackControls:
     #: calls reciveStreamEnd. None for live.
     _playback_end_waiter: Any = None
     _sd_seek_count = 0
+    #: True while an SDES session goes back for a recording's sound
+    #: (``whole_sound``).
+    gathering_sound = False
 
     @property
     def playback_ended(self) -> bool:

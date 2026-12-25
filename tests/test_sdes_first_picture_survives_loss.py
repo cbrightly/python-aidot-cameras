@@ -368,3 +368,58 @@ def test_a_live_hold_that_overflows_starts_at_what_is_live():
     hold.send(sock, b"new", 1)
     assert sent == [b"3", b"4", b"new"]
     assert hold.dropped == 3
+
+
+# What the review of 1.7.0 found ------------------------------------------------
+
+
+@pytest.mark.parametrize("answer_s", [0.126, 0.2, 0.31])
+def test_a_wide_gap_is_asked_for_once_while_its_answers_are_under_way(answer_s):
+    """Twice or three times the lost data, on the link that just lost it."""
+    t, asked, now = NackTracker(), 0, 0.0
+    t.observe(0, now)
+    seq = 501
+    while now < answer_s:
+        asked += len(t.observe(seq, now))
+        seq, now = seq + 1, now + 0.01
+    assert asked == 500
+
+
+def test_a_small_loss_is_still_repeated_in_time_to_be_of_use():
+    t = NackTracker()
+    t.observe(0, 0.0)
+    assert t.observe(4, 0.0) == [1, 2, 3]
+    assert t.observe(5, 0.16) == [1, 2, 3]
+
+
+def test_the_late_answers_to_a_gap_given_up_on_do_not_move_the_picture_back():
+    """300 lost mid-session: the wait ends at 0.5 s, the answers come after it.
+    They were taken for a sender that had started over, and the live pictures
+    then for a new gap, waited for once more and for longer."""
+    b, out, now = rp.RtpReorderBuffer(patient_start=True), [], 0.0
+    for seq in range(1000):  # 10 s of a healthy start
+        out += b.push(seq, seq, now, ssrc=1)
+        now += 0.01
+    live = 1300
+    stalls, last = [], now
+    for step in range(200):
+        got = b.push(live, live, now, ssrc=1) + b.expire(now)
+        live += 1
+        if step == 70:  # the answers in one run, as a slow link delivers them
+            for late in range(1000, 1300):
+                got += b.push(late, late, now, ssrc=1)
+        if got:
+            stalls.append(round(now - last, 2))
+            last = now
+            out += got
+        now += 0.01
+    assert out[:1000] == list(range(1000)) and out[1000:] == list(range(1300, live))
+    assert max(stalls) < 0.6 and b.resyncs == 0
+
+
+def test_a_sender_that_starts_over_is_still_followed():
+    b = rp.RtpReorderBuffer(patient_start=True)
+    for seq in range(2000):
+        b.push(seq, seq, seq * 0.01, ssrc=1)
+    got = [b.push(seq, seq, 20 + seq * 0.01, ssrc=1) for seq in range(80)]
+    assert b.resyncs == 1 and got[-1] == [79]

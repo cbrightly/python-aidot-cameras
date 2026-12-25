@@ -855,6 +855,10 @@ class RtspPublisher:
 # --------------------------------------------------------------------------- #
 
 
+#: How long the answers to a gap given up on may still come in.
+_GAP_ANSWERS_S = 3.0
+
+
 class RtpReorderBuffer:
     """Put one track's RTP back into sequence order before it is published.
 
@@ -907,6 +911,8 @@ class RtpReorderBuffer:
         # and resync anyway.
         self._released: set = set()
         self._released_order: Deque[int] = collections.deque()
+        # The gap given up on last (its first number, the one after it, when).
+        self._gave_up: Optional[Tuple[int, int, float]] = None
         self.late = 0
         self.duplicate = 0
         self.skipped = 0
@@ -931,25 +937,30 @@ class RtpReorderBuffer:
             first = self._ssrc is None
             self._ssrc = ssrc
             if not first:
-                return self._resync(seq, item, arrival)
+                self._began = arrival
+                return self._resync(seq, item)
         if self._next is None:
             self._next = seq
             self._began = arrival
         d = self._delta(seq, self._next)
         if d < 0:
             if -d > self.reset_span:
-                return self._resync(seq, item, arrival)
+                self._began = arrival
+                return self._resync(seq, item)
             if seq in self._released:
                 self.duplicate += 1
             else:
                 self.late += 1
+                if self._answers_a_gap(seq, arrival):
+                    return []
             self._late_run += 1
             if self._late_run >= self.late_run_resync:
-                return self._resync(seq, item, arrival)
+                return self._resync(seq, item)
             return []
         self._late_run = 0
         if d > self.reset_span:
-            return self._resync(seq, item, arrival)
+            self._began = arrival
+            return self._resync(seq, item)
         if seq in self._held:
             self.duplicate += 1
             return []
@@ -958,8 +969,16 @@ class RtpReorderBuffer:
         if len(self._held) > self.max_packets and not (
             len(self._held) <= START_MAX_PACKETS and self._starting()
         ):
-            out += self._skip_gap()
+            out += self._skip_gap(arrival)
         return out
+
+    def _answers_a_gap(self, seq: int, now: float) -> bool:
+        """Is late ``seq`` of the gap just given up on? It was asked for, and
+        the camera sends such a gap again as one run: no new numbering."""
+        if self._gave_up is None or now - self._gave_up[2] > _GAP_ANSWERS_S:
+            return False
+        first, after, _ = self._gave_up
+        return self._delta(seq, first) >= 0 > self._delta(seq, after)
 
     def _starting(self) -> bool:
         """Did the gap being waited for open in the sender's first seconds?"""
@@ -978,7 +997,7 @@ class RtpReorderBuffer:
             self._held
             and now - min(a for _, a in self._held.values()) >= self._patience()
         ):
-            out += self._skip_gap()
+            out += self._skip_gap(now)
         return out
 
     def _drain(self) -> list:
@@ -995,14 +1014,15 @@ class RtpReorderBuffer:
         if len(self._released_order) > self.reset_span:
             self._released.discard(self._released_order.popleft())
 
-    def _skip_gap(self) -> list:
+    def _skip_gap(self, now: float) -> list:
         nxt = self._next
         first = min(self._held, key=lambda sq: self._delta(sq, nxt))
         self.skipped += self._delta(first, nxt)
+        self._gave_up = nxt, first, now
         self._next = first
         return self._drain()
 
-    def _resync(self, seq, item, arrival) -> list:
+    def _resync(self, seq, item) -> list:
         self.resyncs += 1
         self._late_run = 0
         held = sorted(self._held.items(), key=lambda kv: self._delta(kv[0], self._next))
@@ -1014,7 +1034,7 @@ class RtpReorderBuffer:
             self._note_released(sq)
         self._note_released(seq)
         self._next = (seq + 1) & 0xFFFF
-        self._began = arrival
+        self._gave_up = None
         return [*(it for _, (it, _a) in held), item]
 
 

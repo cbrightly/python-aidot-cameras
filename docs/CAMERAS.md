@@ -301,14 +301,18 @@ Now and then an A000088 connects and then sends nothing at all, neither picture
 nor sound; left alone it closes that session 21 s after connect. In two days of
 one Home Assistant's log (111 sessions of three cameras) two were like that; the
 other 109 had their first picture 0.2-0.8 s (96) or 3.2-3.8 s (13) after connect,
-the late ones being those that lost a data channel packet (it is sent again
-after 3 s). The serve ends a session that has brought no packet in 8 s, and the
+the late ones being those that lost a packet of the data channel handshake: the
+camera sends no media before it is done, and aiortc repeats a lost packet after
+3 s. Since 1.7.0 it is repeated after 1 s (RFC 9260). The serve ends a session that has brought no packet in 8 s, and the
 first one in a row is reopened without the 30 s wait, still
 `AIDOT_DTLS_RETRY_GATE_S` after its open began. It counts as a failed session,
 so a camera that does it again is paced as above. The log line is "brought
-nothing in ..." and says what became of the data channel. Why the camera does it
-is not known: in both logged cases the channel had opened and the request for
-live video had been sent. A session with sound and no picture is not this case;
+nothing in ..." and says what became of the data channel. Provoked on an A000088
+(2026-12-24, 117 reopens right after a close) it came 13 times: the camera had
+stopped answering in the middle of the handshake ("cookie echoed", at times
+"cookie wait"), however often the packet was repeated. In both logged cases the
+channel had opened and the request for live video had been sent. Why is not
+known. A session with sound and no picture is not this case;
 `AIDOT_DTLS_VIDEO_GRACE_S` covers it.
 
 Failed opens are paced on one backoff from 15 s up to 600 s,
@@ -1015,7 +1019,8 @@ the time asked for (one every 4 s) and the sound started 2.05-2.09 s after that
 keyframe. Once the camera has reached the end it ignores a seek. So each time
 the picture comes within 3.5 s of the length the camera gave, the session seeks
 to the last keyframe whose sound joins what it has, and the bridge passes on only what no
-earlier pass brought (`PlaybackClock.stitch`). @@MEASURED@@
+earlier pass brought (`PlaybackClock.stitch`). Two such clips came with 44.5
+and 48.7 s of sound after eight and nine seeks, 59 and 70 s after the open.
 Passes near the end bring less and less and leave short holes there. The first
 seconds have no sound either way: the camera's first pass starts it 4-8 s in.
 `gathering_sound` on the session is True meanwhile, and `playback_ended` only

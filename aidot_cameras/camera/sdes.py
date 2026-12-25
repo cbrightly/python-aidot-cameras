@@ -507,8 +507,6 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             )
         finally:
             asking.cancel()
-            # Whatever ended it, the recording is over.
-            clock.ended = True
 
     async def _retime_playback(self) -> None:
         """Move a played recording's .ts onto the recording's own clock.
@@ -575,9 +573,15 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         still held, up to 10 s of sound with no picture to sort it by."""
         import socket
 
-        try:
+        if getattr(self._proc, "is_direct_publisher", False):
+            return  # no ffmpeg, and no file
+
+        def read_ports() -> "list[int]":
             with open(self._sdp_path) as f:
-                ports = [int(ln.split()[1]) for ln in f if ln.startswith("m=")]
+                return [int(ln.split()[1]) for ln in f if ln.startswith("m=")]
+
+        try:
+            ports = await asyncio.get_running_loop().run_in_executor(None, read_ports)
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 for port in ports:
                     sock.sendto(_RTCP_BYE, ("127.0.0.1", port))

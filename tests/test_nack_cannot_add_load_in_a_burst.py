@@ -35,9 +35,9 @@ from aidot_cameras.camera.protocol import NackTracker
 
 
 def _burst(t, width, now=0.0):
-    """One wide gap: observe 1000, then jump `width` ahead."""
+    """One wide gap: observe 1000, then jump `width` ahead. What is asked for."""
     t.observe(1000, now=now)
-    t.observe(1000 + width, now=now)
+    return t.observe(1000 + width, now=now)
 
 
 def test_a_wide_gap_does_not_fire_a_report_on_every_following_packet():
@@ -61,8 +61,7 @@ def test_the_interval_coalesces_rather_than_discards():
     # Suppressed numbers must still go out in a later report -- the point is to
     # send fewer, fuller reports, not to ask for less.
     t = NackTracker(max_gap=400, min_report_interval=0.02)
-    _burst(t, 60)
-    asked = set()
+    asked = set(_burst(t, 60))
     seq, now = 1061, 0.0
     for _ in range(40):
         asked.update(t.observe(seq, now=now))

@@ -17,17 +17,30 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   had their first picture within 3.8 s. This applies to the first such session
   in a row; a camera that does it again is paced as before. The stream is also
   no longer reported ready while nothing has arrived. The log line says what
-  became of the data channel, since why the camera does this is not known. Not
-  yet tried on a camera.
+  became of the data channel. On an A000088 made to reopen 117 times it came 13
+  times, and the next open followed at once; the camera had stopped answering in
+  the middle of the data channel handshake, and why is not known.
+- **An A000088's picture is not held up for 3 s by one lost packet.** The camera
+  sends nothing before the data channel handshake is done, and a lost packet of
+  it was repeated after 3 s; 13 of 111 sessions in that log started 3 s late. It
+  is repeated after 1 s now, as RFC 9260 has it. On the camera made to reopen,
+  six of 50 starts were 3 to 6 s late before, and three of 67 about 1 s now.
 - **A night recording off an A001064's card comes with its sound.** The camera
   sends such a recording four times faster than it was made and its sound in
   real time, and stops when the picture has run out: a quarter of the sound came
   through. `async_open_sd_playback(..., whole_sound=True)` with a `.ts` target
-  goes back for the rest, and passes on only what is new. @@NIGHT@@ It
-  takes about a minute, as a daytime recording does, where it took 15 s; a
-  recording sent in real time is fetched as before. The first 2 to 8 s stay
+  goes back for the rest, and passes on only what is new. Two 60 s
+  recordings on an A001064 (2026-12-24) came with 44.5 and 48.7 s of sound,
+  where a single pass brought 12 to 14. It takes 60 to 70 s, about as long as a
+  daytime recording, where it took 15 s; a recording sent in real time is fetched
+  as before. The first 2 to 8 s stay
   without sound, as the camera sends none there, and there are short gaps in the
   last 10 s. `session.gathering_sound` is True meanwhile.
+- **A played SD recording's file is finished when the session is stopped.**
+  ffmpeg takes a stop only at the next packet, and after a recording's end there
+  is none: it was killed 5 s later and lost what it still held. It is told that
+  its input is over now (an RTCP BYE), for every playback off an SDES camera's
+  card, and stopping takes about 1 s in place of 6.
 - **A battery camera's first picture survives a hole in its opening burst.** An
   A001513 normally shows a picture 6 to 8 s after it is opened, and now and then
   took about 14 s: part of the first keyframe was missing, so the viewer waited
@@ -37,8 +50,8 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   - One request named 17 packets at most, so of a gap of 200 many answers came
     after the publisher had stopped waiting (205 and 213 `late` in two such
     sessions). A gap of more than 250 was not asked for at all. Now all of it
-    is asked for at once, and what the camera is still sending is not asked for
-    twice.
+    is asked for at once, and not again while its answers can still be on
+    their way.
   - A resent packet more than 127 behind the newest was refused by our own
     SRTP session, whose window was the default 128, and went into the picture
     still encrypted. The window is 4096 now.
@@ -49,11 +62,13 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
     it in all 47 opens of the log, and what came in between was lost without a
     trace on every open. The bridge now holds it.
 
-  Measured on loopback with a camera that answers after 126 ms: gaps of 200 and
-  400 packets in a 700-packet burst are published whole, and each of the four
-  alone brings the hole back. Not yet seen on a camera. Where the packets are
-  lost is not changed: one A001513 lost hundreds in a session while another, on
-  the same code and the same evening, lost next to none, so it is that camera's link.
+  On an A001513 with a weak link, opened cold in turn with 1.6.0 and with this
+  (2026-12-24): the first keyframe reached the viewer damaged in 4 of 4 opens
+  before and in none of 8 now, all 48 lost packets came back, and the picture was
+  there after 5.8 s in place of 6.5 s (medians). Gaps of 200 and 400 packets were
+  tried on loopback only, where they are published whole. Where the packets are
+  lost is not changed: another A001513, on the same code and the same evening,
+  lost next to none, so it is that camera's link.
 
 ### Added
 - **A session that lost video packets says how many**, how many came after

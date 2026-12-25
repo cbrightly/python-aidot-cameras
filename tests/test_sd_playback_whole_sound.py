@@ -204,6 +204,29 @@ def test_a_camera_that_does_not_go_back_ends_it(monkeypatch):
     assert len(asked) == 1 and time.monotonic() - began < 3
 
 
+@pytest.mark.parametrize("sound", [True, False])
+def test_a_stall_or_a_pause_is_not_the_end(monkeypatch, sound):
+    """1.5 s without a picture, 3 s into the clip: it was reported whole."""
+    monkeypatch.setattr(sp, "_VIDEO_QUIET_S", 0.05)
+    clock = sp.PlaybackClock(whole_sound=True)
+
+    async def run():
+        for i in range(45):
+            body = IRAP if i == 0 else DELTA
+            clock.stitch(_pkt(97, i, i * 6000, START + i * 67, body))
+            if sound:
+                clock.stitch(_pkt(8, i, i * 512, START + i * 64))
+        gather = asyncio.ensure_future(
+            sp.gather_sound(None, clock, START, lambda: 60, limit_s=0.1, poll_s=0.01)
+        )
+        await asyncio.sleep(0.4)
+        assert not gather.done() and not clock.ended
+        clock.ended = True
+        return await asyncio.wait_for(gather, 1)
+
+    assert asyncio.run(run()) == 0
+
+
 def test_a_callers_own_seek_is_served_as_it_comes():
     clock = sp.PlaybackClock()
     ahead = [_pkt(97, i, i * 4500, START + i * 200) for i in range(50)]

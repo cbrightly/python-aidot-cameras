@@ -504,9 +504,9 @@ _CAMERA_CLOSE_RUN_MAX = 3
 # sending, and would close it 21 s after connect. In two days of one Home
 # Assistant's log (2026-12-23/24, 111 sessions of three A000088) 109 had their
 # first picture 0.2 to 0.8 s (96) or 3.2 to 3.8 s (13) after connect, and two
-# had none. 3 s is aiortc's SCTP retransmission timer, which does not back
-# off: one lost packet before SESSION_MODE arrives costs 3 s and a second one
-# 6 s, so this lets a session lose two. Waiting longer than a dead session
+# had none. The late ones had lost a packet before SESSION_MODE arrived, which
+# was repeated after 3 s then and is after 1 s now (_resend_handshake_sooner),
+# so this lets a session lose several. Waiting longer than a dead session
 # needs costs a viewer nothing here: the next open is held until 15 s after the
 # last one began (AIDOT_DTLS_RETRY_GATE_S), about 13 s after connect.
 _FIRST_MEDIA_WAIT_S = 8.0

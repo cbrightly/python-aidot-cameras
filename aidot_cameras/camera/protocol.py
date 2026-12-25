@@ -2934,6 +2934,10 @@ LOSS_PATIENCE_S = 0.5
 #: moving on costs a wait for the next whole keyframe.
 START_PATIENCE_S = 1.5
 START_WINDOW_S = 3.0
+#: More packets missing than this are a wide gap; a request for one is not
+#: repeated sooner than UNANSWERED_RETRY_S until the camera has answered one.
+WIDE_GAP = 50
+UNANSWERED_RETRY_S = 0.4
 
 
 def loss_patience(first_packet: float, noticed: float) -> float:
@@ -2961,7 +2965,7 @@ class NackTracker:
     * A number that turns up late is dropped from the list rather than
       requested again, so reordering costs nothing.
     * A request is repeated at most ``max_requests`` times, ``retry_after``
-      apart, and abandoned once it is ``max_behind`` packets old or has been
+      apart (for a wide gap longer than the camera takes to answer), and abandoned once it is ``max_behind`` packets old or has been
       missing for ``loss_patience()``. Asking for a packet the decoder has
       already given up on spends bandwidth to fix nothing.
     * The camera answers a request in order, so while answers keep coming the
@@ -3007,6 +3011,7 @@ class NackTracker:
         self._highest = None
         self._first_ts = 0.0  # when this stream's first packet came
         self._answer = None  # (seq, when) of the latest answer to a request
+        self._answer_s = None  # the shortest time an answer has taken
         # seq -> [requests_sent, last_request_ts, first_missed_ts].
         # Insertion-ordered, so the oldest loss is always reported first.
         # first_missed_ts is what `repeat_age` measures from: the decoder has
@@ -3091,7 +3096,9 @@ class NackTracker:
         arrived = self._pending.pop(seq, None)
         if arrived is not None:
             if arrived[0]:
+                took = now - arrived[1]
                 self._answer = (seq, now)
+                self._answer_s = min(took, self._answer_s or took)
             self._note_arrival(arrived, now)
 
         self._prune()
@@ -3132,9 +3139,21 @@ class NackTracker:
 
     def _still_coming(self, seq: int, now: float) -> bool:
         """Is the camera still answering, and not yet as far as ``seq``?"""
-        if self._answer is None or now - self._answer[1] >= self.retry_after:
+        if self._answer is None or now - self._answer[1] >= self._retry_after():
             return False
         return 0 < (seq - self._answer[0]) & 0xFFFF < 0x8000
+
+    def _retry_after(self) -> float:
+        """How long to leave a request unanswered before repeating it. For a
+        few numbers ``retry_after``, so that the last repeat still comes in
+        time. For a wide gap longer than an answer takes, and while that is not
+        known, long enough for a camera across a relay: sooner, all of it is
+        sent twice over the link that has just lost it."""
+        if len(self._pending) <= WIDE_GAP:
+            return self.retry_after
+        if self._answer_s is None:
+            return UNANSWERED_RETRY_S
+        return min(max(self.retry_after, self._answer_s + 0.1), UNANSWERED_RETRY_S)
 
     def _due(self, now: float) -> "list":
         if (
@@ -3152,7 +3171,7 @@ class NackTracker:
                 self.abandoned += 1
                 continue
             if last is not None and (
-                now - last < self.retry_after or self._still_coming(s, now)
+                now - last < self._retry_after() or self._still_coming(s, now)
             ):
                 continue
             if sent >= self.max_requests:
