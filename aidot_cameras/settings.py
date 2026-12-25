@@ -601,12 +601,22 @@ KNOBS: "dict[str, Knob]" = _registry(
         tier=ESCAPE_HATCH,
         since="1.5.8",
     ),
-    # Looked at for 1.7 (2026-12-25): keep, to 1.8. It changes what the camera
-    # is sent, and the unbroken stream was compared with the old one on an
-    # A001513 only; an A001064 plays a tone with breaks of about 0.1 s, and
-    # off is the comparison that shows whether the stream has a part in them.
-    # The Keep goes in with the version bump, when the review comes up.
-    Knob("AIDOT_SDES_TALK_FILL", True, "bool_on", tier=ESCAPE_HATCH, since="1.5.13"),
+    Knob(
+        "AIDOT_SDES_TALK_FILL",
+        True,
+        "bool_on",
+        tier=ESCAPE_HATCH,
+        since="1.5.13",
+        keep=Keep(
+            reason=(
+                "It changes what the camera is sent, and the unbroken stream was"
+                " compared with the old one on an A001513 only. An A001064 plays"
+                " a tone with breaks of about 0.1 s, and off is the comparison"
+                " that shows whether the stream has a part in them"
+            ),
+            review="1.8",
+        ),
+    ),
     Knob("AIDOT_HLS_TS_PORT", 0, "int", minimum=0, tier=DEPLOYMENT),
     Knob("AIDOT_PUBLISH_GAP_WARN_S", 1.0, "float", minimum=0.0, tier=TUNING),
     Knob(

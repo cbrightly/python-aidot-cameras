@@ -48,7 +48,7 @@ its full reason beside the variable in `settings.py`.
 | `AIDOT_DTLS_FAST_LIVEPLAY` | 0.10.0 | deprecated | Deprecated in 1.6.0: accepted and ignored. `0` used to restore the `livePlayReq`-echo and `livePlayResp` waits. |
 | `AIDOT_SDES_NACK` | 1.0.0b23 | 1.8 | Kept a second time for 1.7: it changes what the camera is sent, and it is the comparison for the packets a battery A001513 loses at the start of a cold open. To be deprecated at 1.8 unless a run with it off showed something better. `0` stops the retransmission requests. |
 | `AIDOT_SDES_DEDUP` | 1.5.8 | deprecated | Deprecated in 1.7.0: accepted and ignored. `0` used to forward a packet that arrived twice, the second time as bytes nothing could decrypt. |
-| `AIDOT_SDES_TALK_FILL` | 1.5.13 | 1.7 | To be kept to 1.8: it changes what the camera is sent, and the two streams have been compared on an A001513 only, while an A001064 plays a tone with breaks of about 0.1 s. `0` sends talk packets only while a talk has audio. |
+| `AIDOT_SDES_TALK_FILL` | 1.5.13 | 1.8 | Kept for 1.7: it changes what the camera is sent, and the two streams have been compared on an A001513 only, while an A001064 plays a tone with breaks of about 0.1 s. `0` sends talk packets only while a talk has audio. |
 | `AIDOT_SERVE_RELAY` | 0.10.0 | deprecated | Deprecated in 1.6.0: accepted and ignored. `0` used to turn the serve relay off, as the Home Assistant integration did; the relay is gone. |
 | `AIDOT_GOP_PLI_S` | 0.10.0 | deprecated | Deprecated in 1.6.0: accepted and ignored. `2` used to restore the periodic keyframe request. |
 | `AIDOT_STALL_PLI_S` | 0.10.0 | deprecated | Deprecated in 1.6.0: accepted and ignored. `1.0` used to restore the keyframe request after a stall. |

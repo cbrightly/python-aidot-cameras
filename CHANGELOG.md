@@ -6,6 +6,19 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.7.0]
+
+**What you will notice:** a battery camera on weak Wi-Fi shows its first picture
+whole and a little sooner. Night recordings off a PTZ camera's card can be played
+with most of their sound, and an M3 Pro that connects without a picture is asked
+again after 8 s, not a minute.
+
+Changes on a default path: on SDES cameras (A001513, A001064) how lost packets
+are asked for and waited for in the first seconds, and that media is held until
+the publisher listens; on DTLS cameras (A000088) how soon a lost handshake
+packet and a session without media are tried again; on every model that an answer
+meant for another client is ignored. `whole_sound` has to be asked for.
+
 ### Fixed
 - **An A000088 session that never sends anything no longer costs a viewer
   about 55 s.** Now and then the camera connects and sends neither picture nor
@@ -63,8 +76,8 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
     trace on every open. The bridge now holds it.
 
   On an A001513 with a weak link, opened cold in turn with 1.6.0 and with this
-  (2026-12-24): the first keyframe reached the viewer damaged in 4 of 4 opens
-  before and in none of 8 now, all 48 lost packets came back, and the picture was
+  (2026-12-24): the first keyframe reached the viewer damaged in 6 of 6 opens
+  before and in none of 12 now, all 48 lost packets came back, and the picture was
   there after 5.8 s in place of 6.5 s (medians). Gaps of 200 and 400 packets were
   tried on loopback only, where they are published whole. Where the packets are
   lost is not changed: another A001513, on the same code and the same evening,
