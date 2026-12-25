@@ -245,7 +245,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1      # v7.0.1 (node24)
         with:
           repository: cbrightly/hass-aidot-cameras
-          ref: v2.52.0
+          ref: v2.53.0
           path: integration
       # 3.14: the test plugin pins one exact HA per release and pip picks the
       # newest plugin the interpreter can run, so on 3.13 this job tested HA
