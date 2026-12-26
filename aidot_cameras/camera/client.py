@@ -7126,7 +7126,14 @@ class CameraMixin(
             # the floor until the next one; wait for it instead, briefly.
             try:
                 await asyncio.wait_for(asyncio.shield(self._stream_task), 10.0)
-            except (TimeoutError, asyncio.CancelledError, Exception):
+            except asyncio.CancelledError:
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    # The viewer gave up, and not the old loop: opening the
+                    # camera now would be for nobody.
+                    raise
+                self._stream_task.cancel()
+            except Exception:
                 self._stream_task.cancel()
         self._keepalive_rtsp_url = rtsp_push_url
         self._go2rtc_url = go2rtc_url
