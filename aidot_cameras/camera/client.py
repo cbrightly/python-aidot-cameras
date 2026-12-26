@@ -125,6 +125,12 @@ from .protocol import (  # noqa: F401 - re-exported for device_client / back-com
 from .. import settings
 from .._bg_tasks import _BG_TASKS, spawn_bg_for  # noqa: F401 - re-exported
 from ._seq import _ap_seq
+from .live_view import (
+    live_peer_fields,
+    main_stream_on,
+    main_stream_supported,
+    note_live_open,
+)
 from .model_profiles import model_profile_of
 from ..mqtt_config2 import broker_url as _mqtt_broker_url
 from .health import HealthReporter, dtls_snapshot as _dtls_snapshot
@@ -948,7 +954,7 @@ except ImportError as _exc:  # pragma: no cover - ordering contract violation
 _LIVE_STILL_FRESH_S = 10.0
 _LIVE_STILL_WAIT_S = 3.5
 # A video path that has kept no keyframe this long is not producing stills
-# (an H.265 or ffmpeg-served session, or keyframes that never carry their
+# (an ffmpeg-served H.264 session, or keyframes that never carry their
 # parameter sets): the snapshot opens its own session at once, not after a wait.
 _LIVE_STILL_FEEDING_S = 30.0
 
@@ -2912,7 +2918,10 @@ async def _sdes_keepalive_open_attempt(
     # before it when an offer comes under a new id, and drops an offer under an id
     # it still has a session for, without an answer.
     _peer_id = self.generate_webrtc_peer_id(
-        live_type=2, stream_id=0, sdes=True, device_id=self.device_id
+        stream_id=0,
+        sdes=True,
+        device_id=self.device_id,
+        **live_peer_fields(self, has_viewer=bool(self._keepalive_rtsp_url)),
     )
     _sh._tracker_of(self).opening(time.monotonic())
     try:
@@ -2937,6 +2946,7 @@ async def _sdes_keepalive_open_attempt(
             # does not touch the rtsp_push branch this loop uses.
             talk=True,
         )
+        note_live_open(self, _peer_id, media=_sdes_media_seen(ps.session))
     except asyncio.CancelledError:
         return _PhaseReturn(None)
     except AidotCameraBusy as busy:
@@ -3027,6 +3037,7 @@ async def _sdes_keepalive_open_attempt(
         # camera that never delivers should back off, not hammer; the
         # fast not-ready burst below is what keeps a merely-slow camera
         # responsive.
+        note_live_open(self, _peer_id, media=False)
         ps._no_media_streak = _next_no_media_streak(ps._no_media_streak, False)
         _abandon = _should_abandon_keepalive(
             ps._no_media_streak, is_battery=self.is_battery_camera
@@ -3448,6 +3459,21 @@ class CameraMixin(
     #: and defaults only). Read through ``settings.stream_settings_of``.
     stream_settings = None
 
+    #: Start the picture of a live view as the camera connects, rather than
+    #: when it has been told LIVING on the data channel. True or False for this
+    #: camera; None (the default) leaves it to ``AIDOT_LIVE_PLAY_AT_CONNECT``,
+    #: which is off. Read as a session opens. LIVING and the heartbeat are sent
+    #: either way. Never for a card playback, nor for a session whose picture
+    #: goes nowhere (one opened only to talk).
+    live_play_at_connect: Optional[bool] = None
+
+    #: ``sdes_main_stream`` as set for this camera, and its bookkeeping
+    #: (camera/live_view.py): the opens in a row that brought no video, and
+    #: the refusal already logged.
+    _sdes_main_stream_opt: Optional[bool] = None
+    _main_stream_no_media = 0
+    _main_stream_refusal_logged: Optional[str] = None
+
     #: The current run of transient broker-URL lookup failures: when it began
     #: and when it last failed (monotonic), and how many it holds. See
     #: ``_note_transient_mqtt_url_failure``.
@@ -3662,6 +3688,45 @@ class CameraMixin(
         """True when ``properties.enableSdes == '1'`` in the device API response."""
         props = getattr(self, "_raw_device", {}).get("properties") or {}
         return str(props.get("enableSdes", "0")) == "1"
+
+    @property
+    def sdes_main_stream_supported(self) -> bool:
+        """Whether ``sdes_main_stream`` can do anything on this camera (SDES
+        cameras A001064 and A001513)."""
+        return main_stream_supported(self)
+
+    @property
+    def sdes_main_stream(self) -> Optional[bool]:
+        """Full-resolution live view of an SDES camera: the main stream the
+        card records (H.265, 2560x1440 on an A001064 and 2560x1920 on an
+        A001513) instead of the H.264 sub stream.
+
+        True or False for this camera; None (the default) leaves it to
+        ``AIDOT_SDES_MAIN_STREAM``, which is off. Read as a session opens, so
+        set it before ``start_keepalive``; a running view keeps its stream
+        until it reopens. While it is on:
+
+        - ffmpeg publishes the H.265 to go2rtc, or serves or records it; the
+          library's own publisher is H.264 only;
+        - ``hls_ts_url()`` is None, since the in-sync TS is H.264 only: read
+          go2rtc's RTSP. Ask for the URL again after changing this;
+        - many browsers cannot play H.265, so a consumer may have to transcode.
+
+        On a camera that cannot have it (``sdes_main_stream_supported``), or
+        without ffmpeg, it is ignored with one warning. After three opens in a
+        row without video the view goes back to the normal stream, and says so,
+        until this is switched off and on again.
+        """
+        return self._sdes_main_stream_opt
+
+    @sdes_main_stream.setter
+    def sdes_main_stream(self, enabled: Optional[bool]) -> None:
+        if enabled is not None and not isinstance(enabled, bool):
+            raise TypeError("sdes_main_stream must be a bool or None")
+        if enabled != self._sdes_main_stream_opt:
+            self._main_stream_no_media = 0
+            self._main_stream_refusal_logged = None
+        self._sdes_main_stream_opt = enabled
 
     def _battery_evidence(self) -> "Optional[bool]":
         """Does this camera's OWN cloud data say it runs on a battery?
@@ -7408,7 +7473,8 @@ class CameraMixin(
         on. An SDES camera does only on a model whose media the bridge decrypts
         (``ModelProfile.plain_rtp``) and with its offer pinned to H.264
         (``sdes_video_pt`` / ``AIDOT_SDES_VIDEO_PT`` 96): an H.265 session
-        keeps the ffmpeg serve.
+        keeps the ffmpeg serve, so a camera asked for its full resolution
+        (``sdes_main_stream``) has none.
 
         A battery camera never gets it. Its link loses 15-25% of packets, and
         the TS starts a reader only on a complete keyframe (SPS and IDR in one
@@ -7421,7 +7487,7 @@ class CameraMixin(
             return False
         if not self.is_sdes_camera:
             return True
-        if not model_profile_of(self).plain_rtp:
+        if not model_profile_of(self).plain_rtp or main_stream_on(self):
             return False
         from .sdes_open import _DIRECT_PUBLISH_VIDEO_PT, _resolve_sdes_video_pt
 
@@ -8631,21 +8697,21 @@ class CameraMixin(
         Format observed in iOS app telemetry:
         ``{32-hex-session}_{6-hex-random}_{liveType}_{streamId}_{version}``
 
-        The trailing digit is set per transport - ``1`` for SDES-SRTP cameras,
-        ``2`` for DTLS-SRTP ones - and empirically the cameras want it that way:
-        an SDES camera silently discards a webrtcReq ending ``_2``.
+        The firmware reads the fields as terminal id, user id, playCmd, channel
+        and StreamID:
 
-        The NAME is wrong and the 2025-03 telemetry reading behind it does not
-        survive the decompiled app.  ``KVSWebRTCChannel`` builds this field as
-        ``streamID = !isDefaultHD``, i.e. a stream index in {0, 1} derived from
-        the quality setting - HD is 0, SD is 1.  It is not a transport version
-        and the app can never emit a ``2`` here.  Field 3 is ``playCmd``
-        (LIVE=0, SDCARD=1, PRE_LINK=2) and we send 2 = PRE_LINK for a live view;
-        field 4 is a literal 0 in the app.  All three are left alone for now:
-        they are demonstrably not what the camera classifies a client by (that
-        is field 2's first character - see the note in the body), and
-        changing a digit the cameras currently accept, on a guess, is how the
-        stream stops working.
+        - field 3, ``live_type``, is the app's playCmd: 0 LIVE (play as soon as
+          connected), 1 SDCARD, 2 PRE_LINK (connect, and wait for SESSION_MODE
+          LIVING on the data channel). Live views send 2, or 0 when asked to
+          (``live_play_at_connect``).
+        - field 5, ``stream``, is the quality: 0 HD, 1 SD, 2 automatic. It is
+          not the transport, which it was long taken for. A camera looks at it
+          only for client class 0 and 1; for the class live views announce it
+          makes no difference. Left at None it is what every live open has
+          always sent: ``1`` on an SDES camera, ``2`` on a DTLS one.
+        - ``client_class``, the first character of field 2, picks the stream
+          and with it the codec and the size: see the body and
+          ``camera/live_view.py``.
         """
         import os
 
@@ -8654,73 +8720,26 @@ class CameraMixin(
         # the install. Field 2 is per-open random ("0" + 5 random chars in the
         # app), so it must NOT be pinned.
         session = _stable_terminal_id(width=32)
-        # Field 2's first character is the client class on the A001064:
-        # `parse_peer_id` (0x298ef8 in that image) does
-        # `client_type = field2[0] - '0'` against
-        # EN_WEBRTC_CLIENT_TYPE_{APP_ANDROID,APP_IOS,WEB,ALEXA,GOOGLE_HOME}=0..4,
-        # the vendor Android app hard-codes '0' there and the vendor web app
-        # sends '2'. That is all verified.
+        # Field 2's first character is the client class, `field2[0] - '0'`:
+        # 0 Android app, 1 iOS app, 2 web, 3 Alexa, 4 Google Home (the vendor's
+        # Android app sends '0', its web app '2'). In the firmware of all three
+        # owned models `rtc_chn_start` stores it and `rtc_chn_init_video_index`
+        # gives a class of 2 or more the sub stream, always, and class 0 or 1
+        # the main stream; `webrtc_set_codec` adds the H.265 video transceiver
+        # for class 0 and 1 only. So the class decides codec and resolution.
         #
-        # **Pinning it to '0' breaks the A000088. Pinning it to '2' does not.**
-        # The two are not interchangeable and the earlier note here said only
-        # "pinning it breaks the A000088", which over-generalised one arm.
+        # This character was random hex until 2026-09-07, so 2 opens in 16 were
+        # class 0 or 1: those were the H.265 2560x1440 sessions an A001064 was
+        # thought to choose by itself.
         #
-        # Setting this character to '0' (APP_ANDROID) for every camera was
-        # tried and reverted on 2026-08-31. Against a drained fleet with Home
-        # Assistant stopped, three A000088 cameras went 0 for 3 over nine
-        # attempts - each one completing its DTLS handshake in under two seconds
-        # and then receiving no media at all - while the same build streamed the
-        # A001064 on the first attempt. Reverting THIS LINE ALONE, with every
-        # other change of that release left in place, restored 3 of 3.
+        # Live views announce 2. Class 0 for every camera was tried on
+        # 2026-08-31 and gave the A000088 media in 0 of 9 opens: it got the
+        # main stream, H.265 on a video section of its own, which the aiortc
+        # path cannot receive. Class 2 took 9 of 9 on the same cameras.
+        # Class 0 is for SD playback, and for a full-resolution live view of an
+        # SDES camera (``sdes_main_stream``). Classes 3 and 4 skip the camera's
+        # keepalive watchdog; nothing here sends them.
         #
-        # The A000088 is a different SoC (Realtek RTL8735B / AmebaPro2). Its
-        # image WAS disassembled on 2026-09-07, and it has **no client class at
-        # all**: `lds_process_peerid` in rtc_mqtt.c parses
-        # `%[^_]_%[^_]_%02hhd_%02hhd_%02hhd`, keeps field 2 as an opaque string
-        # at buf+0x32, and never derives a class from its first character. It
-        # also treats a parse failure as NON-fatal - it substitutes the literal
-        # "userid" for field 2 and continues. Only field 1 is compared, against
-        # "google". So `client_type = field2[0]-'0'` and "a malformed peer id is
-        # rejected outright" are BOTH A001064-only; do not generalise either.
-        #
-        # Which leaves the class-0 result real but unexplained: 0 of 9 is not
-        # luck against a 29-of-30 baseline, yet the firmware has nothing there
-        # to read. Do not repeat "class 0 breaks it because it announces
-        # APP_ANDROID" - that story is not supported by the image.
-        #
-        # Class '2' (WEB) - what the vendor web app sends - was screened on
-        # 2026-09-07 and does NOT break it: 6 of 6 A000088 cameras PASS across
-        # two independent live-validation runs, nearly all on the first
-        # attempt, against 0 of 9 attempts for class '0'. For reference the
-        # random character's own baseline is 29/30 over ten runs, so the 0/9
-        # was never background flakiness.
-        #
-        # SHIPPED as '2' on 2026-09-07, after the arm was also run under the
-        # exact condition the class-0 failure was found in: Home Assistant's
-        # config entry disabled so nothing held a session, fleet drained, opens
-        # driven from the LAN runner. Class 2 took 3 of 3 A000088 cameras on
-        # the first attempt there, against 0 of 9 attempts for class 0. Nine of
-        # nine across all screening runs.
-        #
-        # Announcing a truthful class beats announcing a random hex digit that
-        # was out of range 11 times in 16. Note class 2 is NOT one of the
-        # smart-home classes (3, 4) that skip the camera's keepalive watchdog,
-        # so this changes what we claim to be and nothing about how the session
-        # is policed. Screen any future change on EACH model with a patched
-        # build.
-        #
-        # The class-0 result is explained now (firmware read 2026-10-27, the
-        # same on the A000088, A001064 and A001513): the per-viewer codec
-        # decision reads field2[0] itself and gives H265 only to class 0 or 1,
-        # and only then adds a second, H265 video transceiver. An A000088 that
-        # decides H265 sends its live video there, which the aiortc path
-        # cannot receive - the session is up and empty. SD playback needs that
-        # transceiver on a camera that records H265, so its open passes
-        # ``client_class=0``; live views keep 2.
-        #
-        # ``stream`` is field 5, which the firmware logs as StreamID (0 = main
-        # stream). The transport default it replaces is what every live open
-        # has always sent.
         # Field 2 = client class + 5 random. The tail stays random: pinning all
         # six would make every peer id identical across opens, which is the
         # cross-session reuse the camera dedups on.

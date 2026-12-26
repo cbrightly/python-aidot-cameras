@@ -248,11 +248,11 @@ def decode_playcontrol_reply(data: Optional[bytes]) -> Optional[PlaycontrolReply
 #: Field 2's first character: the Android app. The firmware of every owned
 #: model gives H265, and the second video transceiver recorded H265 is sent
 #: to, only to client class 0 or 1; the library's live class (2) gets audio
-#: alone from an H265-recording camera.
+#: alone from an H265-recording camera (camera/live_view.py).
 PLAYBACK_CLIENT_CLASS = 0
 #: Field 3, the app's playCmd: LIVE=0, SDCARD=1, PRE_LINK=2.
 PLAY_CMD_SDCARD = 1
-#: Field 5, the StreamID the firmware logs: 0 is the main stream.
+#: Field 5, the StreamID the firmware logs: the quality, 0 is HD.
 PLAYBACK_STREAM = 0
 
 #: The DTLS open's refusal: there, a recording is taken raw into the MPEG-TS
@@ -350,8 +350,8 @@ class _CameraSdPlaybackMixin:
 def playback_peer_id(camera: Any, *, sdes: bool) -> str:
     """The peer id a playback open announces, for the SDES or DTLS transport.
 
-    The transport digit differs between the two, and a live id (class 2,
-    PRE_LINK) would get audio alone from an H265-recording camera.
+    The same for both. A live id (class 2, PRE_LINK) would get audio alone from
+    an H265-recording camera.
     """
     return camera.generate_webrtc_peer_id(
         live_type=PLAY_CMD_SDCARD,

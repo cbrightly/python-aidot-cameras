@@ -7,6 +7,16 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ## [Unreleased]
 
 ### Added
+- **Full-resolution live view of the PTZ and the battery camera (A001064, A001513),
+  off by default**: `sdes_main_stream = True` on the camera, or
+  `AIDOT_SDES_MAIN_STREAM=1`. The picture is then the H.265 the card records
+  (2560x1440 and 2560x1920) instead of 1280x720 and 1280x960. It needs ffmpeg and a
+  player that can show H.265; there is no in-sync HLS for it. Which stream a viewer
+  gets was found in the firmware; card playback already uses the same request, a live
+  view has not been tried on a camera yet. Ignored with a warning on an A000088.
+- **`live_play_at_connect` / `AIDOT_LIVE_PLAY_AT_CONNECT`**, off by default: the camera
+  starts the picture as it connects instead of waiting to be told. Read in the
+  firmware, not yet tried on a camera.
 - **`async_watch_attributes(callback)`**: what a camera reports by itself
   (`setDevAttrNotif` on its own topic) goes into `status` as it arrives: a setting
   changed in the app, the siren starting and stopping, all of a battery camera's
@@ -48,6 +58,11 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 - **`sd_card_present`, and `present` from `async_get_sd_card_info()`, are True for a
   card that is in the slot but cannot be used.** A card that needs formatting was
   reported as no card. Look at the state to know whether it can be used.
+- **`async_set_resolution` returns False on a normal live view of an A001513**, with a
+  warning and nothing sent. By its firmware the camera would move the viewer to an
+  H.265 stream that view cannot be sent, and the picture would stop.
+- The docs said an A001064 picks H.264 or H.265 by itself. It does not: our own peer id
+  decided it, by a digit that was random until September.
 
 ### Fixed
 - **Night vision "on" and "off" were swapped**, on every model. The cameras take 1 for

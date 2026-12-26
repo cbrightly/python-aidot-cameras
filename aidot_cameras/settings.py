@@ -498,6 +498,20 @@ KNOBS: "dict[str, Knob]" = _registry(
     ),
     Knob("AIDOT_FAST_CONNECT_HOST_ONLY", False, "bool_one", tier=DEPLOYMENT),
     Knob(
+        "AIDOT_SDES_MAIN_STREAM",
+        False,
+        "bool_off",
+        note="SDES only; a camera's own sdes_main_stream wins",
+        tier=EXPERIMENT,
+    ),
+    Knob(
+        "AIDOT_LIVE_PLAY_AT_CONNECT",
+        False,
+        "bool_off",
+        note="a camera's own live_play_at_connect wins",
+        tier=EXPERIMENT,
+    ),
+    Knob(
         "AIDOT_SDES_FAST_LIVEPLAY",
         None,
         "str",
@@ -848,7 +862,7 @@ class StreamSettings:
     other's settings.
 
     ``sdes_video_pt`` takes ``96`` (pin H.264), ``97`` (pin H.265) or
-    ``"none"`` (leave the camera its choice), as an int or a string.
+    ``"none"`` (offer both), as an int or a string.
     """
 
     direct_publish: Optional[bool] = None  # AIDOT_DIRECT_PUBLISH

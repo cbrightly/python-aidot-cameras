@@ -92,7 +92,11 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         playback_feed=None,
         recording_capture=None,
         recording_output=None,
+        client_class=2,
     ) -> None:
+        # The client class the open's peer id announced, which decides the
+        # stream the camera sends (camera/live_view.py).
+        self.client_class = client_class
         # Which camera this session belongs to, for logging only.  Optional so
         # an existing caller that does not pass it still works; the logs then
         # read "?" exactly as they did before.

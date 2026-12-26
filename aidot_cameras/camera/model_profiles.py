@@ -88,6 +88,13 @@ class ModelProfile:
     #: others store the number and do nothing with it.
     color_night_vision: bool = False
 
+    #: The quality command (SETSTREAMCTRL, 800) leaves an ordinary live view
+    #: alone. False where it stops the picture: a camera without dynamic bitrate
+    #: moves the viewer to its main stream on "hd", and that is H.265, for which
+    #: an ordinary view (client class 2) has no video section (A001513 V3.01.03,
+    #: read in the firmware, not tried).
+    quality_on_sub_stream: bool = True
+
 
 #: One row per model family. A family not listed gets :data:`GENERIC_PROFILE`.
 MODEL_PROFILES: tuple[ModelProfile, ...] = (
@@ -101,6 +108,7 @@ MODEL_PROFILES: tuple[ModelProfile, ...] = (
         plain_rtp=True,
         power_switch=False,
         loudest_over_range=True,
+        quality_on_sub_stream=False,
     ),
     # PTZ. No data channel: across runs it answered a datachannel offer with
     # no m=application section, a different kind, or extra video sections,
@@ -144,6 +152,7 @@ def _combined(rows: list[ModelProfile]) -> ModelProfile:
         power_switch=all(p.power_switch for p in rows),
         loudest_over_range=any(p.loudest_over_range for p in rows),
         color_night_vision=any(p.color_night_vision for p in rows),
+        quality_on_sub_stream=all(p.quality_on_sub_stream for p in rows),
     )
 
 

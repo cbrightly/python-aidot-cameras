@@ -4,11 +4,12 @@ A snapshot used to open a session of its own every time. With a live view
 already up that is a second session on the camera: an SDES camera (A001064,
 A001513) moves its media to the newer session and the live view freezes, and a
 DTLS camera (A000088) spends one of its few viewer slots on it. So each live
-session's video path notes the last complete H.264 keyframe it passed on
+session's video path notes the last complete keyframe it passed on
 (``LiveStill``), and the snapshot decodes that instead (``jpeg_from_keyframe``).
 
-A keyframe is kept only when it can be decoded on its own: an IDR slice with
-the SPS and PPS in the same access unit, as these cameras send it.
+A keyframe is kept only when it can be decoded on its own: an H.264 IDR slice
+with the SPS and PPS in the same access unit, as these cameras send it, or an
+H.265 one with the VPS, SPS and PPS (a full-resolution view of an SDES camera).
 """
 
 from __future__ import annotations
@@ -22,19 +23,35 @@ _LOGGER = logging.getLogger(__name__)
 
 #: H.264 NAL unit types a stand-alone keyframe carries: IDR slice, SPS, PPS.
 _KEYFRAME_NALS = frozenset((5, 7, 8))
+#: H.265: the VPS, SPS and PPS, and the slice types a decoder can start at.
+_H265_PARAMETER_NALS = frozenset((32, 33, 34))
+_H265_KEYFRAME_SLICES = frozenset(range(16, 22))
 
 
-def _nal_types(au: bytes) -> set:
-    """The NAL unit types of an Annex B access unit."""
-    types = set()
+def _nal_headers(au: bytes) -> set:
+    """The first byte of each NAL unit of an Annex B access unit."""
+    headers = set()
     find = au.find
     i = 0
     while True:
         p = find(b"\x00\x00\x01", i)
         if p < 0 or p + 3 >= len(au):
-            return types
-        types.add(au[p + 3] & 0x1F)
+            return headers
+        headers.add(au[p + 3])
         i = p + 4
+
+
+def keyframe_codec(au: bytes) -> Optional[str]:
+    """``"h264"`` or ``"hevc"`` for a keyframe that decodes on its own, else
+    None. The two cannot be taken for each other: H.265's SPS and PPS read as
+    H.264 types these cameras do not send, and none of its types as an SPS."""
+    headers = _nal_headers(au)
+    if {h & 0x1F for h in headers} >= _KEYFRAME_NALS:
+        return "h264"
+    h265 = {(h >> 1) & 0x3F for h in headers}
+    if h265 >= _H265_PARAMETER_NALS and h265 & _H265_KEYFRAME_SLICES:
+        return "hevc"
+    return None
 
 
 class LiveStill:
@@ -53,7 +70,7 @@ class LiveStill:
 
     def note(self, au: bytes) -> None:
         """A keyframe access unit went out on the live session."""
-        if _nal_types(au) >= _KEYFRAME_NALS:
+        if keyframe_codec(au) is not None:
             now = time.monotonic()
             self._latest = (bytes(au), now)
             self._kept_at = now
@@ -90,7 +107,7 @@ def live_still_of(dev: Any) -> LiveStill:
 
 
 def jpeg_from_keyframe(au: bytes) -> Optional[bytes]:
-    """Decode one H.264 keyframe access unit and encode it as a JPEG.
+    """Decode one keyframe access unit and encode it as a JPEG.
 
     PyAV only (the library's own decoder and its MJPEG encoder), so neither
     Pillow nor an ffmpeg binary is needed. Blocking: run it off the event
@@ -99,7 +116,7 @@ def jpeg_from_keyframe(au: bytes) -> Optional[bytes]:
     try:
         import av
 
-        dec = av.CodecContext.create("h264", "r")
+        dec = av.CodecContext.create(keyframe_codec(au) or "h264", "r")
         frames = list(dec.decode(av.Packet(au)))
         frames += list(dec.decode(None))
         if not frames:

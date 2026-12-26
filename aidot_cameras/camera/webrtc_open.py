@@ -43,6 +43,7 @@ from .constants import (
     fallback_turn_uris,
     stun_server_uris,
 )
+from .live_view import live_peer_fields
 from .sdes_open import _answer_sdp_can_nominate
 from .webrtc import WebRTCSession, dtls_send_avio
 from .protocol import (
@@ -2190,7 +2191,16 @@ async def _dtls_open_credentials_and_mqtt_setup(self, ps: _DtlsOpenState) -> Non
     # has a session for. ``reuse_peer_id`` lets a caller choose the id (a card
     # playback's says what it is for), not keep it.
     ps.peer_id = ps.reuse_peer_id or self.generate_webrtc_peer_id(
-        live_type=2, stream_id=ps.stream_id, sdes=ps.use_sdes, device_id=ps.device_id
+        stream_id=ps.stream_id,
+        sdes=ps.use_sdes,
+        device_id=ps.device_id,
+        **live_peer_fields(
+            self,
+            # An SDES open never calls on_frame.
+            has_viewer=bool(ps.rtsp_push_url or ps.output_path)
+            or (ps.on_frame is not None and not ps.use_sdes),
+            sdes=ps.use_sdes,
+        ),
     )
     ps.loop = asyncio.get_running_loop()
 

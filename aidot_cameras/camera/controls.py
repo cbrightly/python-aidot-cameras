@@ -32,6 +32,11 @@ from .models import (
     _cloud_reports_offline,
     parse_firmware_version_list,
 )
+from .live_view import (
+    SUB_STREAM_CLIENT_CLASS,
+    gets_main_stream,
+    main_stream_on,
+)
 from .model_profiles import model_profile_of
 from .stream_health import _tracker_of
 
@@ -805,6 +810,16 @@ class _CameraControlsMixin:
         self._direct_session = session
         self._apply_pending_resolution()
 
+    def _quality_would_stop_the_picture(self, session) -> bool:
+        """Whether the quality command must not go to ``session``, or, with
+        none running, to the kind of session that opens next."""
+        if model_profile_of(self).quality_on_sub_stream:
+            return False
+        if session is None:
+            return not main_stream_on(self)
+        client_class = getattr(session, "client_class", SUB_STREAM_CLIENT_CLASS)
+        return not gets_main_stream(client_class)
+
     async def async_set_resolution(self, quality: str) -> bool:
         """Switch the live-stream resolution.
 
@@ -819,24 +834,20 @@ class _CameraControlsMixin:
         had been applied. Nothing else re-sent it, so "it will apply on the next
         session" was not true of any code path.
 
-        **On the A001064 this is acked and inert - it does not change the
-        rate, on either codec.** Measured 2026-08-23 with the framing gap
-        closed (1.0.0b27, so the AVIO header including the live-play dSeq is
-        byte-identical to the app's), in-session with a control arm that waits
-        the same gap and sends nothing: sd 0.885 against control 0.863, where
-        a working SD is about 2:1. Re-measured the same night on the H265
-        encode specifically - the codec the vendor app's working toggle rides -
-        because every earlier measurement had landed on H264 sessions: hd on
-        H265 scored 0.703 against controls at 0.743-0.776. Inert there too. The camera answers `801 payload=0000000000000000` every time. The
-        vendor app's own SD tap DOES halve the rate on the same camera, so this
-        is not a firmware that cannot do SD; we cannot trigger it. See
-        docs/ROAD-TO-1.0.md item 2 for the outcome and where the record lives,
-        including the five other bitrate controls that turned out to be dead
-        and the codec difference that is worth about the same 2:1.
+        **On an ordinary live view it does not change the picture.** The
+        stream a viewer gets is decided by the client class in our peer id
+        (camera/live_view.py): ours is class 2, which is on the H.264 sub stream
+        whatever the quality says. Measured before that was known, on an
+        A001064 on 2026-08-23: sd 0.885 against 0.863 for sending nothing,
+        where a working SD is about 2:1. The camera acks it every time. What
+        the command sets there is the level of the main stream, for everybody
+        watching it, the app included. On a full-resolution view
+        (``sdes_main_stream``) it should act; not tried.
 
-        The call is kept because it is correct, it is what the app sends, and
-        other models are not covered by that measurement. Callers should not
-        rely on it changing the bitrate.
+        **Refused on an ordinary live view of an A001513**, with a warning and
+        False, and not remembered: there "hd" moves the viewer to the main
+        stream, H.265, which such a view cannot be sent, so the picture would
+        stop (``ModelProfile.quality_on_sub_stream``; read in the firmware).
 
         Source: KVSWebRTCChannel.setResolution (KVSWebRTCChannel.smali:15295) ->
         sendCtrl(0x320 = 800, SetStreamCtrlReq.parseContent(0, quality)) at :15314.
@@ -855,9 +866,18 @@ class _CameraControlsMixin:
         if q is None:
             _LOGGER.error("async_set_resolution: unknown quality %r", quality)
             return False
+        session = self._control_session()
+        if self._quality_would_stop_the_picture(session):
+            _LOGGER.warning(
+                "camera %s: resolution %s not sent: on this model it would stop the"
+                " picture of an ordinary live view. sdes_main_stream asks for the"
+                " full resolution",
+                getattr(self, "device_id", "?"),
+                quality,
+            )
+            return False
         self._desired_quality = quality.lower()
         payload = struct.pack("<IB3x", 0, q)
-        session = self._control_session()
         if session is None:
             _LOGGER.info(
                 "resolution %s remembered; the camera is not streaming, so it "
@@ -868,7 +888,7 @@ class _CameraControlsMixin:
         # Ask, and read what comes back.  The camera acks with 801 in
         # 0.01-0.19s and reports the new value through GETSTREAMCTRL afterwards
         # (where it implements 802), so the command is genuinely accepted - it
-        # simply does not change the encode.
+        # simply does not change the encode of the sub stream we are sent.
         #
         # Settled 2026-08-07 across both transports and every value the enum
         # defines, not just hd/sd: an A001064 was swept over all six
@@ -920,6 +940,13 @@ class _CameraControlsMixin:
         q = _STREAM_QUALITY.get(quality)
         session = self._control_session()
         if q is None or session is None:
+            return
+        if self._quality_would_stop_the_picture(session):
+            _LOGGER.debug(
+                "remembered resolution %s not sent: an ordinary view of this model"
+                " would lose its picture",
+                quality,
+            )
             return
         # Once per session: the public open applies it as it records the
         # session, and the serve loops apply it again when they prepare the

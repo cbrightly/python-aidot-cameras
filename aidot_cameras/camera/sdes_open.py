@@ -79,6 +79,7 @@ from .protocol import (
 from .. import settings
 from .._bg_tasks import spawn_bg_for
 from ._seq import _ap_seq
+from .live_view import MainStreamStills, client_class_of, gets_main_stream
 from .model_profiles import model_profile_of, plain_rtp_families
 
 _LOGGER = logging.getLogger(__name__)
@@ -1003,10 +1004,10 @@ def _should_direct_publish(
 
     And only for the codec the publisher is validated on. ``video_pt`` is what
     the serve SDP was narrowed to: 96 (H.264) is measured on seven cameras,
-    while H.265 has only ever been published synthetically - the A001064
-    chooses its own codec and answered H.264 every time it was asked. An H.265
-    session therefore keeps the ffmpeg serve, which has carried H.265 in the
-    field all along; ``video_pt=None`` (codec not yet known) does not gate.
+    while H.265 has only ever been published synthetically. An H.265 session (a
+    full-resolution live view, or a card playback) therefore keeps the ffmpeg
+    serve, which has carried H.265 in the field all along; ``video_pt=None``
+    (codec not yet known) does not gate.
     """
     if video_pt is not None and video_pt != _DIRECT_PUBLISH_VIDEO_PT:
         return False
@@ -1138,7 +1139,8 @@ _SDES_BACKGROUND_TASKS: set = set()
 
 
 # Payload types the ffmpeg SDP advertises per media line, and their alternates.
-# The SDP offers both because the camera picks one per session.
+# The SDP lists both because which one arrives depends on the stream the open
+# asked for (camera/live_view.py) and is known only once it does.
 # Video payloads the cameras negotiate: 96=H.264, 97/98=H.265 (two variants).
 _SDP_VIDEO_PTS = (96, 97, 98)
 _SDP_AUDIO_PTS = (0, 8)
@@ -1213,14 +1215,12 @@ _SDP_CODEC_BY_VIDEO_PT = {pt: codec for codec, pt in _SDP_VIDEO_PT_BY_CODEC.item
 def describe_video_profile(pt) -> str:
     """Name the video profile a session negotiated, for the log.
 
-    An A001064 was measured serving two profiles for identical requests - H264
-    1280x720 at 2.5-4.0 Mbps and H265 2560x1440 at ~1.1 Mbps - varying per
-    session with nothing on our side asking for either.  What selects it is
-    unknown, and it is unknown because nothing recorded it: bitrate figures
-    gathered before 2026-08-07 cannot be compared, since the codec that produced
-    each one was never written down.
-
-    Instrumentation, not a fix.  It asserts no cause.
+    An A001064 was measured serving two profiles for what looked like identical
+    requests - H264 1280x720 at 2.5-4.0 Mbps and H265 2560x1440 at ~1.1 Mbps.
+    What selects one is the client class in our own peer id (firmware read
+    2026-12-26, see camera/live_view.py), which was a random digit then.
+    Bitrate figures gathered before 2026-08-07 cannot be compared, since the
+    codec that produced each one was never written down.
 
     Deliberately limited to the payload type and its codec name, which is what
     the bridge knows when the first video packet lands.  Frame dimensions would
@@ -1661,8 +1661,11 @@ class _RtpDuplicateFilter:
         win[seq & self._mask] = tag
 
 
-def _pinned_video_pt(sd_playback, stream_settings=None) -> "Optional[int]":
-    """The video payload type this open pins, or None for SD playback.
+def _pinned_video_pt(
+    sd_playback, stream_settings=None, *, main_stream: bool = False
+) -> "Optional[int]":
+    """The video payload type this open pins, or None for SD playback and for a
+    full-resolution live view (``main_stream``), whatever the setting says.
 
     A playback open offers both codecs (the camera only adds the H265
     transceiver recorded H265 goes out on when the offer names two), so every
@@ -1670,7 +1673,9 @@ def _pinned_video_pt(sd_playback, stream_settings=None) -> "Optional[int]":
     payload type - must see none. Read from the global pin, the open rejected
     the recording it asked for as the wrong codec (A001064, 2026-10-27).
     """
-    return None if sd_playback is not None else _resolve_sdes_video_pt(stream_settings)
+    if sd_playback is not None or main_stream:
+        return None
+    return _resolve_sdes_video_pt(stream_settings)
 
 
 def _sd_playback_unservable(sd_playback, answer_sdp: str) -> bool:
@@ -1886,7 +1891,9 @@ def _pinned_codec_retry_limit() -> int:
 
     ``AIDOT_PINNED_CODEC_RETRIES``, read per call and guarded like the other
     tunables; 0 serves every session as it comes. The default of 2 (three
-    tries) turns a 14% chance of an H.265 session into about 0.3%.
+    tries) turned a 14% chance of an H.265 session into about 0.3%. That chance
+    was our own random client class; the class a live view announces now has no
+    H.265, so this should not be needed.
     """
     val = settings.read_or_none("AIDOT_PINNED_CODEC_RETRIES")
     if val is not None:
@@ -3092,8 +3099,14 @@ def rewrite_rtp_payload_type(pkt: bytes, pt: int) -> bytes:
 _SDES_ANSWER_VIDEO_PTS = (96, 97)
 
 
-def _should_capture_sprop(kind, decrypted: bool, sprop_done: bool) -> bool:
+def _should_capture_sprop(
+    kind, decrypted: bool, sprop_done: bool, main_stream: bool = False
+) -> bool:
     """May this packet's payload be mined for SPS/PPS and cached to disk?
+
+    Not on a full-resolution view (``main_stream``): the cache is the sub
+    stream's, and the main stream's H.264 sets, which a camera whose encoder is
+    set to H.264 sends, would differ from it and trip the marker below.
 
     ``decrypted`` is the load-bearing term.  The bridge's ``_fwd_pkt`` starts as the raw inbound packet and is rebound only
     when ``unprotect`` succeeds, so it stays ciphertext whenever there is no
@@ -3112,22 +3125,29 @@ def _should_capture_sprop(kind, decrypted: bool, sprop_done: bool) -> bool:
     trips the ``.unstable`` marker, disabling injection for that camera for good.
     A bad frame is cheap; a bad file is not.
     """
-    return bool(kind == "video" and decrypted and not sprop_done)
+    return bool(kind == "video" and decrypted and not sprop_done and not main_stream)
+
+
+def _with_sprop(ps, sdp: str, device_id: str) -> str:
+    """``sdp`` with the camera's cached H.264 parameter sets, which are its sub
+    stream's: not for a full-resolution view."""
+    return sdp if ps.main_stream else _inject_sprop(sdp, device_id)
 
 
 def _resolve_sdes_video_pt(stream_settings=None) -> Optional[int]:
     """Pin the OFFER to one video codec: H.264 (96) unless told otherwise.
 
-    The offer sent in webrtcReq advertises BOTH 96 (H264) and 97 (H265) and
-    expresses no preference, so the camera chooses which to send in its answer.
-    Measured on an A001064 across eleven sessions in one afternoon it chose H264
-    nine times and H265 twice for an otherwise identical request, and the codec
-    it chose determined the resolution (H264 -> 1280x720, H265 -> 2560x1440, 11
-    of 11).  A consumer that cannot decode a sudden 2560x1440 H265 stream, or
-    cannot absorb the bitrate change either way, has no means of preventing the
-    flip - and only an H.264 session feeds the in-sync HLS stream.  Pinning
-    removes the choice: measured 2026-08-07, an offer pinned to 96 produced
-    h264 1280x720 in 4 of 4 sessions.  The pin is the default since 1.0.0rc44.
+    What decides between H264 (96) and H265 (97) is the client class in our own
+    peer id, not the camera and not this pin (firmware read 2026-12-26): class 2,
+    which live views announce, is given the H.264 sub stream and no H.265
+    transceiver at all. The pin dates from when that class was a random digit.
+    An A001064 then sent H264 in nine and H265 in two of eleven sessions for
+    what looked like the same request, the resolution following the codec
+    (1280x720 and 2560x1440), and only an H.264 session feeds the in-sync HLS
+    stream. It is kept because it says what is wanted and costs nothing. It is
+    not consulted for a full-resolution view (``sdes_main_stream``), which
+    offers both: the H.265 transceiver is only made for an offer with two.
+    The pin is the default since 1.0.0rc44.
 
     It is the OFFER that matters, not the answer.  Traced live with every status
     line printed: this path sends webrtcReq carrying our offer and then reports
@@ -3139,8 +3159,8 @@ def _resolve_sdes_video_pt(stream_settings=None) -> Optional[int]:
     unset or empty pins 96; ``97`` pins H.265 - **do
     not**: an H265-only offer returned NO VIDEO (audio only, no video stream in
     the recording) in 3 of 3 interleaved rounds against 3 of 3 successes for 96
-    in the same run; ``none``/``off``/``0`` leaves the camera its choice (the
-    offer is then byte-identical to the unpinned one); anything else is the
+    in the same run; ``none``/``off``/``0`` leaves both in the offer (which
+    is then byte-identical to the unpinned one); anything else is the
     default.  A payload type the offer does not advertise would leave the
     camera nothing to send, so it is never pinned to.
     """
@@ -3169,7 +3189,7 @@ def _serve_video_pt(observed, answer, pinned) -> "Optional[int]":
     DTS noise.
 
     The answer and the wire agree: measured 2026-09-04 by reading the first
-    decrypted NAL of 44 cold opens, the camera picks a codec per session --
+    decrypted NAL of 44 cold opens (made with a random client class) --
     40 of the 44 negotiated H.264 (payload begins 0x67, an H.264 SPS with
     profile_idc 0x4D level 0x1F, matching the avc1.4D001F go2rtc reports) and 4
     negotiated H.265 (0x40/0x42/0x44 -- VPS, SPS, PPS -- then 0x62 FU
@@ -3228,7 +3248,7 @@ def narrow_sdp_payload_types(sdp_text: str, keep_video=None, keep_audio=None) ->
     ffmpeg binds each RTP depacketizer to the FIRST payload type on the m-line and
     silently discards packets carrying any other one.  The SDP written for the
     bridge lists both candidates per line (``m=video ... 96 97`` for H.264/H.265,
-    ``m=audio ... 0 8`` for PCMU/PCMA) because which one the camera uses varies per
+    ``m=audio ... 0 8`` for PCMU/PCMA) because which one arrives differs per
     session, so whichever it actually sends has to be promoted before launch.
 
     Getting this wrong on the VIDEO line costs the picture.  Getting it wrong on the
@@ -4213,6 +4233,7 @@ def make_sdes_bridge(
     get_dc_answer_has_app,
     _session_mode=1,
     _media_hold=None,
+    _stills=None,
     _br_first_di_logged=False,
     _br_first_srtp_logged=False,
     _br_first_req_dumped=False,
@@ -6286,6 +6307,7 @@ def make_sdes_bridge(
                             _kind,
                             _decrypted,
                             getattr(_bridge_fn, "_sprop_done", False),
+                            _stills is not None,
                         ):
                             _ps = _extract_param_sets_from_rtp(_fwd_pkt)
                             if _ps:
@@ -6419,6 +6441,12 @@ def make_sdes_bridge(
                                 _media_progress[0] = _time_br.monotonic()
                                 _media_counts[0] += 1
                                 _media_counts[1] += len(_fwd_pkt)
+                                if (
+                                    _stills is not None
+                                    and _kind == "video"
+                                    and _pt_out != _DIRECT_PUBLISH_VIDEO_PT
+                                ):
+                                    _stills.feed(_fwd_pkt, _time_br.monotonic())
                         except Exception:
                             _LOGGER.debug(
                                 "camera %s: swallowed exception in %s",
@@ -6570,6 +6598,10 @@ class _SdesOpenState:
     terminal_error_fut: "Any"
     #: An SD playback request (``sd_playback.SdPlaybackStart``); None for live.
     sd_playback: "Any" = None
+    #: A live view that asked for the camera's main stream. Read from the peer
+    #: id, which is what the camera goes by, so one open keeps to one answer if
+    #: the option changes meanwhile.
+    main_stream: "bool" = dataclasses.field(init=False)  # build_offer
     _open_started_at: "Any" = dataclasses.field(init=False)  # head
     _live_power_type: "Any" = dataclasses.field(init=False)  # head
     _live_p2p_cache: "Any" = dataclasses.field(init=False)  # head
@@ -7148,11 +7180,22 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
     # only on the branch where the camera offers first, which this camera
     # did not take, so pinning there changed nothing at all while the
     # arms still came out looking like the pin had worked.  Only
-    # AIDOT_SDES_VIDEO_PT=none leaves the camera its choice.
-    # SD playback offers both codecs: the camera only creates the H265
-    # transceiver recorded H265 is sent to when the offer names two
+    # AIDOT_SDES_VIDEO_PT=none leaves both codecs in.
+    # SD playback and a full-resolution live view offer both codecs: the
+    # camera only creates the H265 transceiver when the offer names two
     # (u8VideoCodecCnt >= 2 in its codec decision).
-    _pin_video_pt = _pinned_video_pt(ps.sd_playback, settings.stream_settings_of(self))
+    ps.main_stream = ps.sd_playback is None and gets_main_stream(
+        client_class_of(ps.peer_id)
+    )
+    _pin_video_pt = _pinned_video_pt(
+        ps.sd_playback, settings.stream_settings_of(self), main_stream=ps.main_stream
+    )
+    if ps.main_stream:
+        _LOGGER.info(
+            "camera %s: asking for the full-resolution stream (H.265); ffmpeg serves"
+            " it, and there is no in-sync HLS for it",
+            self.device_id,
+        )
     if _pin_video_pt is not None:
         ps.sdes_offer_sdp = narrow_sdp_payload_types(
             ps.sdes_offer_sdp, keep_video=_pin_video_pt
@@ -7300,7 +7343,7 @@ async def _sdes_open_write_ffmpeg_sdp_and_send_webrtcreq(
         # executor (not as an eagerly-evaluated arg) so the blocking open()
         # does not run on the event loop.
         None,
-        lambda: _make_sdp_tempfile(_inject_sprop(ffmpeg_sdp, self.device_id)),
+        lambda: _make_sdp_tempfile(_with_sprop(ps, ffmpeg_sdp, self.device_id)),
     )
     ps._cl(os.unlink, ps.sdp_path)  # released with the sockets on a cancelled open
 
@@ -8494,7 +8537,7 @@ class _SdesOpenMixin:
             await asyncio.get_running_loop().run_in_executor(
                 None,
                 lambda: _write_text_file(
-                    ps.sdp_path, _inject_sprop(_br_sdp, self.device_id)
+                    ps.sdp_path, _with_sprop(ps, _br_sdp, self.device_id)
                 ),
             )
         except Exception as _br_sdp_exc:
@@ -8662,6 +8705,11 @@ class _SdesOpenMixin:
             get_dc_answer_has_app=lambda: ps._dc_answer_has_app,
             _session_mode=_sd_session_mode(ps.sd_playback),
             _media_hold=_media_hold,
+            # A full-resolution view's keyframes, for snapshots: ffmpeg serves
+            # it, and gives none back.
+            _stills=(
+                MainStreamStills(live_still_of(self).note) if ps.main_stream else None
+            ),
         )
         _bridge_thread = _threading_br.Thread(
             target=_bridge_fn, daemon=True, name="sdes-bridge"
@@ -8783,7 +8831,7 @@ class _SdesOpenMixin:
             ps._serve_video_pt = _serve_video_pt(
                 observed_vpt,
                 ps._answer_video_pt,
-                _pinned_video_pt(ps.sd_playback, _settings),
+                _pinned_video_pt(ps.sd_playback, _settings, main_stream=ps.main_stream),
             )
             ps._direct_publish = _should_direct_publish(
                 ps.rtsp_push_url,
@@ -9163,7 +9211,11 @@ class _SdesOpenMixin:
             )
             raise AidotCameraNoMedia(waited_s=_waited)
         _vpt = _first_video_pt[0]
-        _pinned = _pinned_video_pt(ps.sd_playback, settings.stream_settings_of(self))
+        _pinned = _pinned_video_pt(
+            ps.sd_playback,
+            settings.stream_settings_of(self),
+            main_stream=ps.main_stream,
+        )
         _mismatches = getattr(self, "_pinned_codec_mismatches", 0)
         if _should_retry_pinned_codec(
             _vpt,
@@ -9217,7 +9269,9 @@ class _SdesOpenMixin:
             # ANNOUNCE carry a parameterless H.265 stream that go2rtc rejects
             # outright - no publisher, and every viewer sees a 404.
             _answer_video_pt[0] = ps._answer_video_pt
-            _pin_pt = _pinned_video_pt(ps.sd_playback, _settings)
+            _pin_pt = _pinned_video_pt(
+                ps.sd_playback, _settings, main_stream=ps.main_stream
+            )
             if _pin_pt is not None:
                 _LOGGER.info(
                     "camera %s: the observed payload type is not one this SDP "
@@ -9658,6 +9712,7 @@ class _SdesOpenMixin:
             first_video_pt=_first_video_pt,
             first_audio_pt=_first_audio_pt,
             device_id=getattr(self, "device_id", None),
+            client_class=client_class_of(ps.peer_id),
             responses=_avio_responses,
             abort_chan=_abort_chan,
             # The PLAYCONTROL reply usually lands alongside the first media;
