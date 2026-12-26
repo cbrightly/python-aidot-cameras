@@ -1762,6 +1762,14 @@ _EVENT_DETECTION_WORDS = (
 )
 
 
+#: A battery camera says this every 5 s for as long as it is awake.
+_AWAKE_EVENT = "sleep_status_changed"
+#: One after this long without is a camera that has just woken.
+_AWAKE_AFTER_S = 15.0
+#: Its recording is on the cloud's list some seconds after it woke: look then too.
+_AWAKE_LOOK_AGAIN_S = 12.0
+
+
 def _event_name_is_detection(name: str) -> bool:
     """Whether an event notice's name says a detection happened (the names
     the cloud uses are not documented; the periodic live heartbeat does not
@@ -6684,6 +6692,11 @@ class CameraMixin(
         loop = asyncio.get_running_loop()
         seen_names: set[str] = set()
         last_poke = [float("-inf")]
+        last_awake = [float("-inf")]
+
+        def _woke() -> None:
+            _call_guarded(callback)
+            loop.call_later(_AWAKE_LOOK_AGAIN_S, _call_guarded, callback)
 
         def _handler(topic, payload) -> None:
             notice = _parse_account_notice(
@@ -6695,10 +6708,12 @@ class CameraMixin(
             name = str(
                 inner.get("event") or inner.get("eventType") or inner.get("type") or ""
             )[:40]
-            # Measured 2026-11-11: during a live view the cloud sends a
-            # devEventNotif for the camera every 5 s (a session heartbeat,
-            # not a detection), and the app itself reads devEventNotif only
-            # for a lights feature. So a notice pokes the poll only when its
+            # Measured 2026-11-11: during a live view a devEventNotif comes for
+            # the camera every 5 s, and the app itself reads devEventNotif only
+            # for a lights feature. It is the A001513 saying that it is awake
+            # (_AWAKE_EVENT; its firmware, V3.01.03), viewed or not. So the
+            # first after a silence is a camera that has just been woken, by its
+            # motion sensor if not by us, and any other notice pokes the poll only when its
             # name says detection, and each new name is logged once so the
             # vocabulary can be read off an INFO log.
             if name not in seen_names:
@@ -6710,14 +6725,23 @@ class CameraMixin(
                     name,
                     sorted(inner.keys())[:8],
                 )
+            now = time.monotonic()
+            if name == _AWAKE_EVENT:
+                silent_for = now - last_awake[0]
+                last_awake[0] = now
+                if silent_for > _AWAKE_AFTER_S:
+                    loop.call_soon_threadsafe(_woke)
+                return
             if not _event_name_is_detection(name):
                 return
-            now = time.monotonic()
             if now - last_poke[0] < _EVENT_POKE_MIN_GAP_S:
                 return
             last_poke[0] = now
             loop.call_soon_threadsafe(_call_guarded, callback)
 
+        # Where the camera itself speaks; the cloud's notices come on the
+        # account's topics, which the watch subscribes.
+        await pm.subscribe([f"iot/v1/cb/{device_id}/#"])
         await self._install_account_watch("_event_watch", pm, _handler)
         return True
 

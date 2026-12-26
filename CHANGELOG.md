@@ -40,6 +40,9 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 - **`has_power_switch`** on a camera client, and `power_switch` in the model table.
 
 ### Changed
+- **A battery camera's motion event comes sooner.** The camera says that it is awake;
+  `async_watch_events` now calls back when that begins, and once more 12 s later,
+  rather than leaving the event to the next poll (30 s). Read in the A001513 firmware.
 - **`async_set_power` returns False on an A001513**, with a warning and nothing sent,
   and `status.powered` stays None. The firmware accepts `TurnOnOff`, answers that all
   is well and does nothing (V3.01.03), so a camera that had been "switched off" went
