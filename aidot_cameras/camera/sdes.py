@@ -89,6 +89,7 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         playback=None,
         playback_clock=None,
         playback_output=None,
+        playback_feed=None,
         recording_capture=None,
         recording_output=None,
     ) -> None:
@@ -169,6 +170,8 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         # stop() moves onto that clock.
         self._playback_clock = playback_clock
         self._playback_output = playback_output
+        #: What puts a growing file's packets on that clock (RecordingFeed).
+        self._playback_feed = playback_feed
         #: Goes back for the rest of a recording's sound (gather_sound).
         self._sound_task: "Optional[asyncio.Task]" = None
         self._sound_gathering = asyncio.Event()
@@ -583,6 +586,9 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         try:
             ports = await asyncio.get_running_loop().run_in_executor(None, read_ports)
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                if self._playback_feed is not None:
+                    for pkt, port in self._playback_feed.finish():
+                        sock.sendto(pkt, ("127.0.0.1", port))
                 for port in ports:
                     sock.sendto(_RTCP_BYE, ("127.0.0.1", port))
         except (OSError, ValueError, IndexError):

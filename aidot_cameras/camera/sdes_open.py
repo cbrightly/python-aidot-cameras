@@ -9638,6 +9638,7 @@ class _SdesOpenMixin:
             playback_end_waiter=_sd_end_waiter,
             playback=ps.sd_playback,
             playback_clock=_media_hold.clock if ps.sd_playback is not None else None,
+            playback_feed=_media_hold.feed,
             # Put on the recording's clock at the stop, unless it was on the way.
             playback_output=(
                 _record_to

@@ -828,6 +828,8 @@ class RecordingFeed:
         self._early: "list[tuple[bytes, int, int]]" = []  # sound from before it
         self._linear: "Optional[tuple[int, int]]" = None  # sound: ts in, ts out
         self._sound_ms: "Optional[int]" = None  # sent up to, silence included
+        self._picture_ms = 0  # of the newest picture
+        self._picture_step = 0  # how long after the one before it came
         self._sound_came = 0.0
         self._sound_seq = 0  # the last number sent
         self._shift: "Optional[int]" = None  # from the camera's numbers to ours
@@ -869,6 +871,9 @@ class RecordingFeed:
         if first:
             self._origin, self._sound_came = ms, self._now()
             self._first_video = ts_in, ms
+        if ms > self._picture_ms:
+            self._picture_step = 0 if first else ms - self._picture_ms
+            self._picture_ms = ms
         assert self._first_video is not None
         sent_ms = ((ts_in - self._first_video[0]) & 0xFFFFFFFF) / 90
         if 0 < sent_ms < 0x7FFFFFFF / 90:
@@ -880,6 +885,18 @@ class RecordingFeed:
             if self._sound_ms is None and self.silence is not None:
                 out.append(self._silent(*self.silence, 0))
         return out + self._silence_up_to(ms - 1000)
+
+    def finish(self) -> "list[tuple[bytes, int]]":
+        """What makes the sound last as long as the picture, to be sent when no
+        more of either comes: silence at its end (the encoder fills what is
+        between). A recording sent too fast has 3 to 4 s less sound, and
+        a player that takes the two in pieces cannot go on into one without."""
+        if self._origin is None or self.silence is None:
+            return []
+        at = self._picture_ms + self._picture_step - _SILENCE_MS
+        if at - (self._sound_ms or self._origin) <= _SILENCE_MS:
+            return []
+        return [self._silent(*self.silence, at - self._origin)]
 
     def _ts(self, ms: int, per_ms: int) -> int:
         assert self._origin is not None

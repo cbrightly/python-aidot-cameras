@@ -104,6 +104,20 @@ def test_silence_does_not_take_the_place_of_a_night_recordings_sound():
     assert _ts(pkt) == 3000 * 8
 
 
+def test_the_sound_is_ended_with_the_picture():
+    feed = sp.RecordingFeed()
+    feed.silence = 5000, 8
+    assert feed.finish() == []  # nothing came
+    for i in range(21):  # 4.2 s of picture, 2 s of sound
+        feed.take(_pkt(97, i, 1 + i * 4500, START + i * 200), 5002)
+    for i in range(40):
+        ((last, _),) = feed.take(_pkt(8, i, i * 400, START + 50 * i + 1), 5000)
+    ((pkt, port),) = feed.finish()
+    assert port == 5000 and pkt[12:] == b"\xd5" * 320
+    assert _ts(pkt) == (1000 + 4200 - 40) * 8 and _seq(pkt) == _seq(last) + 1
+    assert feed.finish() == []
+
+
 def _plain(pt, seq, ts):
     return bytes([0x80, pt]) + struct.pack("!HII", seq, ts & 0xFFFFFFFF, 7) + b"data"
 
@@ -196,7 +210,11 @@ class Camera:
                         break
                     self._unit(self.units[at], self.first + at * self.step)
                     at += 1
-                while self.sound and sound_ms - start * self.step - 2060 <= gone:
+                while (
+                    self.sound
+                    and sound_ms - start * self.step - 2060 <= gone
+                    and sound_ms <= len(self.units) * self.step - 64
+                ):
                     self._send(8, self.first + sound_ms, b"\x55\x2a" * 256, True)
                     sound_ms, self.ts[8] = sound_ms + 64, self.ts[8] + 512
                 time.sleep(0.005)
@@ -272,7 +290,9 @@ def _play(tmp_path, *, seconds, fps, speed, **camera):
             ends = [max(v, default=0.0) for v in at.values()]
             grown.append((round(time.monotonic() - began, 1), *ends))
             assert time.monotonic() - began < 3 * seconds + 20
-        session = SimpleNamespace(_proc=writer, _sdp_path=str(sdp))
+        session = SimpleNamespace(
+            _proc=writer, _sdp_path=str(sdp), _playback_feed=hold.feed
+        )
         await SdesSession._end_playback_writer(session)
 
     try:
@@ -290,8 +310,9 @@ def _check_whole(at, ts, seconds, fps):
     assert len(video) == seconds * fps
     base = video[0]
     assert [round((v - base) * fps) for v in video] == list(range(seconds * fps))
-    # Sound from the first picture to the last second, without a break.
-    assert abs(sound[0] - base) < 0.1 and sound[-1] - base > seconds - 4.5
+    # Sound from the first picture to the end of the last, without a break.
+    assert abs(sound[0] - base) < 0.1
+    assert sound[-1] - base == pytest.approx(seconds, abs=0.1)
     assert max(b - a for a, b in zip(sound, sound[1:])) < 0.05
     bad = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", str(ts), "-f", "null", "-"],
@@ -318,7 +339,8 @@ def test_a_night_recording_can_be_watched_from_the_first_seconds(tmp_path):
         text=True,
     ).stderr
     silent = [float(x) for x in re.findall(r"silence_duration: ([0-9.]+)", quiet)]
-    assert sum(silent) < 6, silent  # 2 s before it starts, holes at the end
+    # 2 s before it starts, a hole near the end, and from its end on.
+    assert sum(silent) < 9 and max(silent) < 4.5, silent
 
 
 @ffmpeg

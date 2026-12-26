@@ -35,7 +35,8 @@ for. One setting is retired.
   on the recording's own clock, where an SDES camera's file was put on it only
   at the end and its sound was a data stream no player reads. On an A001064 a
   60 s clip could be read from 6 s after the open on, and from then grew about as
-  fast as it plays, by day and by night. Without
+  fast as it plays, by day and by night. Its sound lasts as long as its picture,
+  with silence where the camera sent none. Without
   `growing` the file is as before. A DTLS camera's (A000088) always was like
   that.
 
