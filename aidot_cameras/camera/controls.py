@@ -26,6 +26,7 @@ from .models import (
     _cloud_reports_offline,
     parse_firmware_version_list,
 )
+from .model_profiles import model_profile_of
 from .stream_health import _tracker_of
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,6 +42,9 @@ LIGHT_BEHAVIORS = {"constant": 0, "flash": 1}
 #: free range, and a value outside the set is accepted on the wire and ignored,
 #: which would leave a control reporting a setting the camera never applied.
 LIGHT_LINGER_DURATIONS = (20, 30, 40, 50)
+
+#: How long the siren sounds for one command, in seconds: what the app asks for.
+SIREN_DURATION_S = 30
 
 #: The floodlight level the camera accepts (``Dimming``: min 10, max 100).
 #: The floor is 10, not 0: 0 is out of range rather than "off", and off is
@@ -197,6 +201,11 @@ class _CameraControlsMixin:
         """Enable or disable HDR (HDRStatus)."""
         return await self.async_set_device_attribute("HDRStatus", 1 if enabled else 0)
 
+    @property
+    def has_power_switch(self) -> bool:
+        """Whether this camera acts on its power switch (``async_set_power``)."""
+        return model_profile_of(self).power_switch
+
     async def async_set_power(self, on: bool) -> bool:
         """Switch the camera itself on or off (``TurnOnOff``, the app's
         live-screen power switch).
@@ -208,7 +217,19 @@ class _CameraControlsMixin:
         ``status.powered`` and pause rather than retry while it is off, so the
         state is recorded here as soon as the write is acknowledged, ahead of
         the camera's own report.
+
+        False, with nothing sent, on a model whose firmware takes the write
+        and ignores it (``ModelProfile.power_switch``; ``has_power_switch``).
+        What stops such a camera recording is its motion detection
+        (:meth:`async_set_motion_detection`).
         """
+        if not self.has_power_switch:
+            _LOGGER.warning(
+                "camera %s: this model has no power switch: its firmware accepts "
+                "the setting and ignores it. Turn its motion detection off instead",
+                self.device_id,
+            )
+            return False
         ok = await self.async_set_device_attribute("TurnOnOff", 1 if on else 0)
         if ok:
             self.status.powered = on
@@ -234,11 +255,14 @@ class _CameraControlsMixin:
         """Turn the camera's siren on or off."""
         # Siren uses devActionReq(action="playSound", in=[on,1,30])
         # in[0]=1/0, in[1]=type?, in[2]=duration seconds
-        # No attr notification comes back - track state locally.
         result = await self.async_trigger_device_action(
-            "playSound", [1 if on else 0, 1, 30]
+            "playSound", [1 if on else 0, 1, SIREN_DURATION_S]
         )
-        self.status.siren = on
+        # It stops by itself after that long. The camera says so on its own
+        # topic (sirenRing 0; async_watch_attributes), and a consumer that does
+        # not watch has to let the state lapse.
+        if result:
+            self.status.siren = on
         return result
 
     #: Sound-detection algorithms, in the order the camera reports them. The

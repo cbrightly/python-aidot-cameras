@@ -687,8 +687,15 @@ after the last `setKeepAliveTime` renewal whether a sleep was sent or not. The
 same held for every variant tried - the web app's `{"status"}`-only body, the
 v32 API host, the MQTT `lowPowerActiveStateReq` (whose
 `lowPowerActiveStateResp` comes from the cloud, not the camera), all of them at
-once, and `setKeepAliveTime` with 0. The battery cost of a view is therefore set
-by the wake, not by how the view ends: wake a battery camera only when needed.
+once, and `setKeepAliveTime` with 0.
+
+The A001513's firmware (V3.01.03) says why: it returns from a "sleep" message
+without doing anything, and a keep-alive time can only lengthen the time left. It
+also says that those measurements, taken with no session open, do not carry over
+to a view. A connected stream is granted 300 s, and when the last thing keeping
+the camera busy ends, the time left becomes 0.1 s. So a view that is closed
+properly should be followed by sleep within seconds, and one that just goes quiet
+is held for 20 s first. That part is read from the code and not yet measured.
 
 **Media that arrives twice.** A camera the library reaches by two routes - the
 TURN relay and a NAT path, as for one behind a second NAT on another subnet -

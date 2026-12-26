@@ -6,6 +6,21 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Added
+- **`async_watch_attributes(callback)`**: what a camera reports by itself
+  (`setDevAttrNotif` on its own topic) goes into `status` as it arrives: a setting
+  changed in the app, the siren starting and stopping, all of a battery camera's
+  properties at each wake. Until now all of it waited for the next cloud poll, and
+  the end of the siren was never seen. `async_stop_watching_attributes()` ends it.
+- **`has_power_switch`** on a camera client, and `power_switch` in the model table.
+
+### Changed
+- **`async_set_power` returns False on an A001513**, with a warning and nothing sent,
+  and `status.powered` stays None. The firmware accepts `TurnOnOff`, answers that all
+  is well and does nothing (V3.01.03), so a camera that had been "switched off" went
+  on recording, while the library stopped serving its streams.
+- `status.siren` follows a command only when the command went out.
+
 ## [1.8.1]
 
 **Check your cameras:** if motion detection was ever switched on through this library

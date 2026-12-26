@@ -119,7 +119,11 @@ class CameraStatusData(DeviceStatusData):
     #: switch). Off, the camera answers MQTT (properties can still be written)
     #: but refuses to stream: a webrtcReq gets no answer (measured 2026-11-09
     #: on an A000088). None until the cloud has reported it.
+    #: Stays None on a model whose firmware ignores the switch.
     powered: Optional[bool] = None
+    #: Whether ``TurnOnOff`` means anything on this camera
+    #: (``ModelProfile.power_switch``, set by the client).
+    has_power_switch: bool = True
     night_vision_mode: Optional[str] = None  # "auto" | "on" | "off"
     ir_light: Optional[bool] = None  # nightVisionIRLight 0/1
     floodlight: Optional[bool] = None
@@ -192,7 +196,7 @@ class CameraStatusData(DeviceStatusData):
             self.hdr = b
         if (b := _as_bool(attr.get("micEnable"))) is not None:
             self.microphone = b
-        if (b := _as_bool(attr.get("TurnOnOff"))) is not None:
+        if self.has_power_switch and (b := _as_bool(attr.get("TurnOnOff"))) is not None:
             self.powered = b
         if (v := attr.get("nightVisionMode")) is not None:
             nv = _as_int(v)

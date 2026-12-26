@@ -50,6 +50,7 @@ from .models import (  # re-exported: data models split into models.py
     CameraDeviceInformation,
     CameraStatusData,
     _as_int,
+    _as_bool,
     _camera_powered_off,
     _cloud_reports_offline,
     _cloud_says_unavailable,
@@ -3492,6 +3493,7 @@ class CameraMixin(
         self.info = CameraDeviceInformation(device)
         for _k, _v in _core_info.__dict__.items():
             self.info.__dict__.setdefault(_k, _v)
+        self.status.has_power_switch = model_profile_of(self).power_switch
         # livePlayReq dseq - app parity (Q0(): starts at 100, increments per
         # request).  Camera tracks the live-play sequence; 0 is not a valid seq.
         self._live_dseq = 100
@@ -5346,9 +5348,9 @@ class CameraMixin(
         """Reflect a written attribute in local status right away (optimistic).
 
         HA control entities then show the new value at once instead of
-        waiting for the next 5-min cloud-properties poll. Cameras don't push
-        setDevAttrNotif, so the poll is the only confirmation; it re-validates
-        this on its next run. Uses the same parser as the poll, so only known
+        waiting for the next 5-min cloud-properties poll, which re-validates
+        this on its next run; a consumer of ``async_watch_attributes`` has the
+        camera's own confirmation at once. Uses the same parser as the poll, so only known
         attributes update (others are no-ops). Never raises.
         """
         try:
@@ -6651,11 +6653,63 @@ class CameraMixin(
         await self._install_account_watch("_event_watch", pm, _handler)
         return True
 
-    async def _install_account_watch(self, attr: str, pm: Any, handler: Any) -> None:
-        """Listen on the account's topics with ``handler``, in place of any
-        watch already kept under ``attr``."""
+    async def async_watch_attributes(self, callback: "Callable[[], None]") -> bool:
+        """Read the camera's own reports of its settings and state as it sends
+        them, and call ``callback()`` on the loop after each.
+
+        The firmware publishes ``setDevAttrNotif`` on the camera's topic after
+        every accepted write, whoever made it, all its properties after each
+        connect to the broker (every wake of a battery camera), and by itself
+        when the siren starts and stops, the floodlight or the SD card changes
+        and the charger is unplugged (read in the A001064 V3.05.25 and A001513
+        V3.01.03 firmware; the A000088 has the message, its occasions are not
+        traced). ``status`` is updated before the callback. Without a watch the
+        same values arrive with the next cloud poll, the siren's not at all.
+        Returns False when there is no MQTT session to listen on.
+        """
+        pm = await self._get_persistent_mqtt()
+        if pm is None:
+            return False
+        device_id = self.device_id
+        prefix = f"iot/v1/cb/{device_id}/"
+        loop = asyncio.get_running_loop()
+
+        def _apply(attrs: dict) -> None:
+            self.status.update_from_camera_attributes(attrs)
+            if (ringing := _as_bool(attrs.get("sirenRing"))) is not None:
+                # Read here and not with the cloud's copy of the properties:
+                # one that is behind would hold a siren on that has stopped.
+                self.status.siren = ringing
+            callback()
+
+        def _handler(topic, payload) -> None:
+            if not str(topic).startswith(prefix):
+                return
+            notice = _parse_account_notice(
+                payload, ("setDevAttrNotif",), device_id, window=1 << 16
+            )
+            if notice is None:
+                return
+            attrs = notice[1].get("attr")
+            if isinstance(attrs, dict) and attrs:
+                loop.call_soon_threadsafe(_call_guarded, lambda: _apply(attrs))
+
+        await self._install_account_watch(
+            "_attribute_watch", pm, _handler, topic=f"{prefix}#"
+        )
+        return True
+
+    async def async_stop_watching_attributes(self) -> None:
+        """Stop the ``async_watch_attributes`` listener, if any."""
+        self._remove_account_watch("_attribute_watch")
+
+    async def _install_account_watch(
+        self, attr: str, pm: Any, handler: Any, topic: "Optional[str]" = None
+    ) -> None:
+        """Listen on the account's topics (or ``topic``) with ``handler``, in
+        place of any watch already kept under ``attr``."""
         self._remove_account_watch(attr)
-        await pm.subscribe([f"iot/v1/c/{self.user_id}/#"])
+        await pm.subscribe([topic or f"iot/v1/c/{self.user_id}/#"])
         # Kept with the connection it was added to: that connection can be
         # retired and rebuilt (a credential refusal), and the handler must
         # come off the one it is on, not whichever is current then. A rebuilt

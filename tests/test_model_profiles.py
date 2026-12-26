@@ -38,7 +38,8 @@ TABLE_MODULE = os.path.join("aidot_cameras", "camera", "model_profiles.py")
 # The rules as four separate lists, each asked of the id on its own, the way
 # they were written before the table - except that all four now match the
 # family by substring. The last two used to match the whole id
-# "LK.IPC.A001064", which left a revision suffix without them.
+# "LK.IPC.A001064", which left a revision suffix without them. (power_switch
+# came with the table; no list was ever kept for it.)
 _WAS_BATTERY = ("A001513", "A001108", "A001360")
 _WAS_PLAIN_RTP = ("A001064", "A001513")
 _WAS_NO_DATACHANNEL = ("A001064",)
@@ -52,6 +53,7 @@ def _as_it_was(model_id) -> dict[str, bool]:
         "plain_rtp": any(m in model for m in _WAS_PLAIN_RTP),
         "offer_datachannel": not any(m in model for m in _WAS_NO_DATACHANNEL),
         "sdes_fast_liveplay": not any(m in model for m in _WAS_NO_FAST_LIVEPLAY),
+        "power_switch": "A001513" not in model,
     }
 
 
@@ -61,15 +63,23 @@ def _decisions(profile: ModelProfile) -> dict[str, bool]:
         "plain_rtp": profile.plain_rtp,
         "offer_datachannel": profile.offer_datachannel,
         "sdes_fast_liveplay": profile.sdes_fast_liveplay,
+        "power_switch": profile.power_switch,
     }
 
 
-def _d(battery=False, plain_rtp=False, offer_datachannel=True, sdes_fast_liveplay=True):
+def _d(
+    battery=False,
+    plain_rtp=False,
+    offer_datachannel=True,
+    sdes_fast_liveplay=True,
+    power_switch=True,
+):
     return {
         "battery": battery,
         "plain_rtp": plain_rtp,
         "offer_datachannel": offer_datachannel,
         "sdes_fast_liveplay": sdes_fast_liveplay,
+        "power_switch": power_switch,
     }
 
 
@@ -78,8 +88,8 @@ def _d(battery=False, plain_rtp=False, offer_datachannel=True, sdes_fast_livepla
 PINNED = {
     "LK.IPC.A000088": _d(),
     "LK.IPC.A000088-1": _d(),
-    "LK.IPC.A001513": _d(battery=True, plain_rtp=True),
-    "LK.IPC.A001513-1": _d(battery=True, plain_rtp=True),
+    "LK.IPC.A001513": _d(battery=True, plain_rtp=True, power_switch=False),
+    "LK.IPC.A001513-1": _d(battery=True, plain_rtp=True, power_switch=False),
     "LK.IPC.A001064": _d(
         plain_rtp=True, offer_datachannel=False, sdes_fast_liveplay=False
     ),

@@ -71,6 +71,14 @@ class ModelProfile:
     #: False is a correctness exclusion that no option or variable overrides.
     sdes_fast_liveplay: bool = True
 
+    #: The camera acts on its power switch (``TurnOnOff``). False where the
+    #: firmware takes the write, answers that all is well and does nothing: the
+    #: A001513's setter is empty and its getter always says 1 (V3.01.03,
+    #: ``lds_camera_set_privacy_mode``). There the switch is not offered and a
+    #: reported value is not believed, as it would leave a camera "off" that
+    #: goes on recording.
+    power_switch: bool = True
+
 
 #: One row per model family. A family not listed gets :data:`GENERIC_PROFILE`.
 MODEL_PROFILES: tuple[ModelProfile, ...] = (
@@ -78,7 +86,7 @@ MODEL_PROFILES: tuple[ModelProfile, ...] = (
     # because its cloud profile says so, and the generic handling fits it.
     ModelProfile(family="A000088"),
     # "L2" battery camera.
-    ModelProfile(family="A001513", battery=True, plain_rtp=True),
+    ModelProfile(family="A001513", battery=True, plain_rtp=True, power_switch=False),
     # PTZ. No data channel: across runs it answered a datachannel offer with
     # no m=application section, a different kind, or extra video sections,
     # each of which breaks setRemoteDescription. No fast-liveplay: it must be
@@ -117,6 +125,7 @@ def _combined(rows: list[ModelProfile]) -> ModelProfile:
         plain_rtp=any(p.plain_rtp for p in rows),
         offer_datachannel=all(p.offer_datachannel for p in rows),
         sdes_fast_liveplay=all(p.sdes_fast_liveplay for p in rows),
+        power_switch=all(p.power_switch for p in rows),
     )
 
 

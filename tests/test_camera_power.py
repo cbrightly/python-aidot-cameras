@@ -149,3 +149,29 @@ def test_set_power_stamps_the_write(make_camera_device_client):
     cam.async_set_device_attribute = _set
     asyncio.run(cam.async_set_power(True))
     assert cam._power_write[1] is True
+
+
+def test_a_model_that_ignores_the_switch_is_never_off(make_camera_device_client):
+    """The A001513's firmware takes TurnOnOff, answers that all is well and does
+    nothing (V3.01.03): a write is refused here instead of believed, and what the
+    cloud kept of an earlier one does not hold the camera "off"."""
+    cam = make_camera_device_client("A001513")
+    writes = []
+
+    async def _set(name, value, **kw):
+        writes.append((name, value))
+        return True
+
+    cam.async_set_device_attribute = _set
+    assert cam.has_power_switch is False
+    assert asyncio.run(cam.async_set_power(False)) is False
+    assert writes == []
+    cam.status.update_from_camera_attributes({"TurnOnOff": "0", "micEnable": "1"})
+    assert cam.status.powered is None and cam.status.microphone is True
+    assert not _camera_powered_off(cam)
+
+
+def test_the_other_models_have_a_switch(make_camera_device_client):
+    for model in ("A000088", "A001064"):
+        cam = make_camera_device_client(model)
+        assert cam.has_power_switch and cam.status.has_power_switch

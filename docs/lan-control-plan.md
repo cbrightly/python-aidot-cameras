@@ -19,7 +19,7 @@ path on this hardware.
    connect -> login -> cmd(s) -> close, one in-flight session per camera.
 2. **setDevAttr works + applies.** Toggled LedOnOff 0->1 (readback confirmed), restored
    0 (confirmed). Camera returns setDevAttrResp.
-3. **No push.** Camera does NOT emit setDevAttrNotif on change => status stays poll-based
+3. **No push over this socket** (over MQTT there is one). Camera does NOT emit setDevAttrNotif on change => status stays poll-based
    (short-lived getDevAttr on interval) or cloud. No local motion/occupancy push.
 4. **Latency.** connect+login 34-400ms (warm ~50ms / cold ~300ms), set+ack ~250ms.
    One-off op ~300-650ms; burst (hold for the interaction, idle-close) ~250ms/cmd.
