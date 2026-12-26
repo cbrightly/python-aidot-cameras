@@ -7,6 +7,7 @@ preserving extraction; re-exported from client.py.
 
 import asyncio
 import logging
+import subprocess
 from typing import Callable, Optional
 
 from .constants import (
@@ -25,6 +26,9 @@ from .protocol import (
 from .sd_playback import _PlaybackControls
 
 _LOGGER = logging.getLogger(__name__)
+
+#: How long ffmpeg has after its first stop signal before it gets a second.
+_FFMPEG_STOP_S = 0.5
 
 #: How long stop() waits for the MQTT signaling session to finish.
 _STOP_MQTT_WAIT_S = 5.0
@@ -602,6 +606,20 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
                 return
             await asyncio.sleep(0.05)
 
+    def _wait_for_ffmpeg(self) -> None:
+        """Wait for the ffmpeg just told to stop; TimeoutExpired after 5 s.
+
+        ffmpeg looks at its first signal between packets, and since the BYE the
+        camera sends none: it sat in its read until it was killed. A second
+        signal breaks off the read, and the file is still finished in order
+        (decode_interrupt_cb in ffmpeg.c); it takes four to end it at once.
+        """
+        try:
+            self._proc.wait(_FFMPEG_STOP_S)
+        except subprocess.TimeoutExpired:
+            self._proc.terminate()
+            self._proc.wait(5 - _FFMPEG_STOP_S)
+
     async def _stop_once(self) -> None:
         if self._sound_task is not None:
             self._sound_task.cancel()
@@ -657,7 +675,7 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         self._proc.terminate()
         _stop_loop = asyncio.get_running_loop()
         try:
-            await _stop_loop.run_in_executor(None, lambda: self._proc.wait(5))
+            await _stop_loop.run_in_executor(None, self._wait_for_ffmpeg)
         except Exception:
             self._proc.kill()
             # Reap the SIGKILL'd child: this is a raw subprocess.Popen with no
