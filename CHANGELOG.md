@@ -6,6 +6,19 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.8.1]
+
+**Check your cameras:** if motion detection was ever switched on through this library
+(or Home Assistant), the camera may have it off. Switch it on once more with this
+version, and look at the setting in the AiDot app.
+
+### Fixed
+- **Switching motion detection on switched it off**, on every model.
+  `async_set_motion_detection(True)` sent the text `"1"`. The cameras read a number
+  and take any text for 0. For up to 5 minutes the state read "on", until the cloud's
+  copy arrived. Switching it off always worked. It is the only setting that was sent
+  as text; found by reading the firmware of all three models.
+
 ## [1.8.0]
 
 **What you will notice:** recordings off the card of a PTZ or battery camera have
