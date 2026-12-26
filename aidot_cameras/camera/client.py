@@ -817,19 +817,9 @@ def _live_video_canary(pc, stored):
     return _best
 
 
-#: Consecutive dead attempts before a reused peer id is rotated. The SDES
-#: keepalive loop reuses one peer id across the retries of a wake burst; a
-#: fresh one registers another camera-side session, and the camera frees those
-#: only slowly. Module-level so the loop and its tests share one number.
-#:
-#: Deliberately NOT applied to the DTLS serve loop. That loop builds a fresh
-#: RTCPeerConnection per attempt, so reusing the peer id across attempts lets a
-#: late answer generated against the PREVIOUS offer claim answer_fut (which
-#: takes the FIRST answer to arrive, webrtc_open.py _deliver_webrtc_answer) and
-#: become the remote description - carrying ICE credentials that cannot
-#: authenticate, while the attempt's own correct answer is demoted to
-#: candidate-scraping. Tried on 2026-08-18 and reverted; do not resurrect it.
-_PEERID_MAX_REUSE = 3
+#: Quick retries of a battery camera that answered and brought no media, before
+#: the pacer takes over. Module-level so the loop and its tests share one number.
+_NOT_READY_BURST_MAX = 3
 
 
 def _video_presence_verdict(
@@ -2858,9 +2848,7 @@ class _SdesKeepaliveState:
     _no_media_streak: "Any" = dataclasses.field(init=False)
     _pacer: "Any" = dataclasses.field(init=False)  # the loop
     # the loop, open_attempt, after_session
-    _loop_peer_id: "Any" = dataclasses.field(init=False)
     # the loop, open_attempt, after_session
-    _peer_reuses: "Any" = dataclasses.field(init=False)
     # the loop, open_attempt, after_session
     _not_ready_burst: "Any" = dataclasses.field(init=False)
     # the loop, open_attempt, prepare_session, watch_session, after_session:
@@ -2888,24 +2876,27 @@ class _SdesKeepaliveState:
 async def _sdes_keepalive_open_attempt(
     self, ps: _SdesKeepaliveState
 ) -> _PhaseReturn | _LoopContinue | None:
-    """One open attempt of the SDES keepalive loop: peer id reuse, the open, its failures.
+    """One open attempt of the SDES keepalive loop: the open and its failures.
 
     Split out of ``_sdes_keepalive_loop_inner``; reads and writes the loop's state
     through ``ps`` (a ``_SdesKeepaliveState``) and returns a sentinel for a
     ``continue``, ``break`` or ``return`` of the loop, else None.
     """
-    if ps._peer_reuses >= _PEERID_MAX_REUSE:
-        ps._loop_peer_id = self.generate_webrtc_peer_id(
-            live_type=2, stream_id=0, sdes=True, device_id=self.device_id
-        )
-        ps._peer_reuses = 0
-    ps._peer_reuses += 1
+    # A new peer id for every attempt, as in the DTLS serve loop. This loop used to
+    # keep one for a burst of retries, as a new one was taken to pile up sessions
+    # in the camera. That was so while the terminal field was random: with a stable
+    # one (_stable_terminal_id) the A001064 and A001513 firmware closes our session
+    # before it when an offer comes under a new id, and drops an offer under an id
+    # it still has a session for, without an answer.
+    _peer_id = self.generate_webrtc_peer_id(
+        live_type=2, stream_id=0, sdes=True, device_id=self.device_id
+    )
     _sh._tracker_of(self).opening(time.monotonic())
     try:
         ps.session = await self.async_open_webrtc_stream(
             rtsp_push_url=self._keepalive_rtsp_url,
             timeout=120.0,
-            reuse_peer_id=ps._loop_peer_id,
+            reuse_peer_id=_peer_id,
             # Ask for talk so THIS session can carry it. async_speak
             # reuses _stream_session only when it is talk-capable, and
             # an SDES session that did not ask never gets a return audio
@@ -3031,7 +3022,7 @@ async def _sdes_keepalive_open_attempt(
             return _PhaseReturn(None)
         ps._not_ready_burst = self._next_not_ready_burst(False, ps._not_ready_burst)
         _delay, _fast_retry = self._not_ready_retry_delay(
-            ps._not_ready_burst, burst_max=_PEERID_MAX_REUSE
+            ps._not_ready_burst, burst_max=_NOT_READY_BURST_MAX
         )
         if not _fast_retry:
             _delay = ps._pacer.session_end_delay(healthy=False)
@@ -3040,7 +3031,7 @@ async def _sdes_keepalive_open_attempt(
             self.device_id,
             _nomedia,
             _delay,
-            f" [{ps._not_ready_burst}/{_PEERID_MAX_REUSE}]" if _fast_retry else "",
+            f" [{ps._not_ready_burst}/{_NOT_READY_BURST_MAX}]" if _fast_retry else "",
         )
         # A fast retry is a battery camera still waking: one connect - unless
         # the wait below turns into the offline hold, which is a real wait.
@@ -3346,15 +3337,7 @@ async def _sdes_keepalive_after_session(
     else:
         _end_reason = _sh.END_SERVE_ENDED
     ps._no_media_streak = _next_no_media_streak(ps._no_media_streak, _healthy)
-    if _healthy:
-        # A session that delivered media is a real, cleanly-used session;
-        # the next open should be a fresh one rather than re-offering on a
-        # peerid the camera has already finished with.
-        ps._loop_peer_id = self.generate_webrtc_peer_id(
-            live_type=2, stream_id=0, sdes=True, device_id=self.device_id
-        )
-        ps._peer_reuses = 0
-    else:
+    if not _healthy:
         if _should_abandon_keepalive(
             ps._no_media_streak, is_battery=self.is_battery_camera
         ):
@@ -3382,7 +3365,7 @@ async def _sdes_keepalive_after_session(
         # nothing was still waking, not degraded - retry it fast instead.
         ps._not_ready_burst = self._next_not_ready_burst(_healthy, ps._not_ready_burst)
         _delay, _fast_retry = self._not_ready_retry_delay(
-            ps._not_ready_burst, burst_max=_PEERID_MAX_REUSE
+            ps._not_ready_burst, burst_max=_NOT_READY_BURST_MAX
         )
         if _fast_retry:
             _LOGGER.info(
@@ -3392,7 +3375,7 @@ async def _sdes_keepalive_after_session(
                 _LIVE_PLAY_NOT_READY,
                 _delay,
                 ps._not_ready_burst,
-                _PEERID_MAX_REUSE,
+                _NOT_READY_BURST_MAX,
             )
         else:
             _delay = ps._pacer.session_end_delay(healthy=_healthy)
@@ -7675,25 +7658,6 @@ class CameraMixin(
         ps._no_media_streak = 0
         ps._pacer = ReconnectPacer(_MIN_DELAY, _MAX_DELAY)
 
-        # Reuse ONE peerid across the retries of this loop instead of minting a
-        # fresh one per attempt. A fresh peerid = a new camera-side session, and
-        # the camera frees old ones only slowly, so mint-per-retry stacks up
-        # sessions on a failing battery camera faster than they drain (measured:
-        # this is how the L2 wedged into a wake-then-sleep loop). Our own choice:
-        # the official app sends one offer per attempt (its offer-resend timer
-        # is dead code). Rotate to a fresh
-        # peerid after a session that actually delivered media (so the next view
-        # is a clean session) or after _PEERID_MAX_REUSE consecutive dead
-        # attempts (so a poisoned peerid can't wedge us permanently).  The bound
-        # is the module-level _PEERID_MAX_REUSE so this loop and its tests share
-        # one number.  Safe HERE and not in the DTLS serve loop because this
-        # loop re-offers within one open attempt on one peer connection, so a
-        # late answer still belongs to the offer in flight.
-        ps._loop_peer_id = self.generate_webrtc_peer_id(
-            live_type=2, stream_id=0, sdes=True, device_id=self.device_id
-        )
-        ps._peer_reuses = 0
-
         # Wake-readiness retries.  A battery camera that answers livePlayResp with
         # -50019 and then sends no media was not refusing - it had not finished
         # waking.  The pacer cannot tell that apart from a degraded camera, so it
@@ -7701,9 +7665,8 @@ class CameraMixin(
         # ready seconds later; under a consumer that re-opens per view, that is the
         # difference between a slow first frame and a live view that never fills
         # in.  Give it a bounded fast burst (_not_ready_retry_delay), then fall
-        # back to the pacer so a persistently-cold camera is still not hammered.  Bounded to _PEERID_MAX_REUSE so the whole
-        # burst stays on ONE peerid: a fresh peerid registers another camera-side
-        # session, which is what wedged the L2 in the first place (0.12.16).
+        # back to the pacer so a persistently-cold camera is still not hammered.  Bounded to
+        # _NOT_READY_BURST_MAX.
         ps._not_ready_burst = 0
         # The battery unknown-viewer cap counts from the last viewer KNOWN
         # present in any session of this keepalive, not from each session's

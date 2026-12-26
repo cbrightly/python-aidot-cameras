@@ -21,6 +21,21 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   on recording, while the library stopped serving its streams.
 - `status.siren` follows a command only when the command went out.
 
+### Fixed
+- **Night vision "on" and "off" were swapped**, on every model. The cameras take 1 for
+  the day picture and 2 for the night picture. "On" now forces night vision (black and
+  white, infrared light) and "off" the day picture, and a reported value is read the
+  same way.
+- **"All sound" was read as on whatever it was, and writing it either way switched it
+  off and its level to 0.** It is an object with a switch and a level, not a flag. The
+  level is now kept.
+- **A closed view of a PTZ or battery camera went on for up to 20 s in the camera**,
+  with its viewer place taken and a battery camera awake. The session is now ended
+  with an RTCP BYE, which is what these cameras end one on.
+- **A retry after an open that connected but brought no video could not work** while the
+  camera still had the first session: it drops an offer under a peer id it knows,
+  without a word. Each attempt now has an id of its own.
+
 ## [1.8.1]
 
 **Check your cameras:** if motion detection was ever switched on through this library

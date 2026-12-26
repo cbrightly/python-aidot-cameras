@@ -81,6 +81,13 @@ def _card_present(attr: dict) -> Optional[bool]:
     return None
 
 
+#: ``nightVisionMode`` as the cameras act on it: 1 is the DAY picture and 2 the
+#: night one (the firmware of all three models: 1 goes to nightvision_forceday,
+#: 2 to nightvision_forcenight). A read-back cannot show a mix-up, as the number
+#: is stored either way.
+NIGHT_VISION_NAMES = {0: "auto", 2: "on", 1: "off"}
+
+
 class CameraStatusData(DeviceStatusData):
     """Core status plus camera fields; accepts both typed-model and dict updates."""
 
@@ -201,7 +208,7 @@ class CameraStatusData(DeviceStatusData):
         if (v := attr.get("nightVisionMode")) is not None:
             nv = _as_int(v)
             if nv is not None:
-                self.night_vision_mode = {0: "auto", 1: "on", 2: "off"}.get(nv, str(nv))
+                self.night_vision_mode = NIGHT_VISION_NAMES.get(nv, str(nv))
             else:
                 # Camera may send string "on"/"off"/"auto" instead of 0/1/2
                 self.night_vision_mode = str(v)

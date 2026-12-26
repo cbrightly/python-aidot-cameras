@@ -68,6 +68,19 @@ class TestSoundDetection:
             {"smoke_T3": 0},
         ]
 
+    def test_all_sound_is_an_object_whose_level_is_kept(self):
+        """Sent a flag in its place, the camera sets its switch and its level
+        to 0."""
+        value = {"surroundSound_enable": 0, "surroundSound_level": 3}
+        cam = _Cam([*_SOUND, {"all_sound": value}])
+        assert asyncio.run(cam.async_get_sound_detection())["all_sound"] is False
+        assert asyncio.run(cam.async_set_sound_detection("all_sound", True)) is True
+        assert cam.actions[0][1] == [
+            *_SOUND,
+            {"all_sound": {"surroundSound_enable": 1, "surroundSound_level": 3}},
+        ]
+        assert value["surroundSound_enable"] == 0, "the reply itself is not changed"
+
     def test_it_refuses_to_write_a_key_the_camera_does_not_report(self):
         cam = _Cam(_SOUND)
         assert asyncio.run(cam.async_set_sound_detection("nope", True)) is False

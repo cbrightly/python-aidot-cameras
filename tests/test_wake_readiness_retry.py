@@ -147,10 +147,10 @@ def test_burst_stays_inside_one_peerid_window(monkeypatch, make_camera_device_cl
     """The fast burst is as long as one peerid is reused, so the whole burst
     re-offers on the SAME peerid; a fresh one registers another camera-side
     session, which the camera frees only slowly (0.12.16)."""
-    assert cc._PEERID_MAX_REUSE == 3
+    assert cc._NOT_READY_BURST_MAX == 3
     run = _waking_battery_run(monkeypatch, make_camera_device_client, 8)
     fast = [d for d in run.sleeps if d < 10.0]
-    assert len(fast) == cc._PEERID_MAX_REUSE, run.sleeps
+    assert len(fast) == cc._NOT_READY_BURST_MAX, run.sleeps
     assert run.sleeps[: len(fast)] == fast, "the burst comes first"
 
 

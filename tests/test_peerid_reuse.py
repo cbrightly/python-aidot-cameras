@@ -1,15 +1,12 @@
-"""The SDES keepalive loop reuses one peerid across retries instead of minting
-a fresh one every attempt.
+"""Every attempt of the SDES keepalive loop offers under a peer id of its own.
 
-A fresh peerid registers a NEW camera-side session, and the camera releases old
-ones only slowly (~3-4 min measured), so minting one per retry on a failing loop
-stacks up sessions faster than they drain - which is how a battery A001513 gets
-wedged into a wake-then-sleep loop that serves nothing. (The official app sends
-one offer per attempt; its offer-resend timer is dead code.) This locks:
+The A001064 and A001513 firmware drops an offer under a peer id it still has a
+session for, without an answer, so a retry on the same id could not work while
+the session before it lived. Under a new id the camera closes that session
+itself, as the terminal field in it is ours (_stable_terminal_id). This locks:
   - the impl accepts reuse_peer_id and uses it verbatim when given;
-  - it still mints a fresh one when not given (unchanged for every other caller);
-  - the SDES keepalive loop holds one across retries and rotates it after a
-    media-delivering session or a reuse cap.
+  - it mints a fresh one when not given;
+  - the loop never offers twice under one id.
 """
 
 import inspect
@@ -54,29 +51,19 @@ def test_impl_uses_reuse_peer_id_verbatim_when_given():
     assert any(name_of(p.values[-1]) == "generate_webrtc_peer_id" for p in picks)
 
 
-def test_sdes_keepalive_loop_holds_and_rotates_one_peerid(
+def test_sdes_keepalive_loop_never_offers_twice_on_one_peerid(
     monkeypatch, make_camera_device_client
 ):
-    """One peerid across dead attempts, capped at _PEERID_MAX_REUSE, and a
-    fresh one after a session that delivered media."""
     from tests.keepalive_driver import FakeSession, SdesKeepaliveRun, no_media
 
     monkeypatch.setenv("AIDOT_FUTILE_KEEPALIVE_LIMIT", "0")
     cam = make_camera_device_client("A001064")
-    cap = cc._PEERID_MAX_REUSE
-    run = SdesKeepaliveRun(
-        monkeypatch,
-        cam,
-        no_media(cap + 1) + [FakeSession(media=True, life=20)] + no_media(1),
-    ).run()
-
-    ids = run.peer_ids
-    assert all(i for i in ids)
-    assert len(set(ids[:cap])) == 1, "dead attempts re-offer on one peerid"
-    assert ids[cap] != ids[0], "rotated after the reuse cap"
-    # opens: cap+1 dead, the media session, one more dead, the stop
-    assert ids[cap + 1] == ids[cap], "the session itself is still on that peerid"
-    assert ids[cap + 2] != ids[cap + 1], "a delivered session rotates the peerid"
+    script = no_media(4) + [FakeSession(media=True, life=20)] + no_media(1)
+    ids = SdesKeepaliveRun(monkeypatch, cam, script).run().peer_ids
+    assert len(ids) > 5 and all(ids)
+    assert len(set(ids)) == len(ids)
+    # What lets the camera know them for one client, and drop the one before.
+    assert len({i.split("_")[1] for i in ids}) == 1
 
 
 def test_generate_peer_id_is_unique_per_call():

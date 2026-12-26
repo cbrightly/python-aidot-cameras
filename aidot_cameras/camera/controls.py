@@ -22,6 +22,7 @@ from .constants import (
 )
 from ._seq import _ap_seq
 from .models import (
+    NIGHT_VISION_NAMES,
     FirmwareInfo,
     _cloud_reports_offline,
     parse_firmware_version_list,
@@ -42,6 +43,11 @@ LIGHT_BEHAVIORS = {"constant": 0, "flash": 1}
 #: free range, and a value outside the set is accepted on the wire and ignored,
 #: which would leave a control reporting a setting the camera never applied.
 LIGHT_LINGER_DURATIONS = (20, 30, 40, 50)
+
+#: The switch inside ``all_sound``, whose value is an object: it stands
+#: beside ``surroundSound_level``, and the camera sets both to 0 when it is
+#: sent a plain flag instead (A001064 V3.05.25; the A000088 has the names).
+_SOUND_LEVEL_SWITCH = "surroundSound_enable"
 
 #: How long the siren sounds for one command, in seconds: what the app asks for.
 SIREN_DURATION_S = 30
@@ -288,6 +294,9 @@ class _CameraControlsMixin:
         for item in out:
             if isinstance(item, dict):
                 for key, value in item.items():
+                    if isinstance(value, dict):
+                        # all_sound: a switch and a level, not a flag.
+                        value = value.get(_SOUND_LEVEL_SWITCH)
                     flags[key] = bool(value)
         return flags or None
 
@@ -310,7 +319,10 @@ class _CameraControlsMixin:
         payload = []
         for item in out:
             if isinstance(item, dict) and key in item:
-                payload.append({key: 1 if enabled else 0})
+                value: Any = 1 if enabled else 0
+                if isinstance(item[key], dict):
+                    value = {**item[key], _SOUND_LEVEL_SWITCH: value}
+                payload.append({key: value})
                 found = True
             else:
                 payload.append(item)
@@ -592,9 +604,8 @@ class _CameraControlsMixin:
         return None
 
     async def async_set_night_vision(self, mode: str) -> bool:
-        """mode: 'auto' (0), 'on' (1), 'off' (2)"""
-        _modes = {"auto": 0, "on": 1, "off": 2}
-        value = _modes.get(mode.lower())
+        """mode: 'auto', 'on' (always the night picture) or 'off' (always day)."""
+        value = {name: n for n, name in NIGHT_VISION_NAMES.items()}.get(mode.lower())
         if value is None:
             raise ValueError(
                 f"Invalid night vision mode: {mode!r}. Expected 'auto', 'on', or 'off'."

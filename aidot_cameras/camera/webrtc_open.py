@@ -2186,13 +2186,9 @@ async def _dtls_open_credentials_and_mqtt_setup(self, ps: _DtlsOpenState) -> Non
     )
 
     ps.device_id = self.device_id
-    # A fresh peerid mints a NEW camera-side session, and the camera releases
-    # old ones only slowly (~3-4 min measured), so minting one on every retry
-    # of a failing loop stacks up sessions faster than they drain and can wedge
-    # a battery camera. (The official app sends one offer per attempt; its
-    # offer-resend timer is dead code - see _resend_webrtcreq.) ``reuse_peer_id`` lets a caller
-    # (the SDES keepalive loop) hold one peerid across retries; None keeps the
-    # historical mint-per-attempt behaviour for every other caller.
+    # One id for one attempt: an SDES camera drops an offer under an id it still
+    # has a session for. ``reuse_peer_id`` lets a caller choose the id (a card
+    # playback's says what it is for), not keep it.
     ps.peer_id = ps.reuse_peer_id or self.generate_webrtc_peer_id(
         live_type=2, stream_id=ps.stream_id, sdes=ps.use_sdes, device_id=ps.device_id
     )
