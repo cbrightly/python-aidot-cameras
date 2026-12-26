@@ -293,6 +293,7 @@ def _play(tmp_path, *, seconds, fps, speed, **camera):
         session = SimpleNamespace(
             _proc=writer, _sdp_path=str(sdp), _playback_feed=hold.feed
         )
+        session._end_input = SdesSession._end_input.__get__(session)
         await SdesSession._end_playback_writer(session)
 
     try:

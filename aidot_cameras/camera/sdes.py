@@ -7,7 +7,6 @@ preserving extraction; re-exported from client.py.
 
 import asyncio
 import logging
-import subprocess
 from typing import Callable, Optional
 
 from .constants import (
@@ -26,9 +25,6 @@ from .protocol import (
 from .sd_playback import _PlaybackControls
 
 _LOGGER = logging.getLogger(__name__)
-
-#: How long ffmpeg has after its first stop signal before it gets a second.
-_FFMPEG_STOP_S = 0.5
 
 #: How long stop() waits for the MQTT signaling session to finish.
 _STOP_MQTT_WAIT_S = 5.0
@@ -582,10 +578,22 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         It answers a SIGTERM only at the next packet, and after a recording's
         end there is none: it was killed 5 s later, and lost what its muxer
         still held, up to 10 s of sound with no picture to sort it by."""
+        feed = self._playback_feed
+        if not await self._end_input(feed.finish if feed is not None else None):
+            return  # stopped as any other session is
+        for _ in range(40):
+            if self._proc.poll() is not None:
+                return
+            await asyncio.sleep(0.05)
+
+    async def _end_input(self, last_packets=None) -> bool:
+        """Tell ffmpeg that its input is over: an RTCP BYE on each of its
+        streams, after what ``last_packets()`` gives. False when there is no
+        ffmpeg, or no way to tell it."""
         import socket
 
         if getattr(self._proc, "is_direct_publisher", False):
-            return  # no ffmpeg, and no file
+            return False
 
         def read_ports() -> "list[int]":
             with open(self._sdp_path) as f:
@@ -594,31 +602,13 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         try:
             ports = await asyncio.get_running_loop().run_in_executor(None, read_ports)
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                if self._playback_feed is not None:
-                    for pkt, port in self._playback_feed.finish():
-                        sock.sendto(pkt, ("127.0.0.1", port))
+                for pkt, port in last_packets() if last_packets else ():
+                    sock.sendto(pkt, ("127.0.0.1", port))
                 for port in ports:
                     sock.sendto(_RTCP_BYE, ("127.0.0.1", port))
         except (OSError, ValueError, IndexError):
-            return  # stopped as any other session is
-        for _ in range(40):
-            if self._proc.poll() is not None:
-                return
-            await asyncio.sleep(0.05)
-
-    def _wait_for_ffmpeg(self) -> None:
-        """Wait for the ffmpeg just told to stop; TimeoutExpired after 5 s.
-
-        ffmpeg looks at its first signal between packets, and since the BYE the
-        camera sends none: it sat in its read until it was killed. A second
-        signal breaks off the read, and the file is still finished in order
-        (decode_interrupt_cb in ffmpeg.c); it takes four to end it at once.
-        """
-        try:
-            self._proc.wait(_FFMPEG_STOP_S)
-        except subprocess.TimeoutExpired:
-            self._proc.terminate()
-            self._proc.wait(5 - _FFMPEG_STOP_S)
+            return False
+        return True
 
     async def _stop_once(self) -> None:
         if self._sound_task is not None:
@@ -673,9 +663,13 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         if self._sd_playback is not None:
             await self._end_playback_writer()
         self._proc.terminate()
+        # ffmpeg looks at the signal at its next packet, and since our BYE the
+        # camera sends none: every close took the 5 s below and ended in a kill.
+        # A second signal would do, but breaks off the writing of the file too.
+        await self._end_input()
         _stop_loop = asyncio.get_running_loop()
         try:
-            await _stop_loop.run_in_executor(None, self._wait_for_ffmpeg)
+            await _stop_loop.run_in_executor(None, lambda: self._proc.wait(5))
         except Exception:
             self._proc.kill()
             # Reap the SIGKILL'd child: this is a raw subprocess.Popen with no

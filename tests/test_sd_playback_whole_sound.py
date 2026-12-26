@@ -310,6 +310,7 @@ def test_sound_after_the_last_picture_is_in_the_file_when_it_is_stopped(tmp_path
             time.sleep(max(0, began + (i + 1) / 25 - time.monotonic()))
         sender.wait(5)
         session = SimpleNamespace(_playback_feed=None, _proc=writer, _sdp_path=str(sdp))
+        session._end_input = SdesSession._end_input.__get__(session)
         asyncio.run(SdesSession._end_playback_writer(session))
         assert writer.poll() == 0
     finally:
