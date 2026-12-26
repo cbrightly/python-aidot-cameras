@@ -6,6 +6,7 @@ the inherited async_set_device_attribute / async_trigger_device_action, so this
 mixin must be combined into CameraMixin (it is not usable standalone).
 """
 
+import asyncio
 import json
 import logging
 import struct
@@ -22,6 +23,7 @@ from .constants import (
 )
 from ._seq import _ap_seq
 from .models import (
+    AUTO_LIGHT_DURATIONS,
     NIGHT_VISION_NAMES,
     FirmwareInfo,
     _cloud_reports_offline,
@@ -48,6 +50,11 @@ LIGHT_LINGER_DURATIONS = (20, 30, 40, 50)
 #: beside ``surroundSound_level``, and the camera sets both to 0 when it is
 #: sent a plain flag instead (A001064 V3.05.25; the A000088 has the names).
 _SOUND_LEVEL_SWITCH = "surroundSound_enable"
+
+#: What the app sends when its pan button goes down, and how often it repeats
+#: the direction while it is held (NewLivePresenter.startPtzMove).
+_PTZ_HOLD_START = 0x14
+_PTZ_HOLD_REPEAT_S = 0.2
 
 #: How long the siren sounds for one command, in seconds: what the app asks for.
 SIREN_DURATION_S = 30
@@ -252,17 +259,49 @@ class _CameraControlsMixin:
         return await self.async_set_device_attribute("micEnable", 1 if enabled else 0)
 
     async def async_set_speaker_volume(self, level: int) -> bool:
-        """Set the camera's speaker volume (0-100, clamped)."""
+        """Set the camera's speaker volume, 0-100, to the nearest of its five steps.
+
+        SoundLevel is 0-4 on every model. A larger number is not a louder one:
+        it is the middle step, or on an A001513 the loudest (their firmware).
+        """
         return await self.async_set_device_attribute(
-            "SoundLevel", max(0, min(100, level))
+            "SoundLevel", (max(0, min(100, int(level))) + 12) // 25
         )
 
-    async def async_set_siren(self, on: bool) -> bool:
-        """Turn the camera's siren on or off."""
+    async def async_set_picture_flipped(self, flipped: bool) -> bool:
+        """Turn the picture upside down, for a camera mounted that way.
+
+        ``VideoAngle``: the cameras act on 0 and 180 and ignore other angles.
+        """
+        return await self.async_set_device_attribute(
+            "VideoAngle", 180 if flipped else 0
+        )
+
+    async def async_set_auto_light_duration(self, seconds: int) -> bool:
+        """How long the automatic light stays on: 30, 60 or 90 s (A001064)."""
+        steps = {s: n for n, s in AUTO_LIGHT_DURATIONS.items()}
+        if seconds not in steps:
+            raise ValueError(
+                f"unsupported light duration {seconds!r}; one of {sorted(steps)}"
+            )
+        return await self.async_set_device_attribute("autoLightTimer", steps[seconds])
+
+    @property
+    def has_color_night_vision(self) -> bool:
+        """Whether night vision has a 'color' mode, lit by the white light."""
+        return model_profile_of(self).color_night_vision
+
+    async def async_set_siren(self, on: bool, duration: int = SIREN_DURATION_S) -> bool:
+        """Turn the camera's siren on or off.
+
+        ``duration`` is in seconds, 1-600, rounded up to the next 30: an A001513
+        plays a 30 s recording that many times over, and nothing below 30.
+        """
+        seconds = -(-max(1, min(600, int(duration))) // 30) * 30
         # Siren uses devActionReq(action="playSound", in=[on,1,30])
         # in[0]=1/0, in[1]=type?, in[2]=duration seconds
         result = await self.async_trigger_device_action(
-            "playSound", [1 if on else 0, 1, SIREN_DURATION_S]
+            "playSound", [1 if on else 0, 1, seconds]
         )
         # It stops by itself after that long. The camera says so on its own
         # topic (sirenRing 0; async_watch_attributes), and a consumer that does
@@ -604,7 +643,10 @@ class _CameraControlsMixin:
         return None
 
     async def async_set_night_vision(self, mode: str) -> bool:
-        """mode: 'auto', 'on' (always the night picture) or 'off' (always day)."""
+        """mode: 'auto', 'on' (always the night picture), 'off' (always day) or,
+        on a camera with ``has_color_night_vision``, 'color'."""
+        if mode.lower() == "color" and not self.has_color_night_vision:
+            raise ValueError("this model has no colour night vision")
         value = {name: n for n, name in NIGHT_VISION_NAMES.items()}.get(mode.lower())
         if value is None:
             raise ValueError(
@@ -656,10 +698,11 @@ class _CameraControlsMixin:
     ) -> bool:
         """Send a PTZ pan/tilt/zoom command.
 
-        direction: "up"|"down"|"left"|"right"|"stop"|"goto"|
-                   "zoom_in"|"zoom_out"
-        speed:     0-255, default 4 (matches app default)
-        preset:    preset slot for "goto" command
+        direction: "left"|"right"|"stop" move an A001064, one step of the same
+                   size for each call (:meth:`async_ptz_hold` pans on). Its
+                   firmware (V3.05.25) ignores the others: up, down, the
+                   diagonals, goto, set_point and zoom.
+        speed, preset: sent as the app does, and ignored by that firmware
 
         Source: KVSWebRTCChannel.ptzControl (KVSWebRTCChannel.smali:14177) ->
         sendCtrl(0x1001 = 4097, SMsgAVIoctrlPtzCmd.parseContent(...)) at :14201
@@ -702,6 +745,38 @@ class _CameraControlsMixin:
             "sent" if ok else "no channel yet",
         )
         return ok
+
+    async def async_ptz_hold(self, direction: str, seconds: float) -> bool:
+        """Pan left or right for ``seconds`` (at most 30), as the app does while
+        its button is held.
+
+        A start code, the direction again every 0.2 s, then a stop. The camera
+        goes on only while the direction keeps coming, for up to a second, so a
+        lost stop cannot leave it turning. False when nothing could be sent.
+        """
+        if direction not in ("left", "right"):
+            raise ValueError(f"cannot hold {direction!r}: 'left' or 'right'")
+        session = self._control_session()
+        if session is None:
+            _LOGGER.warning("async_ptz_hold: no active stream session")
+            return False
+
+        def _send(code: int) -> bool:
+            return bool(
+                session._avio_cmd(
+                    IOTYPE_USER_IPCAM_PTZ_COMMAND, bytes([code, 4, 0, 0, 0, 0, 0, 0])
+                )
+            )
+
+        if not _send(_PTZ_HOLD_START):
+            return False
+        try:
+            for _ in range(max(1, round(min(30.0, seconds) / _PTZ_HOLD_REPEAT_S))):
+                _send(_PTZ_DIR_CODES[direction])
+                await asyncio.sleep(_PTZ_HOLD_REPEAT_S)
+        finally:
+            _send(_PTZ_DIR_CODES["stop"])
+        return True
 
     async def async_ptz_stop(self) -> bool:
         """Send PTZ stop command (direction_code=0, speed=0)."""

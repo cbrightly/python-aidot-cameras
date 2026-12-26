@@ -3500,6 +3500,8 @@ class CameraMixin(
         for _k, _v in _core_info.__dict__.items():
             self.info.__dict__.setdefault(_k, _v)
         self.status.has_power_switch = model_profile_of(self).power_switch
+        if model_profile_of(self).loudest_over_range:
+            self.status.volume_over_range = 4
         # livePlayReq dseq - app parity (Q0(): starts at 100, increments per
         # request).  Camera tracks the live-play sequence; 0 is not a valid seq.
         self._live_dseq = 100
@@ -5206,21 +5208,16 @@ class CameraMixin(
                 _LOGGER.debug("device cmd ack 200 for seq=%s: topic=%s", seq, topic)
                 return True
             if mine is not False:
-                # The camera answered OUR command with a non-200. Logged, not
-                # acted on: whether this firmware ever sends one is unknown, and
-                # turning it into a failure on a guess would report every
-                # working write as broken the moment the guess is wrong. If
-                # these show up in the wild, that is the evidence needed to make
-                # it a real error.
+                # The camera answered OUR command with a non-200: it refused.
+                # The firmware answers 200 only when the setter returned 0 and
+                # its error otherwise (A001513 V3.01.03).
                 _LOGGER.warning(
-                    "device cmd for %s answered with code %s (seq=%s, topic=%s) "
-                    "- reporting the command as sent anyway; please report this "
-                    "log line, it is the evidence needed to handle it properly",
+                    "camera %s refused a command: code %s (topic=%s)",
                     device_id,
                     mine,
-                    seq,
                     topic,
                 )
+                return False
 
         for topic, raw in messages:
             if ack_keyword and ack_keyword not in topic:

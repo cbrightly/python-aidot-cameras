@@ -12,6 +12,12 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   changed in the app, the siren starting and stopping, all of a battery camera's
   properties at each wake. Until now all of it waited for the next cloud poll, and
   the end of the siren was never seen. `async_stop_watching_attributes()` ends it.
+- **`async_ptz_hold(direction, seconds)`**: the PTZ pans on for as long as asked, the way
+  the app's button does. One `async_ptz_move` is one small step.
+- **`async_set_picture_flipped`** for a camera mounted upside down,
+  **`async_set_auto_light_duration`** (30, 60 or 90 s; A001064), a `duration` for
+  `async_set_siren`, and night vision `"color"` on the A001064
+  (`has_color_night_vision`).
 - **`has_power_switch`** on a camera client, and `power_switch` in the model table.
 
 ### Changed
@@ -20,6 +26,12 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   is well and does nothing (V3.01.03), so a camera that had been "switched off" went
   on recording, while the library stopped serving its streams.
 - `status.siren` follows a command only when the command went out.
+- **A setting or command the camera refuses returns False.** It was logged and reported
+  as done.
+- **The speaker volume has the five steps the cameras have.** 0-100 is still what
+  `async_set_speaker_volume` takes and `status.speaker_volume` shows, to the nearest 25.
+  Numbers went out as they were, and a camera plays anything above 4 at its middle
+  step (an A001513 at its loudest), so 5 and 100 sounded the same.
 
 ### Fixed
 - **Night vision "on" and "off" were swapped**, on every model. The cameras take 1 for

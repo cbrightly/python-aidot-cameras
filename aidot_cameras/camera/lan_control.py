@@ -391,7 +391,12 @@ class CameraLanClient:
             ]
 
         replies = await self._session(build)
-        return any(r.get("method") == "setDevAttrResp" for r in replies)
+        return any(
+            r.get("method") == "setDevAttrResp"
+            # Refused when it names a code and that is not 200.
+            and (r.get("ack") or {}).get("code") in (None, 200)
+            for r in replies
+        )
 
     async def async_set(self, friendly: str, value: Any) -> bool:
         """Set a single attribute by friendly name (see ``ATTR_KEYS``)."""

@@ -38,8 +38,8 @@ TABLE_MODULE = os.path.join("aidot_cameras", "camera", "model_profiles.py")
 # The rules as four separate lists, each asked of the id on its own, the way
 # they were written before the table - except that all four now match the
 # family by substring. The last two used to match the whole id
-# "LK.IPC.A001064", which left a revision suffix without them. (power_switch
-# came with the table; no list was ever kept for it.)
+# "LK.IPC.A001064", which left a revision suffix without them. (The last
+# three came with the table; no list was ever kept for them.)
 _WAS_BATTERY = ("A001513", "A001108", "A001360")
 _WAS_PLAIN_RTP = ("A001064", "A001513")
 _WAS_NO_DATACHANNEL = ("A001064",)
@@ -54,6 +54,8 @@ def _as_it_was(model_id) -> dict[str, bool]:
         "offer_datachannel": not any(m in model for m in _WAS_NO_DATACHANNEL),
         "sdes_fast_liveplay": not any(m in model for m in _WAS_NO_FAST_LIVEPLAY),
         "power_switch": "A001513" not in model,
+        "loudest_over_range": "A001513" in model,
+        "color_night_vision": "A001064" in model,
     }
 
 
@@ -64,6 +66,8 @@ def _decisions(profile: ModelProfile) -> dict[str, bool]:
         "offer_datachannel": profile.offer_datachannel,
         "sdes_fast_liveplay": profile.sdes_fast_liveplay,
         "power_switch": profile.power_switch,
+        "loudest_over_range": profile.loudest_over_range,
+        "color_night_vision": profile.color_night_vision,
     }
 
 
@@ -73,6 +77,8 @@ def _d(
     offer_datachannel=True,
     sdes_fast_liveplay=True,
     power_switch=True,
+    loudest_over_range=False,
+    color_night_vision=False,
 ):
     return {
         "battery": battery,
@@ -80,6 +86,8 @@ def _d(
         "offer_datachannel": offer_datachannel,
         "sdes_fast_liveplay": sdes_fast_liveplay,
         "power_switch": power_switch,
+        "loudest_over_range": loudest_over_range,
+        "color_night_vision": color_night_vision,
     }
 
 
@@ -88,14 +96,24 @@ def _d(
 PINNED = {
     "LK.IPC.A000088": _d(),
     "LK.IPC.A000088-1": _d(),
-    "LK.IPC.A001513": _d(battery=True, plain_rtp=True, power_switch=False),
-    "LK.IPC.A001513-1": _d(battery=True, plain_rtp=True, power_switch=False),
+    "LK.IPC.A001513": _d(
+        battery=True, plain_rtp=True, power_switch=False, loudest_over_range=True
+    ),
+    "LK.IPC.A001513-1": _d(
+        battery=True, plain_rtp=True, power_switch=False, loudest_over_range=True
+    ),
     "LK.IPC.A001064": _d(
-        plain_rtp=True, offer_datachannel=False, sdes_fast_liveplay=False
+        plain_rtp=True,
+        offer_datachannel=False,
+        sdes_fast_liveplay=False,
+        color_night_vision=True,
     ),
     # A revision suffix gets every A001064 rule, as it does in each family.
     "LK.IPC.A001064-1": _d(
-        plain_rtp=True, offer_datachannel=False, sdes_fast_liveplay=False
+        plain_rtp=True,
+        offer_datachannel=False,
+        sdes_fast_liveplay=False,
+        color_night_vision=True,
     ),
     "LK.IPC.A001108": _d(battery=True),
     "LK.IPC.A001108-1": _d(battery=True),
@@ -208,7 +226,10 @@ def test_a_revision_of_the_ptz_gets_every_ptz_rule(suffix):
     # offered a data channel and allowed fast-liveplay.
     profile = resolve_model_profile("LK.IPC.A001064" + suffix)
     assert _decisions(profile) == _d(
-        plain_rtp=True, offer_datachannel=False, sdes_fast_liveplay=False
+        plain_rtp=True,
+        offer_datachannel=False,
+        sdes_fast_liveplay=False,
+        color_night_vision=True,
     )
 
 

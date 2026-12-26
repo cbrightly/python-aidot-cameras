@@ -82,10 +82,13 @@ def _card_present(attr: dict) -> Optional[bool]:
 
 
 #: ``nightVisionMode`` as the cameras act on it: 1 is the DAY picture and 2 the
-#: night one (the firmware of all three models: 1 goes to nightvision_forceday,
+#: night one, and on the A001064 3 the colour one lit by its white light (the firmware of all three models: 1 goes to nightvision_forceday,
 #: 2 to nightvision_forcenight). A read-back cannot show a mix-up, as the number
 #: is stored either way.
-NIGHT_VISION_NAMES = {0: "auto", 2: "on", 1: "off"}
+NIGHT_VISION_NAMES = {0: "auto", 2: "on", 1: "off", 3: "color"}
+
+#: ``autoLightTimer`` in seconds (A001064).
+AUTO_LIGHT_DURATIONS = {0: 30, 1: 60, 2: 90}
 
 
 class CameraStatusData(DeviceStatusData):
@@ -136,7 +139,14 @@ class CameraStatusData(DeviceStatusData):
     floodlight: Optional[bool] = None
     ptz_tracking: Optional[bool] = None
     siren: bool = False
-    speaker_volume: Optional[int] = None  # SoundLevel 0-100
+    #: 0-100 in steps of 25: the camera's five volume steps (SoundLevel 0-4).
+    speaker_volume: Optional[int] = None
+    #: The step a stored value above 4 plays at (ModelProfile).
+    volume_over_range: int = 2
+    #: The picture turned upside down, for a ceiling mount (VideoAngle 180).
+    picture_flipped: Optional[bool] = None
+    #: How long the automatic light stays on, in seconds (autoLightTimer).
+    auto_light_duration: Optional[int] = None
     # Diagnostic / read-only camera fields
     battery_remaining: Optional[int] = None  # Battery_remaining 0-100 (%)
     #: Battery cameras report ``charging`` in their cloud properties ("0" on
@@ -219,7 +229,12 @@ class CameraStatusData(DeviceStatusData):
         if (b := _as_bool(attr.get("trackingMode"))) is not None:
             self.ptz_tracking = b
         if (i := _as_int(attr.get("SoundLevel"))) is not None:
-            self.speaker_volume = i
+            step = i if 0 <= i <= 4 else self.volume_over_range
+            self.speaker_volume = step * 25
+        if (i := _as_int(attr.get("VideoAngle"))) is not None:
+            self.picture_flipped = i == 180
+        if (i := _as_int(attr.get("autoLightTimer"))) in AUTO_LIGHT_DURATIONS:
+            self.auto_light_duration = AUTO_LIGHT_DURATIONS[i]
         # Diagnostic / read-only
         if (i := _as_int(attr.get("Battery_remaining"))) is not None:
             self.battery_remaining = i

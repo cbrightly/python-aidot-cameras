@@ -79,6 +79,15 @@ class ModelProfile:
     #: goes on recording.
     power_switch: bool = True
 
+    #: A stored speaker volume above 4, the last of the five steps every model
+    #: has, plays at the loudest step; elsewhere at the middle one. Older
+    #: versions of this library wrote 0-100 as it was.
+    loudest_over_range: bool = False
+
+    #: Night vision has a fourth mode, in colour under the white light. The
+    #: others store the number and do nothing with it.
+    color_night_vision: bool = False
+
 
 #: One row per model family. A family not listed gets :data:`GENERIC_PROFILE`.
 MODEL_PROFILES: tuple[ModelProfile, ...] = (
@@ -86,7 +95,13 @@ MODEL_PROFILES: tuple[ModelProfile, ...] = (
     # because its cloud profile says so, and the generic handling fits it.
     ModelProfile(family="A000088"),
     # "L2" battery camera.
-    ModelProfile(family="A001513", battery=True, plain_rtp=True, power_switch=False),
+    ModelProfile(
+        family="A001513",
+        battery=True,
+        plain_rtp=True,
+        power_switch=False,
+        loudest_over_range=True,
+    ),
     # PTZ. No data channel: across runs it answered a datachannel offer with
     # no m=application section, a different kind, or extra video sections,
     # each of which breaks setRemoteDescription. No fast-liveplay: it must be
@@ -102,6 +117,7 @@ MODEL_PROFILES: tuple[ModelProfile, ...] = (
         plain_rtp=True,
         offer_datachannel=False,
         sdes_fast_liveplay=False,
+        color_night_vision=True,
     ),
     # Battery cameras known from their cloud profile only; no unit measured.
     ModelProfile(family="A001108", battery=True),
@@ -126,6 +142,8 @@ def _combined(rows: list[ModelProfile]) -> ModelProfile:
         offer_datachannel=all(p.offer_datachannel for p in rows),
         sdes_fast_liveplay=all(p.sdes_fast_liveplay for p in rows),
         power_switch=all(p.power_switch for p in rows),
+        loudest_over_range=any(p.loudest_over_range for p in rows),
+        color_night_vision=any(p.color_night_vision for p in rows),
     )
 
 

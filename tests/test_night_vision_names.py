@@ -26,8 +26,8 @@ def test_the_name_and_the_number_agree_both_ways(make_camera_device_client, mode
 
 def test_a_mode_without_a_name_is_shown_as_its_number():
     status = CameraStatusData()
-    status.update({"nightVisionMode": 3})
-    assert status.night_vision_mode == "3"
+    status.update({"nightVisionMode": 7})
+    assert status.night_vision_mode == "7"
 
 
 def test_an_unknown_name_is_refused(make_camera_device_client):
