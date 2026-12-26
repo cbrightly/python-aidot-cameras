@@ -360,7 +360,8 @@ class 2 (web), which live views announce, the sub stream always, and class 0
 `sdes_main_stream = True` on a camera's client (or `AIDOT_SDES_MAIN_STREAM=1`
 for all of them) asks for the main stream: class 0, quality HD, both codecs in
 the offer. A card playback opens the same way and works on both models; a
-**live** view opened so has not been tried on a camera yet. It is off by default
+**live** view opened so was tried on 2026-12-26: five of five, 2560x1440 from an
+A001064 and 2560x1920 from an A001513, without a decoding error. It is off by default
 because many browsers cannot play H.265, and:
 
 - **go2rtc and the HTTP serve**: ffmpeg copies the H.265 through, one ffmpeg
@@ -388,7 +389,8 @@ stop: there the command is refused on a normal view (read in the firmware).
 
 `live_play_at_connect` (or `AIDOT_LIVE_PLAY_AT_CONNECT=1`) is a separate choice,
 for every model: the camera then starts the picture as it connects, rather than
-when the data channel has told it to. Also read in the firmware and not tried.
+when the data channel has told it to. On an A001064 the first data came 1.1 s sooner
+(three views each way, 2026-12-26).
 
 ### The SDP handed to ffmpeg carries ONE codec
 
@@ -804,9 +806,9 @@ A-law (PCMA, PT=8) - the codec the camera negotiates.
   audibly on an A001513 (the camera ACKs `SPEAKERSTART` with `851`). Pure-streaming
   opens stay `recvonly` and are unaffected. From a session's first talk packet
   on, the pump sends a packet every 20 ms until the session ends - A-law
-  silence when nothing is being said - because that is what the vendor's app
-  sends: one audio track for the whole view, which still sends silence while
-  it is switched off. Fed packets only while a talk had audio, an A001513
+  silence when nothing is being said. The cameras need an unbroken stream during
+  a talk; between talks they drop what arrives, and the vendor's app sends
+  nothing (their firmware and the app, read 2026-12-26). Fed packets only while a talk had audio, an A001513
   played each talk with a hole before its last half second (measured
   2026-12-20 with a second camera listening). `AIDOT_SDES_TALK_FILL=0`
   restores the old stream. Fed that way an A001513 plays a tone in one piece

@@ -784,9 +784,9 @@ def _run_sdes_talk_pump(state: dict) -> None:
     Once a talk has sent its first packet the pump sends one every 20 ms for
     the rest of the session: the talk's audio while there is some, A-law
     silence otherwise - through a provider's empty frames and through the
-    time between talks.  That is what the vendor's app sends: it keeps one
-    audio track for the whole view and only switches it on and off around
-    SPEAKERSTART and SPEAKERSTOP, and a track that is off still sends silence.
+    time between talks.  The cameras want that during a talk: a hole empties
+    their player.  Between talks they drop whatever arrives (the firmware of all
+    three models), and the vendor's app sends nothing then.
     A session nobody talks through sends nothing, as before.
     ``AIDOT_SDES_TALK_FILL=0`` restores the old stream: packets only while a
     talk has audio.

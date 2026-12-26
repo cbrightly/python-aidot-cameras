@@ -610,13 +610,14 @@ KNOBS: "dict[str, Knob]" = _registry(
         since="1.5.13",
         keep=Keep(
             reason=(
-                "It changes what the camera is sent, and the unbroken stream was"
-                " compared with the old one on an A001513 only. An A001064 plays"
-                " a tone with breaks of about 0.1 s, and off is the comparison"
-                " that shows whether the stream has a part in them. That takes a"
-                " test with sound, not made yet"
+                "The cameras want an unbroken stream during a talk and drop"
+                " everything outside one (their firmware), so neither value is"
+                " right: on sends silence between talks for nothing, off leaves"
+                " holes inside a talk. What replaces both fills from a talk's"
+                " start to just after its end, and takes a test with sound, not"
+                " made yet"
             ),
-            review="1.9",
+            review="1.10",
         ),
     ),
     Knob("AIDOT_HLS_TS_PORT", 0, "int", minimum=0, tier=DEPLOYMENT),

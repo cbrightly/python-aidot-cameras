@@ -6,17 +6,28 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.9.0]
+
+**What you will notice:** a view that is closed ends in the camera at once and not 18 s
+later, night vision "on" means night, and alarms, settings and the siren follow what the
+camera itself says. The PTZ and the battery camera can show their full resolution.
+
+Changes on a default path: every session with an A001064 or A001513 ends with an RTCP
+BYE, each attempt to open one has its own peer id, and the first part of that id is kept
+for the installation. Tried on an A001064 and an A001513 (2026-12-26): 18 s of video sent
+after a close before, less than half a second now.
+
 ### Added
 - **Full-resolution live view of the PTZ and the battery camera (A001064, A001513),
   off by default**: `sdes_main_stream = True` on the camera, or
   `AIDOT_SDES_MAIN_STREAM=1`. The picture is then the H.265 the card records
   (2560x1440 and 2560x1920) instead of 1280x720 and 1280x960. It needs ffmpeg and a
-  player that can show H.265; there is no in-sync HLS for it. Which stream a viewer
-  gets was found in the firmware; card playback already uses the same request, a live
-  view has not been tried on a camera yet. Ignored with a warning on an A000088.
+  player that can show H.265; there is no in-sync HLS for it. Tried on an
+  A001064 and an A001513 (2026-12-26): five of five views at those sizes, without a
+  decoding error. Ignored with a warning on an A000088.
 - **`live_play_at_connect` / `AIDOT_LIVE_PLAY_AT_CONNECT`**, off by default: the camera
-  starts the picture as it connects instead of waiting to be told. Read in the
-  firmware, not yet tried on a camera.
+  starts the picture as it connects instead of waiting to be told. On an A001064 the
+  first data came 1.1 s sooner (5.1 s against 6.2 s, three views each, 2026-12-26).
 - **`async_watch_attributes(callback)`**: what a camera reports by itself
   (`setDevAttrNotif` on its own topic) goes into `status` as it arrives: a setting
   changed in the app, the siren starting and stopping, all of a battery camera's
