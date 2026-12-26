@@ -18,6 +18,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   **`async_set_auto_light_duration`** (30, 60 or 90 s; A001064), a `duration` for
   `async_set_siren`, and night vision `"color"` on the A001064
   (`has_color_night_vision`).
+- **Recordings a camera makes round the clock can be listed**:
+  `async_get_sd_recordings(continuous=True)`. Until now the card of a camera set to
+  record continuously looked almost empty, as its list of events leaves them out.
+  They are about 1440 a day, so nothing changes for a caller that does not ask; each
+  has the new field `continuous` set. Read in the firmware of all three models, not
+  yet tried on a camera that records continuously.
+- **`status.sd_card_state`**, and `state` from `async_get_sd_card_info()`: `ok`,
+  `none`, `needs_format` or `incompatible`. From the vendor's app and the A001513
+  firmware; the last two have not been seen from a camera yet.
 - **`has_power_switch`** on a camera client, and `power_switch` in the model table.
 
 ### Changed
@@ -32,6 +41,13 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   `async_set_speaker_volume` takes and `status.speaker_volume` shows, to the nearest 25.
   Numbers went out as they were, and a camera plays anything above 4 at its middle
   step (an A001513 at its loudest), so 5 and 100 sounded the same.
+- **`async_delete_sd_recordings` returns True only when the recordings are gone.** It
+  lists the card again after the delete: False when one is still there, None when that
+  cannot be told. Until now True was the camera's answer, which is the same whether or
+  not it deleted anything. It takes the time of a short listing longer.
+- **`sd_card_present`, and `present` from `async_get_sd_card_info()`, are True for a
+  card that is in the slot but cannot be used.** A card that needs formatting was
+  reported as no card. Look at the state to know whether it can be used.
 
 ### Fixed
 - **Night vision "on" and "off" were swapped**, on every model. The cameras take 1 for
@@ -50,6 +66,9 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 - **A camera could be "busy" right after a restart or crash** of Home Assistant, held by
   the session from before it. The id a camera knows us by is now kept for the
   installation, so it ends that session itself at the next open.
+- **A delete of more than 255 recordings at once left some or all of them on the
+  card**: the camera counts them in one byte (read in firmware). It is now sent in
+  parts.
 
 ## [1.8.1]
 

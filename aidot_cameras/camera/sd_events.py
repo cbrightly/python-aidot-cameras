@@ -71,6 +71,10 @@ class SdEvent(NamedTuple):
     channel: int
     event: int
     status: int
+    #: True for a recording the camera made round the clock, False for one made
+    #: because something happened. Set by ``async_get_sd_recordings`` from the
+    #: list the recording came in; the decoder alone does not know it.
+    continuous: bool = False
 
     def isoformat(self) -> str:
         return (
@@ -147,23 +151,21 @@ HASLISTEVENT_RESP_CMD = IOTYPE_USER_IPCAM_HASLISTEVENT_RESP
 HASLISTEVENT_REQ_CMD = IOTYPE_USER_IPCAM_HASLISTEVENT_REQ
 LISTEVENT_REQ_CMD = IOTYPE_USER_IPCAM_LISTEVENT_REQ
 
-#: The event selector the vendor's app sends in its event mode. Its
-#: KVSWebRTCChannel.getSDRecordList2 (KVSWebRTCChannel.smali:13184) puts
-#: byte 20 = 1 when its eventType is 0 (:13206) and 0x12 otherwise (:13211);
-#: SDEventsFragment sets eventType 0 when the SdcardRecord_Type prop is "1"
-#: (SDEventsFragment.smali:2893-2910). So 0x12 is only the app's event-mode
-#: branch, not what it always sends.
-#:
-#: It is NOT the default here, because on a camera with a card it returns
-#: nothing. Measured 2026-08-11: the same session, the same window, 0x12
-#: answered an EMPTY page while 0 answered with four real records, the first
-#: stamped 2026-08-11T20:41:42Z. The earlier note claiming the opposite was
-#: measured on three cameras with no card, where every selector answered empty
-#: and the comparison was between two empty answers.
-SD_EVENT_APP = 0x12
+#: The selector for continuous (round-the-clock) recordings, and only those.
+#: The firmware of all three models stores each recording under a type, 0x12
+#: for a continuous one; a request with 0x12 lists that type and a request with
+#: ANY other selector lists everything except it. So no selector gives both, and
+#: a camera that records only events answers 0x12 with an empty page (measured
+#: 2026-08-11 on an A000088: 0x12 empty, 0 four records, same window). Read in
+#: firmware; not yet tried on a camera that records continuously.
+SD_EVENT_CONTINUOUS = 0x12
 
-#: The selector that returns records. The default, so a caller that does not
-#: know about the above cannot accidentally ask the question that gets silence.
+#: The earlier name of the same value. The vendor's app sends it when the
+#: camera's SdcardRecord_Type is not "1" (events only), and 1 when it is.
+SD_EVENT_APP = SD_EVENT_CONTINUOUS
+
+#: The selector for event recordings, of every kind. The default. Not "any
+#: recording", whatever the name says: see SD_EVENT_CONTINUOUS.
 SD_EVENT_ANY = 0
 
 
@@ -251,7 +253,11 @@ def _stimeday(buf: bytes, off: int) -> tuple:
 
 
 def decode_event_record(buf: bytes, off: int = 0) -> SdEvent:
-    """One 12-byte record: an STimeDay then channel, event, status, reserved."""
+    """One 12-byte record: an STimeDay then channel, event, status, reserved.
+
+    The byte read as ``channel`` is the request's selector sent back in the
+    firmware of the A001064 and A001513, so it is 0 in a list of events.
+    """
     year, month, day, hour, minute, second = _stimeday(buf, off)
     channel, event, status = struct.unpack_from("<BBB", buf, off + 8)
     return SdEvent(year, month, day, hour, minute, second, channel, event, status)

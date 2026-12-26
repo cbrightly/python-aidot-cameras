@@ -619,3 +619,126 @@ async def test_an_empty_window_is_still_asked():
     out = await _Camera(session).async_get_sd_recordings(days=0)
     assert len(session.windows) == 1
     assert out.answered is True
+
+
+class _TwoListSession(_PagedWindowSession):
+    """A camera with recordings of both kinds: selector 0x12 lists the
+    continuous ones, any other the rest, and byte 8 is the selector back."""
+
+    def __init__(self, events, around_the_clock):
+        super().__init__(None)
+        self.held = {0: events, 0x12: around_the_clock}
+        self.selectors = []
+
+    async def async_avio_request_all(self, cmd, payload, **kw):
+        self.selectors.append(payload[20])
+        times = self.held[payload[20]]
+
+        def pages_for(start, end):
+            here = [t for t in times if start <= t <= end]
+            pages = [here[i : i + 255] for i in range(0, len(here), 255)] or [[]]
+            return [
+                _page(
+                    [_at(t)[:8] + bytes((payload[20], 0, 0, 0)) for t in page],
+                    index=i,
+                    total=len(pages),
+                    end_flag=int(i == len(pages) - 1),
+                )
+                for i, page in enumerate(pages)
+            ]
+
+        self._pages_for = pages_for
+        return await super().async_avio_request_all(cmd, payload, **kw)
+
+
+_DAY_END = datetime(2026, 8, 12, tzinfo=UTC)
+_EVENT = _DAY_END - timedelta(hours=5, seconds=17)
+
+
+def _minutes(days):
+    return [_DAY_END - timedelta(minutes=m) for m in range(days * 1440, 0, -1)]
+
+
+@pytest.mark.asyncio
+async def test_continuous_recordings_are_not_listed_unasked():
+    """About 1440 a day: a caller has to say that it wants them."""
+    session = _TwoListSession([_EVENT], _minutes(1))
+    out = await _Camera(session).async_get_sd_recordings(days=1)
+    assert session.selectors == [0]
+    assert len(out.records) == 1
+    assert out.records[0].continuous is False
+
+
+@pytest.mark.asyncio
+async def test_continuous_recordings_come_marked_and_in_order_with_the_events():
+    session = _TwoListSession([_EVENT], _minutes(1))
+    out = await _Camera(session).async_get_sd_recordings(days=1, continuous=True)
+    assert session.selectors == [0, 0x12]
+    assert len(out.records) == 1441
+    stamps = [r.isoformat() for r in out.records]
+    assert stamps == sorted(stamps)
+    assert [r.isoformat() for r in out.records if not r.continuous] == [
+        "2026-08-11T18:59:43Z"
+    ]
+    # The selector the camera sends back is not a channel number.
+    assert {r.channel for r in out.records} == {0}
+    assert out.complete is True
+
+
+@pytest.mark.asyncio
+async def test_a_week_of_continuous_recordings_is_asked_in_windows_that_fit():
+    session = _TwoListSession([], _minutes(7))
+    out = await _Camera(session).async_get_sd_recordings(days=7, continuous=True)
+    assert session.selectors == [0, 0, 0, 0x12, 0x12, 0x12]
+    assert all(end - start <= timedelta(days=3) for start, end in session.windows)
+    assert len(out.records) == 7 * 1440
+    assert out.complete is True
+
+
+@pytest.mark.asyncio
+async def test_a_start_time_in_both_lists_is_one_recording():
+    """The camera finds a recording by its start alone; and one that ignored
+    the selector would send every event twice."""
+    session = _TwoListSession([_EVENT], [_EVENT])
+    out = await _Camera(session).async_get_sd_recordings(days=1, continuous=True)
+    assert [r.continuous for r in out.records] == [False]
+
+
+@pytest.mark.asyncio
+async def test_the_second_list_is_not_asked_after_a_first_that_was_cut_short():
+    """A late page of the first would be read as the second's."""
+
+    def pages_for(start, end):
+        return [_page([_at(_EVENT)], total=2, index=0, end_flag=0)]
+
+    session = _PagedWindowSession(pages_for)
+    out = await _Camera(session).async_get_sd_recordings(days=1, continuous=True)
+    assert len(session.windows) == 1
+    assert len(out.records) == 1
+    assert out.complete is False
+
+
+@pytest.mark.asyncio
+async def test_events_survive_a_second_list_that_is_not_answered():
+    replies = [[_page([_at(_EVENT)])], []]
+    session = _PagedWindowSession(lambda start, end: replies.pop(0))
+    out = await _Camera(session).async_get_sd_recordings(days=1, continuous=True)
+    assert len(session.windows) == 2
+    assert [r.continuous for r in out.records] == [False]
+    assert out.answered is True
+    assert out.complete is False
+
+
+@pytest.mark.asyncio
+async def test_both_lists_share_one_time_limit(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(sd_listing.time, "monotonic", lambda: clock[0])
+
+    def pages_for(start, end):
+        clock[0] += sd_listing._SD_LIST_BUDGET_S
+        return [_page([_at(_EVENT)])]
+
+    session = _PagedWindowSession(pages_for)
+    out = await _Camera(session).async_get_sd_recordings(days=1, continuous=True)
+    assert len(session.windows) == 1
+    assert out.complete is False

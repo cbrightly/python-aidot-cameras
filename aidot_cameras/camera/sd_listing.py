@@ -17,7 +17,7 @@ import logging
 import struct
 import time
 from datetime import datetime, UTC
-from typing import Any, List, Optional
+from typing import Any, List, NamedTuple, Optional
 
 from .constants import (
     IOTYPE_USER_IPCAM_DELLISTEVENT_REQ,
@@ -31,6 +31,8 @@ from .sd_events import (
     HASLISTEVENT_RESP_CMD,
     LISTEVENT_REQ_CMD,
     LISTEVENT_RESP_CMD,
+    SD_EVENT_ANY,
+    SD_EVENT_CONTINUOUS,
     SdRecordingList,
     decode_hour_map,
     decode_list_event_response,
@@ -61,8 +63,19 @@ _SD_MAX_PAGES = 64
 #: window of five days or more with page after page of records it never
 #: filled in - all-zero dates and stray heap bytes, 7,800 slots for a card
 #: holding one recording - and answers four days or less correctly (measured
-#: 2026-11-02, windows of 1 to 6 days). Three days keeps a margin under that.
+#: 2026-11-02, windows of 1 to 6 days). The firmware of all three models counts
+#: the recordings of the window first, continuous ones included whichever kind
+#: was asked for, and from 6120 on fills none in but sends as many slots.
+#: Continuous recording makes one a minute, 1440 a day: three days (4320) fit.
 _SD_LIST_CHUNK_S = 3 * 86400.0
+
+#: The window a delete is checked in is at least this wide, a width known to
+#: be answered correctly, and ends this long after the newest recording deleted.
+_SD_CONFIRM_WINDOW_S = 86400.0
+_SD_CONFIRM_MARGIN_S = 60.0
+
+#: The count in a delete request is one byte.
+_SD_DELETE_MAX = 255
 
 #: However the pages trickle in, a listing gives up collecting them after this
 #: long, across all its windows, and reports what it has as incomplete. The
@@ -144,6 +157,23 @@ class _ListPages:
         if self.undecodable:
             return False
         return not self.pages or self.covered()
+
+    @property
+    def cut_short(self) -> bool:
+        """A page holds fewer records than it says it does."""
+        return any(len(p.events) < p.record_count for p in self.pages.values())
+
+
+class _Listed(NamedTuple):
+    """What a listing of one kind of recording gave, over all its windows."""
+
+    #: Oldest first.
+    records: list
+    complete: bool
+    answered: bool
+    #: Every window's reply came back to its end, so none of its pages can
+    #: still be on the way. ``complete`` is also False for a dropped record.
+    finished: bool
 
 
 def _plausible(record: Any, lo: float, hi: float) -> bool:
@@ -270,16 +300,20 @@ class _CameraSdMixin:
         end_ts: float,
         channel: int,
         first_page_timeout: float,
-    ) -> "tuple[list, bool, bool]":
+        *,
+        event: int = SD_EVENT_ANY,
+        give_up: float,
+    ) -> _Listed:
         """List ``start_ts``..``end_ts`` in chunks no wider than the camera handles.
 
-        Returns (records oldest first, complete, answered). Chunks are asked
-        newest first and the listing stops at the first chunk that did not come
-        back whole: a camera that goes quiet part way still gives the
-        recordings a user most wants, a dead channel costs one timeout rather
-        than one per chunk, and a page still on its way for a chunk given up on
-        cannot be read as the next chunk's answer - replies carry nothing this
-        layer can match a request on.
+        ``event`` is the kind of recording asked for, ``give_up`` the monotonic
+        time after which no further chunk is asked. Chunks are asked newest
+        first and the listing stops at the first chunk that did not come back
+        whole: a camera that goes quiet part way still gives the recordings a
+        user most wants, a dead channel costs one timeout rather than one per
+        chunk, and a page still on its way for a chunk given up on cannot be
+        read as the next chunk's answer - replies carry nothing this layer can
+        match a request on.
         """
         chunks = []
         hi = end_ts
@@ -294,22 +328,22 @@ class _CameraSdMixin:
         by_chunk = []
         complete = True
         answered = False
-        give_up = time.monotonic() + _SD_LIST_BUDGET_S
+        finished = True
         for lo, hi in chunks:
             left = give_up - time.monotonic()
             if left <= 0:
-                complete = False
+                complete = finished = False
                 break
             pages, chunk_answered = await self._sd_ask_pages(
                 session,
                 LISTEVENT_REQ_CMD,
-                listevent_payload(lo, hi, channel=channel),
+                listevent_payload(lo, hi, channel=channel, event=event),
                 LISTEVENT_RESP_CMD,
                 min(first_page_timeout, left),
                 budget=left,
             )
             if not chunk_answered:
-                complete = False
+                complete = finished = False
                 break
             answered = True
             records = pages.records
@@ -324,7 +358,7 @@ class _CameraSdMixin:
                     len(records),
                 )
             if not pages.complete:
-                complete = False
+                complete = finished = False
                 break
         out: list = []
         # Newest chunk was asked first; hand them back oldest first. Two
@@ -334,7 +368,50 @@ class _CameraSdMixin:
         for records in reversed(by_chunk):
             out.extend(r for r in records if r not in previous)
             previous = set(records)
-        return out, complete, answered
+        return _Listed(out, complete, answered, finished)
+
+    async def _sd_still_on_card(
+        self, session: Any, records: "list"
+    ) -> "Optional[bool]":
+        """Is any of ``records`` in the camera's own list? None: could not tell.
+
+        Both kinds of recording are asked for, whatever a record says it is: a
+        clip looked for in the wrong list is missing from it, and that must not
+        read as deleted. For the same reason only a reply that came back whole,
+        with every record filled in, counts as a list without them.
+        """
+        wanted = {_record_epoch_s(r) for r in records}
+        left = sorted(wanted)
+        give_up = time.monotonic() + _SD_LIST_BUDGET_S
+        while left:
+            hi = left[-1] + _SD_CONFIRM_MARGIN_S
+            floor = hi - _SD_LIST_CHUNK_S + _SD_CONFIRM_MARGIN_S
+            here = [t for t in left if t >= floor]
+            left = [t for t in left if t < floor]
+            lo = min(here[0] - _SD_CONFIRM_MARGIN_S, hi - _SD_CONFIRM_WINDOW_S)
+            for event in (SD_EVENT_ANY, SD_EVENT_CONTINUOUS):
+                budget = give_up - time.monotonic()
+                if budget <= 0:
+                    return None
+                pages, answered = await self._sd_ask_pages(
+                    session,
+                    LISTEVENT_REQ_CMD,
+                    listevent_payload(lo, hi, event=event),
+                    LISTEVENT_RESP_CMD,
+                    min(_SD_LIST_FIRST_PAGE_TIMEOUT_S, budget),
+                    budget=budget,
+                )
+                kept = [r for r in pages.records if _plausible(r, lo, hi)]
+                if any(_record_epoch_s(r) in wanted for r in kept):
+                    return True
+                if (
+                    not answered
+                    or not pages.complete
+                    or pages.cut_short
+                    or len(kept) != len(pages.records)
+                ):
+                    return None
+        return False
 
     async def async_get_sd_recordings(
         self,
@@ -343,6 +420,7 @@ class _CameraSdMixin:
         days: int = 7,
         channel: int = 0,
         timeout: Optional[float] = None,
+        continuous: bool = False,
     ) -> Optional[SdRecordingList]:
         """What the card holds over the last ``days``, or None if we could not ask.
 
@@ -359,10 +437,17 @@ class _CameraSdMixin:
           * ``answered=True`` - the camera replied. Only now does an empty
             ``records`` mean the card holds nothing in this window.
 
-        Asks with event selector 0. The vendor's app sends 0x12 in its event
-        mode (1 otherwise; see sd_events.SD_EVENT_APP), and on a card-bearing
-        A000088 that returns an EMPTY page while 0 returns the
-        records - measured 2026-08-11, same session, same window.
+        Only recordings of events, unless ``continuous`` is True: then those a
+        camera makes round the clock too, each with its ``continuous`` field
+        True, in one list by start time. That is about 1440 a day, so ask for
+        few days. The camera has no request for both kinds, so the second list
+        is asked after the whole of the first, on the same session and within
+        the same time limit. It is not asked when the first did not come back
+        whole. If it does not either, the events are returned with
+        ``complete=False``. A start time in both lists is one recording, the
+        event: the camera finds a recording by its start time alone. The
+        occupancy map is of events whichever is asked for. Read in firmware;
+        not yet tried on a camera that records round the clock.
 
         The list is asked in windows of at most three days, newest first: an
         A000088 answers a window of five days or more with records it never
@@ -392,13 +477,33 @@ class _CameraSdMixin:
         # A caller's own timeout is used as given. Without one, a list page
         # gets the longer wait a slow card scan needs and the map the usual one.
         map_timeout = _SD_LIST_TIMEOUT_S if timeout is None else timeout
-        records, complete, list_answered = await self._sd_list_chunks(
-            session,
-            start_ts,
-            end_ts,
-            channel,
-            _SD_LIST_FIRST_PAGE_TIMEOUT_S if timeout is None else timeout,
+        page_timeout = _SD_LIST_FIRST_PAGE_TIMEOUT_S if timeout is None else timeout
+        give_up = time.monotonic() + _SD_LIST_BUDGET_S
+        listed = await self._sd_list_chunks(
+            session, start_ts, end_ts, channel, page_timeout, give_up=give_up
         )
+        records, complete = listed.records, listed.complete
+        # Replies carry nothing to tell one list from the other, so the second
+        # is asked only when no page of the first can still be on its way.
+        if continuous and listed.finished:
+            more = await self._sd_list_chunks(
+                session,
+                start_ts,
+                end_ts,
+                channel,
+                page_timeout,
+                event=SD_EVENT_CONTINUOUS,
+                give_up=give_up,
+            )
+            starts = {_record_ymdhms(r) for r in records}
+            # The byte decoded as the channel holds the selector here.
+            records = records + [
+                r._replace(channel=channel, continuous=True)
+                for r in more.records
+                if _record_ymdhms(r) not in starts
+            ]
+            records.sort(key=_record_ymdhms)
+            complete = complete and more.complete
 
         hours = None
         map_reply = await self._sd_ask(
@@ -418,7 +523,7 @@ class _CameraSdMixin:
             hours=hours,
             # Either reply is enough to prove the camera is listening. Both
             # silent is the case that must never read as an empty card.
-            answered=list_answered or map_reply is not None,
+            answered=listed.answered or map_reply is not None,
             complete=complete,
             start_ts=start_ts,
             end_ts=end_ts,
@@ -526,6 +631,9 @@ class _CameraSdExtrasMixin:
     #: Log-line placeholder until the device client constructor sets the id.
     device_id = "?"
 
+    #: From _CameraSdMixin, which CameraMixin has beside this one.
+    _sd_still_on_card: Any
+
     async def async_get_sd_thumbnails(
         self,
         records: "list",
@@ -581,33 +689,56 @@ class _CameraSdExtrasMixin:
         session: Any = None,
         timeout: float = 8.0,
     ) -> "Optional[bool]":
-        """Delete ``records`` from the card. True when the camera said done,
-        False when it refused, None when there was no live session to ask
-        through or it did not answer. Destructive and unconfirmed by the
-        camera beyond its one status byte; callers should ask the user first.
+        """Delete ``records`` from the card, then list it again to see.
+
+        True when they are gone from the camera's own list. False when at least
+        one is still in it, or the camera refused. None when that is not known:
+        no live session, no answer to the delete, or no whole listing after it.
+        They may be deleted all the same, so list again before telling anyone.
+
+        The camera's answer is not evidence: the firmware of all three models
+        sends the same zeros whether or not it deleted anything. ``timeout`` is
+        for that answer (one request for each 255 records); the listing has the
+        waits of ``async_get_sd_recordings``, so callers must not run the two at
+        once on one camera. Destructive; callers should ask the user first.
         """
         if session is None:
             session = getattr(self, "_stream_session", None)
         if not records or not _session_is_live(session):
             return None
         event_type = int(getattr(records[0], "event", 0)) if len(records) == 1 else 0
-        try:
-            reply = await session.async_avio_request(
-                IOTYPE_USER_IPCAM_DELLISTEVENT_REQ,
-                sd_delete_request(records, event_type=event_type),
-                response_cmd=IOTYPE_USER_IPCAM_DELLISTEVENT_RESP,
-                timeout=timeout,
-            )
-        except Exception as exc:
-            _LOGGER.debug("SD delete failed for %s: %s", self.device_id, exc)
-            return None
-        if reply is None:
-            return None
-        ok = bool(reply.payload) and reply.payload[0] == 0
+        for i in range(0, len(records), _SD_DELETE_MAX):
+            try:
+                reply = await session.async_avio_request(
+                    IOTYPE_USER_IPCAM_DELLISTEVENT_REQ,
+                    sd_delete_request(
+                        records[i : i + _SD_DELETE_MAX], event_type=event_type
+                    ),
+                    response_cmd=IOTYPE_USER_IPCAM_DELLISTEVENT_RESP,
+                    timeout=timeout,
+                )
+            except Exception as exc:
+                _LOGGER.debug("SD delete failed for %s: %s", self.device_id, exc)
+                return None
+            if reply is None:
+                return None
+            if not reply.payload or reply.payload[0] != 0:
+                _LOGGER.info(
+                    "camera %s: delete of %d card recording(s) refused (%r)",
+                    self.device_id,
+                    len(records),
+                    bytes(reply.payload[:4]),
+                )
+                return False
+        still_there = await self._sd_still_on_card(session, records)
         _LOGGER.info(
             "camera %s: delete of %d card recording(s) %s",
             self.device_id,
             len(records),
-            "done" if ok else "refused (%r)" % bytes(reply.payload[:4]),
+            {
+                None: "sent; the card could not be listed to confirm it",
+                True: "failed: still on the card",
+                False: "done",
+            }[still_there],
         )
-        return ok
+        return None if still_there is None else not still_there

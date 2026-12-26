@@ -890,6 +890,48 @@ How a listing is taken (1.0.0rc68 to rc70):
 `complete=False` means a window's end flag never arrived, a page before it is
 missing, or a record was dropped: there may be more on the card than came back.
 
+### Recordings made round the clock
+
+```python
+result = await device_client.async_get_sd_recordings(days=1, continuous=True)
+clips = [r for r in result.records if r.continuous]
+```
+
+A camera set to record continuously stores a 60 s clip for every minute, about
+1440 a day, under a type of its own. Its list of events leaves them out, and no
+one request gives both kinds. So a listing has events only unless asked with
+`continuous=True`; then each window is asked for again with the other selector
+(`SD_EVENT_CONTINUOUS`, 0x12), on the same session, once the whole list of
+events is in. The result is one list by start time, and `record.continuous`
+tells the two apart. Playing, thumbnails and deleting take either kind.
+
+- Ask for few days. A day of these clips is 6 pages of reply, a week about 42,
+  and the 60 s limit of a listing holds for both kinds together. When it runs
+  out the oldest clips are missing and `complete` is `False`.
+- Three days is also the most that is safe to ask for at once: the firmware
+  fills in nothing for a window with 6120 recordings or more, counting both
+  kinds. That is what the unfilled records of an A000088 were.
+- `hours` is the map of events, whichever kind is asked for.
+
+Read in the firmware of all three models; not yet tried on a camera that records
+continuously.
+
+### Deleting recordings
+
+`async_delete_sd_recordings(records)` sends the delete and then lists the card
+again around those recordings, both kinds. The camera's own answer says nothing:
+the firmware sends the same zeros whether or not it deleted anything.
+
+| Answer | Meaning |
+| --- | --- |
+| `True` | none of them is in the camera's list any more |
+| `False` | at least one still is, or the camera refused |
+| `None` | not known: no live session, no answer to the delete, or no whole listing after it. They may be gone all the same |
+
+It takes the time of a short listing more than the delete alone, a minute at
+most. Do not run it beside a listing of the same camera:
+replies carry nothing to tell one listing from another.
+
 No model on the reference fleet answers `answered=False` to a healthy session;
 it remains the honest answer for a model that does not implement the commands,
 or a channel that has just died.
@@ -898,13 +940,21 @@ or a channel that has just died.
 
 ```python
 device_client.status.sd_card_present  # True | False | None
+device_client.status.sd_card_state  # "ok" | "none" | "needs_format" | "incompatible" | None
 ```
 
-Read from the cloud attributes (`SDcardExistFlag`, falling back to
-`SDcardBaseInfo[0]`), so it costs nothing and opens no session. **`None` means
+Read from the cloud attributes (`SDcardExistFlag` and `SDcardBaseInfo`), so it costs nothing and opens no session. **`None` means
 nobody reported** - four of seven cameras measured carried neither key, including
 a model whose siblings report normally - so it is NOT evidence that a model
 cannot report. Only an explicit `False` says the slot is empty.
+
+`sd_card_state` is the last element of `SDcardBaseInfo`: 0 is good, 1 no card, 2
+a card that needs formatting, 3 and 4 one the camera cannot use. The camera says
+"absent" together with 2, but the card is in the slot, so `sd_card_present` is
+True then. `None` means no state was reported, or one that is not known.
+`async_get_sd_card_info()` asks the camera itself and has the same `state`. The
+codes are from the vendor's app and the A001513 firmware; 2, 3 and 4 have not
+been seen from a camera yet.
 
 ### Playing a recording
 

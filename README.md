@@ -367,17 +367,19 @@ await session.stop()
 A listing never opens a session of its own: it rides the one you pass (or the
 client's current one) and returns `None` when there is none. `answered=False`
 means the camera did not reply, which says nothing about the card; only
-`answered=True` with no records means an empty card. Details, the three
+`answered=True` with no records means an empty card. Clips of a camera that records
+round the clock are listed only with `continuous=True`. Details, the three
 outcomes and the playback caveats: [`docs/CAMERAS.md`](https://github.com/cbrightly/python-aidot-cameras/blob/main/docs/CAMERAS.md#on-device-sd-card-recordings).
 
 ### WiFi, SD card and other reads
 
 ```python
 await device_client.async_get_wifi_info()  # {'ssid': ..., 'rssi': 63}
-await device_client.async_get_sd_card_info()  # {'present': True, 'total': 29838, 'used': 28848, 'raw': [...]}
+await device_client.async_get_sd_card_info()  # {'present': True, 'state': 'ok', 'total': 29838, 'used': 28848, 'raw': [...]}
 out = await device_client.async_query_device_action("getWorkMode")
 ```
 
+`state` is `ok`, `none`, `needs_format`, `incompatible` or `None` (not known).
 Only confirmed fields are named: the units of `total` and `used` are
 unconfirmed, so they pass through as the camera reports them, and a fourth
 value that looks like a percentage stays unnamed in `raw`.

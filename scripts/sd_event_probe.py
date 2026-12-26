@@ -109,11 +109,12 @@ from aidot_cameras.camera.sd_events import (
 
 # THE SELECTOR, and the trap in reading it.
 #
-# `SD_EVENT_APP` is 0x12, the selector the vendor's app sends, read off
-# KVSWebRTCChannel's getSDRecordList: `const/16 v1, 0x12`, with status 0.
+# `SD_EVENT_APP` is 0x12, which lists continuous (round-the-clock) recordings
+# only; every other selector lists all the others. The vendor's app sends it
+# unless the camera is set to record events only.
 #
-# **On an A000088 with a card, 0x12 returns NOTHING and event=0 returns the
-# records.** Measured 2026-08-11: the same session, same range, same everything
+# **On an A000088 that records events, 0x12 returns NOTHING and event=0 returns
+# the records.** Measured 2026-08-11: the same session, same range, same everything
 # else - `listevent` (0x12) answered with an empty page while
 # `listevent_event0` answered with four real records, the first stamped
 # 2026-08-11T20:41:42Z.

@@ -26,6 +26,9 @@ from .models import (
     AUTO_LIGHT_DURATIONS,
     NIGHT_VISION_NAMES,
     FirmwareInfo,
+    _card_present,
+    _card_reading,
+    _card_state,
     _cloud_reports_offline,
     parse_firmware_version_list,
 )
@@ -480,16 +483,23 @@ class _CameraControlsMixin:
         return info
 
     async def async_get_sd_card_info(self) -> "Optional[dict]":
-        """``{"present": bool, "total": int, "used": int, "raw": list}``.
+        """``{"present", "state", "total", "used", "raw"}`` of the card.
 
         ``SDcardBaseInfo`` answers positionally: ``[False, 0, 0, 0, 0]`` with no
         card, ``[True, 29838, 28848, 3, ...]`` on a nearly-full one.
 
-        Only the first three fields are named. The fourth was almost called
-        "free" -- but 29838 - 28848 is 990, not 3, so it is not a remainder;
-        28848/29838 is 96.7%, which makes 3 look like a percentage. "Looks
-        like" is not confirmation, so it stays unnamed in ``raw`` rather than
-        shipping a field that reports 3 MB free on a 30 GB card.
+        ``state`` is one of ``models.SD_CARD_STATES`` ("ok", "none",
+        "needs_format", "incompatible"), or None when the camera sent no state
+        or one that is not known. ``present`` is False only for an empty slot:
+        a card that needs formatting is there. The codes were read in the
+        vendor's app and the A001513 firmware; "needs_format" and "incompatible"
+        have not been seen from a camera yet.
+
+        The fourth value was almost called "free" -- but 29838 - 28848 is 990,
+        not 3, so it is not a remainder; 28848/29838 is 96.7%, which makes 3
+        look like a percentage. "Looks like" is not confirmation, so it stays
+        unnamed in ``raw`` rather than shipping a field that reports 3 MB free
+        on a 30 GB card.
 
         Units for ``total`` and ``used`` are unconfirmed too (MB is plausible
         at these magnitudes), so the numbers are passed through exactly as the
@@ -506,8 +516,11 @@ class _CameraControlsMixin:
                 else None
             )
 
+        _, code = _card_reading({"SDcardBaseInfo": out})
+        state = _card_state(bool(out[0]), code)
         return {
-            "present": bool(out[0]),
+            "present": _card_present(bool(out[0]), state),
+            "state": state,
             "total": _n(1),
             "used": _n(2),
             "raw": list(out),

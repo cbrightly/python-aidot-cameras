@@ -49,8 +49,36 @@ def _as_bool(v: Any) -> Optional[bool]:
     return None if i is None else bool(i)
 
 
-def _card_present(attr: dict) -> Optional[bool]:
+#: What ``CameraStatusData.sd_card_state`` and ``async_get_sd_card_info``'s
+#: ``state`` can be, None (not known) aside: a card in use, an empty slot, a
+#: card the camera wants formatted, and a card it cannot use at all.
+SD_CARD_STATES = ("ok", "none", "needs_format", "incompatible")
+
+#: Element 4 of ``SDcardBaseInfo`` as the vendor's app reads it. 0 is a good
+#: card only when element 0 says that there is one: a measured A000088 with an
+#: empty slot answers ``[false, 0, 0, 0, 0]``.
+_SD_CARD_CODES = {1: "none", 2: "needs_format", 3: "incompatible", 4: "incompatible"}
+
+
+def _card_state(exists: Optional[bool], code: Optional[int]) -> Optional[str]:
+    """One of ``SD_CARD_STATES``, or None for a value nobody has explained."""
+    if code == 0 and exists is not None:
+        return "ok" if exists else "none"
+    return None if code is None else _SD_CARD_CODES.get(code)
+
+
+def _card_present(exists: Optional[bool], state: Optional[str]) -> Optional[bool]:
     """Is an SD card in the slot? None means nobody said.
+
+    The state decides where it is known. A camera says "no card" and "needs
+    formatting" together for a card it cannot use (A001513 firmware), and a
+    card that needs formatting is in the slot.
+    """
+    return exists if state is None else state != "none"
+
+
+def _card_reading(attr: dict) -> "tuple[Optional[bool], Optional[int]]":
+    """The camera's "is there a card" and its state code; None: it did not say.
 
     Three states, and the third is the point. Of seven cameras measured
     2026-08-12, one reported ``SDcardExistFlag: true``, two reported ``false``,
@@ -61,24 +89,22 @@ def _card_present(attr: dict) -> Optional[bool]:
 
     ``SDcardExistFlag`` wins where it exists. ``SDcardBaseInfo`` is the fallback
     and arrives as a STRING holding a JSON array - element 0 agreed with the
-    flag on every camera carrying both. The other four positions are not
-    decoded: ``30432`` is plausibly a 32 GB card's total MB and plausibly
-    something else, and a guess does not belong in a public data model.
+    flag on every camera carrying both. Element 4 is the state code. Elements 1
+    to 3 are not decoded: ``30432`` is plausibly a 32 GB card's total MB and
+    plausibly something else, and a guess does not belong in a public data model.
     """
-    if "SDcardExistFlag" in attr:
-        flag = _as_bool(attr.get("SDcardExistFlag"))
-        if flag is not None:
-            return flag
-
+    exists = _as_bool(attr.get("SDcardExistFlag"))
     raw = attr.get("SDcardBaseInfo")
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
         except ValueError:
-            return None
-    if isinstance(raw, (list, tuple)) and raw:
-        return _as_bool(raw[0])
-    return None
+            raw = None
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return exists, None
+    if exists is None:
+        exists = _as_bool(raw[0])
+    return exists, _as_int(raw[4]) if len(raw) > 4 else None
 
 
 #: ``nightVisionMode`` as the cameras act on it: 1 is the DAY picture and 2 the
@@ -155,12 +181,15 @@ class CameraStatusData(DeviceStatusData):
     #: here too. None on a camera that does not report it (every mains model).
     charging: Optional[bool] = None
     occupancy: Optional[bool] = None  # Occupancy live presence
-    sd_card_status: Optional[str] = None  # SDcardStatus
-    # Tri-state: True in the slot, False slot empty, None nobody said. Reads
-    # INVERTED on A000088 relative to sd_card_status ("0" with a card, "1"
-    # without, 3/3) - which is why sd_card_status is not used for this and the
-    # two are kept apart. That inversion has no corroboration off A000088.
-    sd_card_present: Optional[bool] = None  # SDcardExistFlag/SDcardBaseInfo[0]
+    # SDcardStatus, as sent. "0" with a card and "1" without on an A000088
+    # (3/3): very probably the state code of SDcardBaseInfo[4], where 0 is good,
+    # but that has not been traced, so nothing here is derived from it.
+    sd_card_status: Optional[str] = None
+    # Tri-state: True in the slot (usable or not), False slot empty, None nobody
+    # said. From SDcardExistFlag/SDcardBaseInfo.
+    sd_card_present: Optional[bool] = None
+    #: One of ``SD_CARD_STATES``, or None: not reported, or a code not known.
+    sd_card_state: Optional[str] = None
     wifi_rssi: Optional[int] = None  # networkRssi (dBm), cloud property
 
     def update(self, attr) -> None:
@@ -247,8 +276,21 @@ class CameraStatusData(DeviceStatusData):
         # Only overwrite on an actual reading. Attribute pushes are partial - a
         # motion notif carries no card keys - so a silent update must leave what
         # the last full poll established alone.
-        if (b := _card_present(attr)) is not None:
-            self.sd_card_present = b
+        exists, code = _card_reading(attr)
+        if code is not None:
+            self.sd_card_state = _card_state(exists, code)
+            if (b := _card_present(exists, self.sd_card_state)) is not None:
+                self.sd_card_present = b
+        elif exists is not None and self.sd_card_state not in (
+            "needs_format",
+            "incompatible",
+        ):
+            # No code beside it. It cannot tell an unusable card from an empty
+            # slot, so it does not undo a reading that could; any other state
+            # it contradicts is out of date.
+            self.sd_card_present = exists
+            if self.sd_card_state != ("ok" if exists else "none"):
+                self.sd_card_state = None
         if (i := _as_int(attr.get("networkRssi"))) is not None:
             self.wifi_rssi = i
 

@@ -76,7 +76,7 @@ release still catches them.
 | the session objects returned by `async_open_webrtc_stream` | `stop()`, `async_start_talk`, `async_stop_talk`, `talk_supported`, `is_alive`; statistics as `get_stats()` on a `WebRTCSession` and `media_stats()` on an `SdesSession` |
 | the session `async_open_sd_playback` returns (an `SdesSession`, or a `WebRTCSession` on a DTLS camera) | everything in the row above, plus `playback_reply()` (the camera's answer to PLAY_START, its payload read with `decode_playcontrol_reply`) and `async_sd_pause()`, `async_sd_resume()`, `async_sd_seek(offset_s)` (each a `PlaycontrolReply`). All four answer `None` on a live session or when the camera does not answer in time. On an `SdesSession`, `playback_ended` turns True once the camera marks the end of the recording. With `whole_sound=True` on the open (1.7.0; SDES with a `.ts` target, ignored elsewhere) that is the end of the last pass, and `gathering_sound` is True while the session goes back for sound (always False on a `WebRTCSession`). With `growing=True` (1.8.0) the `.ts` can be read from the start while it is written |
 | `aidot_cameras.camera.sd_playback` | `decode_playcontrol_reply` and the `PlaycontrolReply` it returns (`command`, `result_channel`, `clip_seconds`, the clip's start time); the `PLAY_*` command numbers |
-| `aidot_cameras.camera.models` | `CameraDeviceInformation`, `CameraStatusData` |
+| `aidot_cameras.camera.models` | `CameraDeviceInformation`, `CameraStatusData`, `SD_CARD_STATES` (since 1.9.0: every value of `CameraStatusData.sd_card_state` but `None`) |
 | `aidot_cameras.camera.lan_control` | LAN-direct control helpers |
 | `aidot_cameras.camera.go2rtc` | the go2rtc bridge helpers: `Go2rtcClient`, `prefer_go2rtc`, `DEFAULT_BASE_URL`, `DEFAULT_RTSP_PORT`, and the one write path `async_ensure_stream(client, name, source=None, *, recreate=False, extra_sources=())` / `async_remove_stream(client, name)` with `EnsureResult`, `EnsureOutcome` and `PLACEHOLDER_SOURCE` |
 | `aidot_cameras.exceptions` | every exception type |
@@ -122,13 +122,26 @@ These carry a promise about what they DO NOT say, and callers depend on it:
   a model cannot report. Four of seven cameras measured 2026-08-12 carried
   neither source key, including a model whose siblings report normally. Code that
   collapses `None` into `False` will tell someone with a working camera that
-  their card slot is empty.
+  their card slot is empty. Since 1.9.0 it is also `True` for a card that is in
+  the slot but cannot be used, which was `False` before; whether it can be used
+  is `sd_card_state` (`"ok"`, `"none"`, `"needs_format"`, `"incompatible"`, or
+  `None` for not known). `present` and `state` of `async_get_sd_card_info` mean
+  the same.
 - **`CameraStatusData.charging`** is a tri-state too. `True` is the camera's
   "1", `False` any other value it reported, and **`None` means it reports no
   `charging` at all** (every mains model) - not "not charging".
 - **`async_get_sd_recordings`** answers `None` (no session, nothing sent),
   `answered=False` (asked, camera silent - NOT a statement about the card), or
-  `answered=True` (only now does an empty `records` mean an empty card).
+  `answered=True` (only now does an empty `records` mean an empty card). It lists
+  recordings of events. Those made round the clock come only with
+  `continuous=True` (since 1.9.0), each with its `continuous` field `True`; an
+  empty list without it does not say that there are none of those. Read a record
+  by field name: `continuous` was added at the end, and more may be.
+- **`async_delete_sd_recordings`** answers `True` only when a listing taken after
+  the delete no longer has the recordings (since 1.9.0; before, `True` was only
+  the camera's answer, which is the same whether or not it deleted anything).
+  `False` means one is still there or the camera refused. **`None` means not
+  known**, not "nothing was deleted".
 
 `has_live_session` is best-effort in one direction: a torn-down session reads as
 live on a transport that does not publish `is_alive`, so a caller that acts on it

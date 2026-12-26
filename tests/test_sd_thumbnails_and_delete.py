@@ -10,17 +10,20 @@ from __future__ import annotations
 
 import asyncio
 import struct
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from aidot_cameras.camera.constants import (
     IOTYPE_USER_IPCAM_DELLISTEVENT_REQ,
     IOTYPE_USER_IPCAM_DELLISTEVENT_RESP,
+    IOTYPE_USER_IPCAM_LISTEVENT_RESP,
     IOTYPE_USER_IPCAM_SD_THUMBNAIL_REQ,
     IOTYPE_USER_IPCAM_SD_THUMBNAIL_RESP,
 )
-from aidot_cameras.camera.sd_events import SdEvent
+from aidot_cameras.camera.sd_events import SdEvent, _stimeday, stimeday
 from aidot_cameras.camera.sd_listing import (
     _JPEG_TAIL_WINDOW,
+    _SD_DELETE_MAX,
     _record_epoch_s,
     _trim_jpeg_tail,
     parse_sd_thumbnail,
@@ -188,14 +191,138 @@ def test_thumbnails_need_a_live_session(make_camera_device_client):
     assert asyncio.run(cam.async_get_sd_thumbnails([REC])) == {}
 
 
+class _Card(_Session):
+    """A camera that answers every delete the same, as the real ones do, and
+    lists what is on its card: ``events`` and ``continuous`` by start time."""
+
+    def __init__(self, events=(), continuous=(), deletes=True, page=None):
+        super().__init__(delete_reply=bytes(16))
+        self.held = {0: set(events), 0x12: set(continuous)}
+        self.deletes = deletes
+        self.page = page
+        self.listed = []
+
+    async def async_avio_request(self, cmd, payload, *, response_cmd, timeout):
+        if self.deletes:
+            # The count the camera goes by is one byte.
+            for i in range(payload[10]):
+                when = struct.unpack_from("<H6B", payload, 14 + 10 * i)
+                start = _epoch((*when[:3], *when[4:]))
+                for held in self.held.values():
+                    held.discard(start)
+        return await super().async_avio_request(
+            cmd, payload, response_cmd=response_cmd, timeout=timeout
+        )
+
+    async def async_avio_request_all(self, cmd, payload, *, response_cmd, done, **kw):
+        assert response_cmd == IOTYPE_USER_IPCAM_LISTEVENT_RESP
+        lo, hi = _epoch(_stimeday(payload, 4)), _epoch(_stimeday(payload, 12))
+        self.listed.append((lo, hi, payload[20]))
+        if self.page is not None:
+            replies = self.page(lo, hi)
+        else:
+            here = sorted(t for t in self.held[payload[20]] if lo <= t <= hi)
+            replies = [_list_page([stimeday(t) + bytes(4) for t in here])]
+        out = [SimpleNamespace(payload=p) for p in replies]
+        done(out)
+        return out
+
+
+def _epoch(ymdhms):
+    return int(datetime(*ymdhms, tzinfo=UTC).timestamp())
+
+
+def _list_page(records, *, end_flag=1, total=1, count=None):
+    count = len(records) if count is None else count
+    return struct.pack("<IIBBBB", 0, total, 0, end_flag, count, 0) + b"".join(records)
+
+
+def _delete(make_camera_device_client, records, session):
+    cam = make_camera_device_client("A000088")
+    return asyncio.run(cam.async_delete_sd_recordings(records, session=session))
+
+
+T1, T2 = _record_epoch_s(REC), _record_epoch_s(REC2)
+
+
+def test_a_delete_is_true_once_the_recording_is_gone_from_the_list(
+    make_camera_device_client,
+):
+    card = _Card(events=[T1, T2])
+    assert _delete(make_camera_device_client, [REC], card) is True
+    assert card.held[0] == {T2}
+    for lo, hi, _selector in card.listed:
+        assert lo <= T1 <= hi
+        assert timedelta(days=1) <= timedelta(seconds=hi - lo) <= timedelta(days=3)
+
+
+def test_a_recording_still_listed_was_not_deleted(make_camera_device_client):
+    """The camera's answer is the same either way."""
+    card = _Card(events=[T1, T2], deletes=False)
+    assert _delete(make_camera_device_client, [REC], card) is False
+    assert _delete(make_camera_device_client, [REC, REC2], card) is False
+
+
+def test_a_recording_is_looked_for_in_both_lists(make_camera_device_client):
+    """One that is not marked continuous, but is, must not pass for gone."""
+    assert REC.continuous is False
+    card = _Card(continuous=[T1], deletes=False)
+    assert _delete(make_camera_device_client, [REC], card) is False
+    assert _delete(make_camera_device_client, [REC], _Card(continuous=[T1])) is True
+
+
+def test_a_delete_that_cannot_be_confirmed_is_not_a_success(
+    make_camera_device_client,
+):
+    # Inside the window asked for, so that is not what is wrong with these.
+    other = stimeday(T1 - 3600) + bytes(4)
+    for name, replies in {
+        "no answer": [],
+        "no end": [_list_page([other], end_flag=0, total=2)],
+        "a slot never filled in": [_list_page([other, bytes(12)])],
+        "fewer records than declared": [_list_page([other], count=2)],
+        "not a list": [b"\x00"],
+    }.items():
+        card = _Card(events=[T1], page=lambda lo, hi, replies=replies: replies)
+        assert _delete(make_camera_device_client, [REC], card) is None, name
+    # And one whose list half fails.
+    calls = []
+
+    def only_the_first(lo, hi):
+        calls.append(lo)
+        return [_list_page([])] if len(calls) == 1 else []
+
+    card = _Card(events=[T1], page=only_the_first)
+    assert _delete(make_camera_device_client, [REC], card) is None
+    assert len(calls) == 2
+
+
+def test_recordings_days_apart_are_each_looked_for(make_camera_device_client):
+    old = REC._replace(day=1)
+    card = _Card(events=[T1, _record_epoch_s(old)], deletes=False)
+    card.held[0].discard(T1)
+    assert _delete(make_camera_device_client, [REC, old], card) is False
+    assert all(hi - lo <= 3 * 86400 for lo, hi, _selector in card.listed)
+
+
+def test_a_delete_of_more_than_one_byte_can_count_is_split(make_camera_device_client):
+    start = datetime(2026, 11, 9, tzinfo=UTC)
+    records = []
+    for m in range(300):
+        t = start + timedelta(minutes=m)
+        records.append(SdEvent(*t.timetuple()[:6], channel=0, event=0, status=0))
+    card = _Card(continuous=[_record_epoch_s(r) for r in records])
+    assert _delete(make_camera_device_client, records, card) is True
+    assert [struct.unpack_from("<I", p, 4)[0] for _c, p in card.sent] == [
+        _SD_DELETE_MAX,
+        300 - _SD_DELETE_MAX,
+    ]
+
+
 def test_delete_reports_done_refused_or_silence(make_camera_device_client):
     cam = make_camera_device_client("A000088")
     assert (
-        asyncio.run(
-            cam.async_delete_sd_recordings(
-                [REC], session=_Session(delete_reply=b"\x00")
-            )
-        )
+        asyncio.run(cam.async_delete_sd_recordings([REC], session=_Card(events=[T1])))
         is True
     )
     assert (

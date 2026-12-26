@@ -13,7 +13,7 @@ cannot mean "this model cannot report it", and anything that collapses unknown
 into "no card" would tell someone with a working camera it has no card.
 """
 
-from aidot_cameras.camera.models import CameraStatusData
+from aidot_cameras.camera.models import SD_CARD_STATES, CameraStatusData
 
 
 def test_unknown_by_default():
@@ -94,3 +94,49 @@ def test_it_arrives_through_the_cloud_properties_path_too():
         {"SDcardExistFlag": False, "SDcardBaseInfo": "[false,0,0,0,0]"}
     )
     assert s.sd_card_present is False
+
+
+def _card(*updates):
+    s = CameraStatusData()
+    for attrs in updates:
+        s.update(attrs)
+    return s.sd_card_present, s.sd_card_state
+
+
+def test_the_state_of_the_card():
+    assert _card({}) == (None, None)
+    assert _card({"SDcardBaseInfo": "[true,30432,0,1,0]"}) == (True, "ok")
+    # An empty slot, as measured and as the firmware of an A001513 has it.
+    assert _card({"SDcardBaseInfo": "[false,0,0,0,0]"}) == (False, "none")
+    assert _card({"SDcardBaseInfo": "[false,0,0,0,1]"}) == (False, "none")
+    assert _card({"SDcardBaseInfo": "[true,30432,0,1,3]"}) == (True, "incompatible")
+    assert _card({"SDcardBaseInfo": "[true,30432,0,1,4]"}) == (True, "incompatible")
+    # A code nobody has explained is not a good card.
+    assert _card({"SDcardBaseInfo": "[true,30432,0,1,9]"}) == (True, None)
+    assert set(SD_CARD_STATES) == {"ok", "none", "needs_format", "incompatible"}
+
+
+def test_a_card_that_needs_formatting_is_not_an_empty_slot():
+    # The camera says "absent" with it, in both places.
+    info = {"SDcardBaseInfo": "[false,0,0,0,2]"}
+    assert _card(info) == (True, "needs_format")
+    assert _card({"SDcardExistFlag": False, **info}) == (True, "needs_format")
+
+
+def test_the_flag_alone_says_nothing_about_the_state():
+    assert _card({"SDcardExistFlag": True}) == (True, None)
+    assert _card({"SDcardExistFlag": False}) == (False, None)
+
+
+def test_a_flag_alone_does_not_leave_a_state_it_contradicts():
+    good = {"SDcardBaseInfo": "[true,30432,0,1,0]"}
+    empty = {"SDcardBaseInfo": "[false,0,0,0,1]"}
+    unusable = {"SDcardBaseInfo": "[false,0,0,0,2]"}
+    out, put_in = {"SDcardExistFlag": False}, {"SDcardExistFlag": True}
+    assert _card(good, out) == (False, None)
+    assert _card(empty, put_in) == (True, None)
+    assert _card(good, put_in) == (True, "ok")
+    # "Absent" is also what a camera says of a card it cannot use.
+    assert _card(unusable, out) == (True, "needs_format")
+    assert _card(unusable, good) == (True, "ok")
+    assert _card(good, {"Occupancy": True}) == (True, "ok")

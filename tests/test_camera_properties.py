@@ -130,6 +130,22 @@ class TestSdCardInfo:
     def test_no_reply_is_none(self):
         assert asyncio.run(_Cam(None).async_get_sd_card_info()) is None
 
+    def test_the_fifth_value_is_the_state_of_the_card(self):
+        for out, present, state in (
+            ([True, 29838, 28848, 3, 0], True, "ok"),
+            ([False, 0, 0, 0, 0], False, "none"),
+            ([False, 0, 0, 0, 1], False, "none"),
+            # In the slot, though the camera calls it absent.
+            ([False, 0, 0, 0, 2], True, "needs_format"),
+            ([True, 29838, 0, 0, 3], True, "incompatible"),
+            ([True, 29838, 0, 0, 4], True, "incompatible"),
+            # Neither of these says what state it is in.
+            ([True, 29838, 0, 0, 9], True, None),
+            ([True, 29838, 0], True, None),
+        ):
+            got = asyncio.run(_Cam(out).async_get_sd_card_info())
+            assert (got["present"], got["state"]) == (present, state), out
+
 
 class _Pm:
     """A persistent MQTT connection that answers with scripted replies."""
