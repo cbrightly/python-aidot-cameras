@@ -158,17 +158,17 @@ def test_the_no_media_retry_takes_the_fast_wake_burst_then_the_pacer(
     which escalates from the 10 s floor. Never the open-failure escalation
     straight away, which would be worse than the doomed serve this replaced.
     """
-    from aidot_cameras.camera.client import _NOT_READY_BURST_MAX
+    from aidot_cameras.camera.client import _SDES_RETRY_BURST_MAX
     from tests.keepalive_driver import SdesKeepaliveRun, no_media
 
     monkeypatch.setenv("AIDOT_FUTILE_KEEPALIVE_LIMIT", "0")
     cam = make_camera_device_client("A001513")
     cam._live_play_not_ready = lambda: True
-    run = SdesKeepaliveRun(monkeypatch, cam, no_media(_NOT_READY_BURST_MAX + 2)).run()
+    run = SdesKeepaliveRun(monkeypatch, cam, no_media(_SDES_RETRY_BURST_MAX + 2)).run()
 
-    burst = run.sleeps[:_NOT_READY_BURST_MAX]
+    burst = run.sleeps[:_SDES_RETRY_BURST_MAX]
     assert all(d < 10.0 for d in burst), run.sleeps
-    assert all(d >= 10.0 for d in run.sleeps[_NOT_READY_BURST_MAX:]), run.sleeps
+    assert all(d >= 10.0 for d in run.sleeps[_SDES_RETRY_BURST_MAX:]), run.sleeps
 
 
 def test_a_mains_camera_keeps_retrying_an_open_that_delivers_nothing(

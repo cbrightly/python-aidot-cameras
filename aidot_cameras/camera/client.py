@@ -819,7 +819,7 @@ def _live_video_canary(pc, stored):
 
 #: Quick retries of a battery camera that answered and brought no media, before
 #: the pacer takes over. Module-level so the loop and its tests share one number.
-_NOT_READY_BURST_MAX = 3
+_SDES_RETRY_BURST_MAX = 3
 
 
 def _video_presence_verdict(
@@ -3022,7 +3022,7 @@ async def _sdes_keepalive_open_attempt(
             return _PhaseReturn(None)
         ps._not_ready_burst = self._next_not_ready_burst(False, ps._not_ready_burst)
         _delay, _fast_retry = self._not_ready_retry_delay(
-            ps._not_ready_burst, burst_max=_NOT_READY_BURST_MAX
+            ps._not_ready_burst, burst_max=_SDES_RETRY_BURST_MAX
         )
         if not _fast_retry:
             _delay = ps._pacer.session_end_delay(healthy=False)
@@ -3031,7 +3031,7 @@ async def _sdes_keepalive_open_attempt(
             self.device_id,
             _nomedia,
             _delay,
-            f" [{ps._not_ready_burst}/{_NOT_READY_BURST_MAX}]" if _fast_retry else "",
+            f" [{ps._not_ready_burst}/{_SDES_RETRY_BURST_MAX}]" if _fast_retry else "",
         )
         # A fast retry is a battery camera still waking: one connect - unless
         # the wait below turns into the offline hold, which is a real wait.
@@ -3365,7 +3365,7 @@ async def _sdes_keepalive_after_session(
         # nothing was still waking, not degraded - retry it fast instead.
         ps._not_ready_burst = self._next_not_ready_burst(_healthy, ps._not_ready_burst)
         _delay, _fast_retry = self._not_ready_retry_delay(
-            ps._not_ready_burst, burst_max=_NOT_READY_BURST_MAX
+            ps._not_ready_burst, burst_max=_SDES_RETRY_BURST_MAX
         )
         if _fast_retry:
             _LOGGER.info(
@@ -3375,7 +3375,7 @@ async def _sdes_keepalive_after_session(
                 _LIVE_PLAY_NOT_READY,
                 _delay,
                 ps._not_ready_burst,
-                _NOT_READY_BURST_MAX,
+                _SDES_RETRY_BURST_MAX,
             )
         else:
             _delay = ps._pacer.session_end_delay(healthy=_healthy)
@@ -7666,7 +7666,7 @@ class CameraMixin(
         # difference between a slow first frame and a live view that never fills
         # in.  Give it a bounded fast burst (_not_ready_retry_delay), then fall
         # back to the pacer so a persistently-cold camera is still not hammered.  Bounded to
-        # _NOT_READY_BURST_MAX.
+        # _SDES_RETRY_BURST_MAX.
         ps._not_ready_burst = 0
         # The battery unknown-viewer cap counts from the last viewer KNOWN
         # present in any session of this keepalive, not from each session's

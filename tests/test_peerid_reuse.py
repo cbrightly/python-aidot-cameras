@@ -63,7 +63,7 @@ def test_sdes_keepalive_loop_never_offers_twice_on_one_peerid(
     assert len(ids) > 5 and all(ids)
     assert len(set(ids)) == len(ids)
     # What lets the camera know them for one client, and drop the one before.
-    assert len({i.split("_")[1] for i in ids}) == 1
+    assert len({i.split("_")[0] for i in ids}) == 1
 
 
 def test_generate_peer_id_is_unique_per_call():
