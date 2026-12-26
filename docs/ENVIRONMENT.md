@@ -139,7 +139,7 @@ out of the box.
 | `AIDOT_GOP_PLI_S` | escape hatch | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. No live session asks for a keyframe: the cameras keep a fixed keyframe interval and answer a request by re-sending everything since the last one ([CAMERAS.md](CAMERAS.md)). | - |
 | `AIDOT_STALL_PLI_S` | escape hatch | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. As `AIDOT_GOP_PLI_S`. | - |
 | `AIDOT_DTLS_LOSS_PLI` | escape hatch | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. As `AIDOT_GOP_PLI_S`; aiortc's own request after loss is always held. | - |
-| `AIDOT_SDES_PLI_GAPS` | escape hatch | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. As `AIDOT_GOP_PLI_S`. SD playback keeps its own fixed schedule. | - |
+| `AIDOT_SDES_PLI_GAPS` | escape hatch | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. As `AIDOT_GOP_PLI_S`. | - |
 | `AIDOT_SDES_PLI_S` | escape hatch | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. As `AIDOT_SDES_PLI_GAPS`. | - |
 | `AIDOT_SDES_STALL_PLI` | escape hatch | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. As `AIDOT_GOP_PLI_S`. | - |
 | `AIDOT_SDES_LOSS_PLI` | experiment | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. As `AIDOT_GOP_PLI_S`. | - |

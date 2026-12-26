@@ -359,9 +359,9 @@ def test_parameter_set_repeats_are_not_content_repeats():
 
 
 def test_the_bridge_still_calls_what_the_probe_hooks():
-    """The probe patches module globals the bridge looks up per packet and
-    swaps the socket attribute its PLI goes out through. If a refactor stops
-    either, the probe would measure nothing while reporting zeros."""
+    """The probe patches module globals the bridge looks up per packet. If a
+    refactor stops that, the probe would measure nothing while reporting
+    zeros."""
     import inspect
 
     from aidot_cameras.camera import sdes_open
@@ -371,9 +371,7 @@ def test_the_bridge_still_calls_what_the_probe_hooks():
         "_ensure_srtp_rx_session(",
         "_video_nack_seqs(",
         "_send_video_nack(",
-        # Read from the attribute at each send (the probe swaps it), and
-        # handed to the relay-aware sender, not written to directly.
-        "_bridge_fn._cam_srtp_sock,",
+        "_bridge_fn._cam_srtp_sock = ",
         "_br_send_to_cam(",
         '"_pli_tx_sess"',
         "_rtcp_tx_session(_bridge_fn,",

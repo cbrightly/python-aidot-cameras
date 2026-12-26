@@ -6249,7 +6249,10 @@ class CameraMixin(
                         _snap_proc.communicate(), timeout=15
                     )
                 except TimeoutError:
-                    _snap_proc.kill()
+                    try:
+                        _snap_proc.kill()
+                    except ProcessLookupError:
+                        pass  # it ended this very moment
                     await _snap_proc.communicate()
                     _LOGGER.warning(
                         "async_snapshot SDES: ffmpeg frame extract timed out for %s",

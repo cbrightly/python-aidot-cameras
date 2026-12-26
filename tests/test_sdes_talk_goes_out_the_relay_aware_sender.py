@@ -1,4 +1,4 @@
-"""Talk audio and the PLI reach a camera that came to us through our relay.
+"""Talk audio reaches a camera that came to us through our relay.
 
 When the camera's media reaches us through OUR TURN allocation it arrives as
 Data Indications from the TURN server, and the address a packet arrived FROM
@@ -9,13 +9,11 @@ success. The NACK, the receiver report and the REMB already go out through
 the bridge's relay-aware sender for that reason
 (``test_remb_goes_out_the_relay_aware_sender``).
 
-Two senders had been left behind:
+The talk pump had been left behind: it wrote its SRTP straight to the address
+the first media packet came from, so on such a session a talk was sent and
+never heard. (So had the PLI, which no session sends since 1.8.0.)
 
-- the talk pump wrote its SRTP straight to the address the first media
-  packet came from, so on such a session a talk was sent and never heard;
-- the PLI did the same.
-
-Both are tested here against the real bridge thread over loopback, with a
+It is tested here against the real bridge thread over loopback, with a
 stand-in TURN server and the library's own ``turn_send_indication``. This
 session shape (media through OUR allocation) has not been observed on a
 camera, and no talk was played to check it: the tests are the evidence.
@@ -220,7 +218,7 @@ class _Session:
     """A real bridge thread with a talk-capable state, a stand-in TURN server
     the bridge holds an allocation on, and a camera socket of its own."""
 
-    def __init__(self, monkeypatch, session_mode=1):
+    def __init__(self, monkeypatch):
         monkeypatch.setattr(sdes_open, "_video_nack_seqs", lambda *a, **k: [])
         self.tx, build_rx, key_b64 = _srtp_pair()
         self.media, self.other = _udp(), _udp()
@@ -275,7 +273,7 @@ class _Session:
                 _proc_holder=[None],
                 _relay_addrs=relay_addrs,
                 _sctp={"state": "CLOSED"},
-                _session_mode=session_mode,
+                _session_mode=1,
                 _socket_br=socket,
                 _status=self.statuses.append,
                 _talk_state=self.talk,
@@ -370,33 +368,3 @@ def test_the_pump_reaches_a_relayed_camera_end_to_end(session):
     assert peer == _CAMERA_PEER
     # SRTP, PCMA (the RTP header stays in the clear), from our SSRC.
     assert struct.unpack("!xBHII", payload[:12])[0::3] == (8, _SSRC)
-
-
-def _is_pli(payload):
-    # SRTCP keeps the header in the clear: FMT 1, PT 206 (PSFB).
-    return len(payload) >= 8 and payload[0] == 0x81 and payload[1] == 206
-
-
-def test_a_relayed_camera_gets_its_pli_in_a_send_indication(session):
-    # SD playback (session mode 2) is what asks for keyframes.
-    s = session(session_mode=2)
-    s.first_video(relayed=True)
-    deadline = time.monotonic() + 3.0
-    found = None
-    while found is None and time.monotonic() < deadline:
-        unwrapped = _send_indication(s.turn.recvfrom(4096)[0])
-        if unwrapped and unwrapped[1] and _is_pli(unwrapped[1]):
-            found = unwrapped
-    assert found is not None
-    assert found[0] == _CAMERA_PEER
-
-
-def test_a_direct_camera_gets_its_pli_unwrapped(session):
-    s = session(session_mode=2)
-    s.first_video(relayed=False)
-    deadline = time.monotonic() + 3.0
-    while time.monotonic() < deadline:
-        data, _src = s.camera.recvfrom(4096)
-        if _is_pli(data):
-            return
-    raise AssertionError("no PLI reached the camera")

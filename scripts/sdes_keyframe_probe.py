@@ -727,7 +727,6 @@ async def probe_sdes_keyframes(
         if codec is None:
             codec = guess_codec([r[9] for r in rec.srtp if r[4] == video_ssrc and r[9]])
         out["media_path"] = (getattr(session, "_media_path", None) or [None])[0]
-        out["bridge_pli_count"] = getattr(bridge, "_pli_count", None)
         out["bridge_nack_sent"] = getattr(bridge, "_nack_sent", None)
         out["bridges_seen"] = rec.bridges
         out["first_video_s"] = round(rec.first_video_t, 2)

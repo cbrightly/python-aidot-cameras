@@ -20,7 +20,7 @@ import struct as _struct_mod
 import threading
 import time
 import dataclasses
-from typing import Any, Callable, NamedTuple, Optional  # noqa: F401 - method annotations
+from typing import Any, Callable, Optional  # noqa: F401 - method annotations
 
 from ..exceptions import (
     AidotCameraBusy,
@@ -787,71 +787,14 @@ def _video_loss_summary(tracker) -> "Optional[str]":
     )
 
 
-class _PliPlan(NamedTuple):
-    """When an SDES bridge asks its camera for a keyframe (RTCP PLI)."""
-
-    #: The start-up burst: seconds between successive requests, the first
-    #: timed from the first video packet.
-    gaps: tuple = ()
-    #: The interval after the burst; 0 for none.
-    periodic_s: float = 0.0
-
-
-#: SD playback asks at these gaps from its first video packet, then every 30 s.
-_PLAYBACK_PLI_PLAN = _PliPlan((0.0, 1.5, 2.0, 3.0), 30.0)
-
-
-def _sdes_pli_plan(playback: bool) -> _PliPlan:
-    """The keyframe requests an SDES session makes.
-
-    A live session makes none. Measured on both SDES models
-    (python-aidot-cameras-ci run 48974975061): the A001064 keeps a fixed 1.0 s
-    keyframe interval and the A001513 a fixed 3.0-3.3 s one, whatever is sent.
-    An SRTCP-protected PLI never brought a keyframe sooner; it made the camera
-    replay everything since its last keyframe (6 of 6 requests on the A001064,
-    3-4 of 6 on each A001513), which the bridge drops as re-sent frames. With
-    the start-up burst held, every camera still opened on a keyframe 0.0-0.15 s
-    after its first video packet, the same as with it.
-
-    SD playback keeps the schedule every session once had: the measurement
-    covered live sessions only, and a recording starts and seeks on the
-    camera's terms, with nothing yet showing a request is not needed there.
-    """
-    return _PLAYBACK_PLI_PLAN if playback else _PliPlan()
-
-
-def _sdes_pli_timer_due(
-    plan: _PliPlan,
-    *,
-    sent: int,
-    last_ts: float,
-    first_video_ts: "Optional[float]",
-    now: float,
-) -> bool:
-    """Is a keyframe request due now?
-
-    ``sent`` counts the requests so far and ``last_ts`` is when one last went
-    out (0 for never). The burst runs first; the periodic request is timed
-    from the last request, or from the first video packet when there was none,
-    so a periodic-only plan does not fire at once.
-    """
-    if sent < len(plan.gaps):
-        return now - last_ts >= plan.gaps[sent]
-    if plan.periodic_s <= 0:
-        return False
-    return now - max(last_ts, first_video_ts or 0.0) >= plan.periodic_s
-
-
 def _rtcp_tx_session(bridge_fn, key_b64: str):
     """The SRTCP session our RTCP to the camera is protected with, or None.
 
     Built once per bridge and cached on it as ``_pli_tx_sess`` (the name is
-    historical: the first PLI used to build it). The NACK and the REMB go out
-    under it too, so it is built as soon as video arrives, whether or not a
-    PLI ever goes out: with the PLIs off by default (1.5.9) a session built by
-    the first PLI would never exist, and every NACK would go out unprotected,
-    for the camera to drop. None when pylibsrtp cannot build it; the callers
-    then send in the clear, as they always have.
+    historical: a keyframe request, PLI, used to build it). The NACK and the
+    REMB go out under it, so it is built as soon as video arrives: unprotected,
+    the camera would drop them. None when pylibsrtp cannot build it; the
+    callers then send in the clear, as they always have.
     """
     sess = getattr(bridge_fn, "_pli_tx_sess", None)
     if sess is not None:
@@ -4548,19 +4491,22 @@ def make_sdes_bridge(
                             exc_info=True,
                         )
 
-                # RTCP PLI (Picture Loss Indication) - asks the camera for a
-                # keyframe.  SD playback only: see _sdes_pli_plan.
-                _pli_plan = getattr(_bridge_fn, "_pli_plan", None)
-                if _pli_plan is None:
-                    _pli_plan = _bridge_fn._pli_plan = _sdes_pli_plan(
-                        playback=_session_mode != 1
-                    )
+                # No session asks for a keyframe (RTCP PLI). A live camera keeps
+                # its own fixed interval whatever is sent, and answers by
+                # replaying everything since its last keyframe
+                # (python-aidot-cameras-ci run 48974975061). One playing a
+                # recording leaves out what is left up to the next keyframe:
+                # in the A001513's firmware a request sets a flag, and while it
+                # is set webrtc_input_frame() sends nothing but a keyframe. A
+                # session is created with it set, so each begins with one
+                # unasked. With the requests a playback made until 1.8.0 an
+                # A001513's clip lacked half its pictures, and an A001064's
+                # night clip up to 4 s after each (2026-12-26).
+
                 # The SRTCP session the NACK and REMB go out under, built as
-                # soon as video arrives rather than by the first PLI (which
-                # a live session never sends).  The SRTP-TX-KEY note goes with
-                # the build: the session is built once and cached, so the
-                # key it was built with is the key every PLI, NACK and REMB
-                # goes out with.
+                # soon as video arrives.  The SRTP-TX-KEY note goes with the
+                # build: the session is built once and cached, so the key it
+                # was built with is the key every NACK and REMB goes out with.
                 if (
                     hasattr(_bridge_fn, "_cam_video_ssrc")
                     and hasattr(_bridge_fn, "_cam_srtp_sock")
@@ -4577,76 +4523,6 @@ def make_sdes_bridge(
                                 _our_tx_srtp_key_audio,
                                 get_cam_key_audio(),
                             )
-                        )
-                if (
-                    hasattr(_bridge_fn, "_cam_video_ssrc")
-                    and hasattr(_bridge_fn, "_cam_srtp_sock")
-                    and _sdes_pli_timer_due(
-                        _pli_plan,
-                        sent=getattr(_bridge_fn, "_pli_count", 0),
-                        last_ts=getattr(_bridge_fn, "_last_pli_ts", 0.0),
-                        first_video_ts=getattr(_bridge_fn, "_first_video_ts", None),
-                        now=_time_br.time(),
-                    )
-                ):
-                    _pli_media_ssrc = _bridge_fn._cam_video_ssrc
-                    _pli_raw = _st_br.pack(
-                        "!BBHII",
-                        0x81,
-                        206,
-                        2,
-                        _CAM_RTCP_SENDER_SSRC,
-                        _pli_media_ssrc,
-                    )
-                    _pli_sent = False
-                    _pli_sess = getattr(_bridge_fn, "_pli_tx_sess", None)
-                    # Relayed or direct as the camera's route requires, like
-                    # the NACK and the REMB: via our relay the address media
-                    # arrived from is the TURN server, and a raw write there
-                    # is dropped while sendto reports success.  The socket
-                    # is read from the attribute at each send, not bound at
-                    # first video: scripts/sdes_keyframe_probe.py swaps it
-                    # to see and hold these.
-                    _pli_peer = getattr(_bridge_fn, "_cam_srtp_peer", None)
-                    if _pli_sess is not None:
-                        try:
-                            _br_send_to_cam(
-                                _bridge_fn._cam_srtp_sock,
-                                _pli_sess.protect_rtcp(_pli_raw),
-                                _bridge_fn._cam_srtp_src,
-                                _pli_peer,
-                            )
-                            _pli_sent = True
-                        except Exception:
-                            _LOGGER.debug(
-                                "camera %s: swallowed exception in %s",
-                                self.device_id,
-                                "_bridge_fn",
-                                exc_info=True,
-                            )
-                    if not _pli_sent:
-                        try:
-                            _br_send_to_cam(
-                                _bridge_fn._cam_srtp_sock,
-                                _pli_raw,
-                                _bridge_fn._cam_srtp_src,
-                                _pli_peer,
-                            )
-                        except Exception:
-                            _LOGGER.debug(
-                                "camera %s: swallowed exception in %s",
-                                self.device_id,
-                                "_bridge_fn",
-                                exc_info=True,
-                            )
-                    _bridge_fn._last_pli_ts = _time_br.time()
-                    _pli_n = getattr(_bridge_fn, "_pli_count", 0) + 1
-                    _bridge_fn._pli_count = _pli_n
-                    if _pli_n <= len(_pli_plan.gaps):
-                        _trace(
-                            f"SDES: sent RTCP PLI #{_pli_n}"
-                            f" -> SSRC=0x{_pli_media_ssrc:08x}"
-                            f" ({'SRTCP' if _pli_sent else 'plain'})"
                         )
 
                 # DCEP_WAIT -> send LIVING 300ms after DCEP_OPEN.
@@ -6269,7 +6145,7 @@ def make_sdes_bridge(
                                     f" {_bsrc[0]}:{_bsrc[1]} (talk pump armed)"
                                     + (" via our relay" if _br_cam_peer else "")
                                 )
-                            # Capture camera video SSRC for RTCP PLI.
+                            # The camera's video SSRC, for the RTCP to it.
                             if len(_bpkt) >= 12:
                                 _bridge_fn._cam_video_ssrc = _st_br.unpack_from(
                                     "!I", _bpkt, 8
@@ -6282,10 +6158,8 @@ def make_sdes_bridge(
                             _bridge_fn._cam_srtp_sock = _bs
                             # The camera's real address when this packet came
                             # through our relay (None when direct): what the
-                            # PLI needs to be wrapped for.
+                            # RTCP needs to be wrapped for.
                             _bridge_fn._cam_srtp_peer = _br_cam_peer
-                            if getattr(_bridge_fn, "_first_video_ts", None) is None:
-                                _bridge_fn._first_video_ts = _time_br.time()
                             # Publish the relay-aware sender so the RTCP
                             # cadence blocks (which have no socket/peer in
                             # scope) can reach the camera the way the NACK
@@ -6300,8 +6174,6 @@ def make_sdes_bridge(
                             _bridge_fn._send_to_cam = _br_sender(
                                 _bs, _bsrc, _br_cam_peer
                             )
-                            # SD playback's start-up burst starts from here.
-                            _bridge_fn._last_pli_ts = 0.0
                         # A copy of a packet already forwarded: the camera is
                         # reached by two routes and every packet comes twice.
                         # Dropped here, before decryption - libsrtp's replay

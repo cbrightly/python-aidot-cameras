@@ -1,4 +1,4 @@
-"""SDES live sessions ask for no keyframes (since 1.5.9; no way back since 1.6.0).
+"""SDES sessions ask for no keyframes: live ones since 1.5.9, playback since 1.8.0.
 
 Measured on both SDES models (python-aidot-cameras-ci run 48974975061): the
 A001064 keeps a fixed 1.0 s keyframe interval and the A001513 a fixed 3.0-3.3 s
@@ -7,11 +7,19 @@ it made the camera replay everything since its last keyframe, which the bridge
 drops as re-sent frames. With the start-up burst held every camera still opened
 on a keyframe within 0.15 s of its first video packet.
 
-So a live session sends none, whatever the retired settings say. NACK is
-unaffected and still goes out under SRTCP. SD playback keeps the old schedule.
+A camera playing a recording jumps to its next keyframe when asked. SD playback
+kept the old schedule (at 0, 1.5, 3.5 and 6.5 s, then every 30 s), and 0.5 s
+after each request an A001064 left out what remained of the 4 s to the next
+keyframe: 46 of a night clip's 301 pictures. An A001513's 15 s clip came with
+115 of 222. Without them every picture came, on both, and all eight seeks landed
+as before (2026-12-26). The A001513's firmware says why: see the comment where
+the bridge builds its SRTCP session.
 
-The plan and the timer are tested on their own; the rest drives the real
-bridge thread over loopback UDP and reads the RTCP the camera would receive.
+So no session sends one, whatever the retired settings say. NACK is unaffected
+and still goes out under SRTCP.
+
+These drive the real bridge thread over loopback UDP and read the RTCP the
+camera would receive.
 """
 
 from __future__ import annotations
@@ -24,70 +32,16 @@ import time
 
 import pytest
 
-from aidot_cameras.camera import sdes_open
-from aidot_cameras.camera.sdes_open import (
-    _PliPlan,
-    _sdes_pli_plan,
-    _sdes_pli_timer_due,
-    make_sdes_bridge,
-)
+from aidot_cameras.camera.sdes_open import make_sdes_bridge
 
 from tests.test_sdes_dedup import _bridge_kwargs, _drain, _rtp, _udp
 
-_OLD_GAPS = (0.0, 1.5, 2.0, 3.0)
 _RETIRED = {
     "AIDOT_SDES_PLI_GAPS": "0,0.3",
     "AIDOT_SDES_PLI_S": "0.35",
     "AIDOT_SDES_STALL_PLI": "1",
     "AIDOT_SDES_LOSS_PLI": "1",
 }
-
-
-# --- the plan --------------------------------------------------------------- #
-
-
-def test_a_live_session_plans_no_keyframe_request():
-    assert _sdes_pli_plan(playback=False) == _PliPlan((), 0.0)
-
-
-def test_sd_playback_keeps_the_old_schedule():
-    assert _sdes_pli_plan(playback=True) == _PliPlan(_OLD_GAPS, 30.0)
-
-
-# --- the timer -------------------------------------------------------------- #
-
-
-def _due(plan, sent, last, now, first=100.0):
-    return _sdes_pli_timer_due(
-        plan,
-        sent=sent,
-        last_ts=last,
-        first_video_ts=first,
-        now=now,
-    )
-
-
-def test_a_live_plan_is_never_due():
-    off = _PliPlan((), 0.0)
-    for sent, last, now in ((0, 0.0, 100.0), (0, 0.0, 1e9), (3, 50.0, 1e9)):
-        assert not _due(off, sent, last, now)
-
-
-def test_the_old_schedule_runs_as_before():
-    old = _PliPlan(_OLD_GAPS, 30.0)
-    assert _due(old, 0, 0.0, 100.0)  # at once, on the first video packet
-    assert not _due(old, 1, 100.0, 101.4)
-    assert _due(old, 1, 100.0, 101.5)
-    assert _due(old, 3, 103.5, 106.5)
-    assert not _due(old, 4, 106.5, 136.4)  # then every 30 s
-    assert _due(old, 4, 106.5, 136.5)
-
-
-def test_a_periodic_only_plan_starts_from_the_first_video_packet():
-    plan = _PliPlan((), 30.0)
-    assert not _due(plan, 0, 0.0, 110.0, first=100.0)
-    assert _due(plan, 0, 0.0, 130.0, first=100.0)
-    assert not _due(plan, 1, 130.0, 159.0)
 
 
 # --- the real bridge -------------------------------------------------------- #
@@ -233,8 +187,6 @@ def _plis(fb):
 def test_a_live_session_sends_no_pli(monkeypatch, env):
     fn, fb, statuses = _run(monkeypatch, env, gap_at=20)
     assert _plis(fb) == []
-    assert getattr(fn, "_pli_count", 0) == 0
-    assert fn._pli_plan == _PliPlan((), 0.0)
     # NACK still goes out, under SRTCP: the session is built for it even
     # though no PLI ever built it.
     nacks = [p for kind, p in fb if kind == "NACK"]
@@ -243,16 +195,8 @@ def test_a_live_session_sends_no_pli(monkeypatch, env):
     assert any("SRTP-TX-KEY sender=PLI" in s for s in statuses)
 
 
-def test_sd_playback_still_starts_with_a_pli(monkeypatch):
-    fn, fb, _ = _run(monkeypatch, {}, session_mode=2, seconds=0.6)
-    assert fn._pli_plan == _PliPlan(_OLD_GAPS, 30.0)
-    # Gap 0: at once, under SRTCP (the next is 1.5 s out).
-    assert _plis(fb)[:1] == [True]
-    assert fn._pli_count >= 1
-
-
-def test_the_bridge_reads_the_plan_from_the_session_mode():
-    import inspect
-
-    src = inspect.getsource(sdes_open.make_sdes_bridge)
-    assert "playback=_session_mode != 1" in src
+def test_sd_playback_sends_no_pli(monkeypatch):
+    # Past the second request of the old schedule.
+    _fn, fb, _ = _run(monkeypatch, {}, session_mode=2, seconds=1.8, gap_at=20)
+    assert _plis(fb) == []
+    assert any(kind == "NACK" for kind, _p in fb)

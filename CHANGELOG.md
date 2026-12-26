@@ -8,11 +8,25 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [1.8.0]
 
-**What you will notice:** nothing by itself. A recording on a camera's SD card
-can now be watched while it is being fetched, which Home Assistant uses to start
-it within seconds instead of after a minute.
+**What you will notice:** recordings off the card of a PTZ or battery camera have
+all of their picture: until now it stood still for up to 4 s, several times in
+the first half minute. A recording can also be watched while it is being fetched, which Home Assistant
+uses to start it within seconds instead of after a minute.
 
-No default path changes: `growing` has to be asked for. One setting is retired.
+Changes on a default path: a card recording of an SDES camera (A001513, A001064)
+is played without asking the camera for keyframes. `growing` has to be asked
+for. One setting is retired.
+
+### Fixed
+- **A card recording lost pictures to our own keyframe requests.** A playback
+  asked the camera for a keyframe at 0, 1.5, 3.5 and 6.5 s, and then every 30 s.
+  A camera playing a recording answers by leaving out everything up to its next
+  keyframe. Without one packet lost, an A001064's 60 s night clip came with 255 of
+  its 301 pictures and stood still for 1.6 to 4 s after each request, a day clip
+  lacked its first second, and an A001513's 15 s clip came with 115 of 222
+  pictures. No session asks any more (live ones stopped in 1.5.9), and every
+  picture comes: 4 of 4 night clips and 6 of 6 battery camera clips. A recording
+  starts on a keyframe without being asked, and seeks land as before.
 
 ### Added
 - **A card recording can be watched while it is fetched.**
