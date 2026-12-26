@@ -24,7 +24,7 @@ for. One setting is retired.
   keyframe. Without one packet lost, an A001064's 60 s night clip came with 255 of
   its 301 pictures and stood still for 1.6 to 4 s after each request, a day clip
   lacked its first second, and an A001513's 15 s clip came with 115 of 222
-  pictures. No session asks any more (live ones stopped in 1.5.9), and every
+  pictures and as much less of its sound. No session asks any more (live ones stopped in 1.5.9), and every
   picture comes: 4 of 4 night clips and 6 of 6 battery camera clips. A recording
   starts on a keyframe without being asked, and seeks land as before.
 
