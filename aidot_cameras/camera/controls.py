@@ -95,9 +95,12 @@ class _CameraControlsMixin:
 
     async def async_set_motion_detection(self, enabled: bool) -> bool:
         """Enable or disable the camera's motion detection."""
-        # MotionDetection_Enable is read as getString() in IpcServiceImpl -> use str
+        # A number, like every attribute: the cameras read cJSON's valueint and
+        # never look at the type, so a string is 0 to them and "1" switched the
+        # detection off (all three models' firmware). The app's getString() is
+        # how it reads the cloud's copy, not what the camera takes.
         return await self.async_set_device_attribute(
-            "MotionDetection_Enable", "1" if enabled else "0"
+            "MotionDetection_Enable", 1 if enabled else 0
         )
 
     async def async_set_floodlight(self, on: bool, brightness: int = 100) -> bool:
