@@ -987,13 +987,20 @@ audio packet twice and video packets up to six times (reference box,
 2026-10-28), and the copied G.711 then ran twice as long as the picture
 (rc64). Since 1.5.8 the bridge drops such copies earlier, before decryption,
 for live sessions too (see "Media that arrives twice" under Connection
-reliability (SDES / battery)). The recordings themselves have short holes in both tracks near
-their start (0.4-0.5 s, at the same offsets on every play). A night recording
-on the A001064 starts with a single keyframe about 4 s before the rest of its
-video (the camera's per-frame recording times say the same: 4002 ms to the
-next frame), while its sound runs from the start; a player holds that first
-picture until the video resumes. It is in the recording, not lost on the way
-(2026-10-30). An A000088 sends a recording's last frame twice under a new
+reliability (SDES / battery)). The recordings themselves have short holes in
+both tracks near their start (0.4-0.7 s, at the same offsets on every play).
+
+**A playback must not ask for a keyframe** (RTCP PLI). A camera playing a
+recording answers by leaving out everything, picture and sound, up to its next
+keyframe. In the A001513's firmware a request sets a flag, and
+`webrtc_input_frame` sends nothing but a keyframe while it is set; a session is
+created with it set, so it starts on a keyframe unasked. Until 1.8.0 a playback
+asked at 0, 1.5, 3.5 and 6.5 s and then every 30 s: an A001064's night clip came
+with 255 of 301 pictures and an A001513's 15 s clip with 115 of 222, with no
+packet lost (2026-12-26). What this guide called a night recording's single first
+keyframe, 4 s before the rest, was that.
+
+An A000088 sends a recording's last frame twice under a new
 timestamp; the H265 assembler skips the copy. Its recording's H265 is taken raw
 before aiortc routes it, so aiortc never asks for a lost packet; the tap sends
 the NACK itself and holds packets up to 300 ms so the resend goes back in
@@ -1018,11 +1025,11 @@ A seek starts picture and sound again: over 38 of them on an A001064
 the time asked for (one every 4 s) and the sound started 2.05-2.09 s after that
 keyframe. Once the camera has reached the end it ignores a seek. So each time
 the picture comes within 3.5 s of the length the camera gave, the session seeks
-to the last keyframe whose sound joins what it has, and the bridge passes on only what no
-earlier pass brought (`PlaybackClock.stitch`). Two such clips came with 44.5
+to the last keyframe whose sound joins what it has, and the bridge passes on only
+what no earlier pass brought (`PlaybackClock.stitch`). Two such clips came with 44.5
 and 48.7 s of sound after eight and nine seeks, 59 and 70 s after the open.
 Passes near the end bring less and less and leave short holes there. The first
-seconds have no sound either way: the camera's first pass starts it 4-8 s in.
+2 s have no sound either way (4-8 s before 1.8.0, when the requests cut into it).
 `gathering_sound` on the session is True meanwhile, and `playback_ended` only
 once it is done. Without `whole_sound` a playback is as before. Pacing the
 camera instead was tried without effect (transport-cc feedback, a REMB cap, the
@@ -1043,8 +1050,8 @@ timing that data stream holds, is left in this shape, unless it is opened with
 own clock only when the session stops. With `growing` the bridge stamps every
 packet with its recording time on the way to ffmpeg (`RecordingFeed`), and
 ffmpeg encodes the sound and puts it beside its picture as it comes, silence
-where there is none. The file is only ever added to, and can be read from the
-start at any time. A recording's sound is sent in real time, by day and by
+where there is none, up to the end of the last picture. The file is only ever
+added to, and can be read from the start at any time. A recording's sound is sent in real time, by day and by
 night, so the file grows about as fast as it plays. On an A001064 (2026-12-25)
 a daytime clip of 60 s was written about 3 s behind real time throughout, and a
 night clip, for whose sound the session goes back, never more than 6 s behind;

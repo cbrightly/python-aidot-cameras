@@ -10,8 +10,8 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 **What you will notice:** recordings off the card of a PTZ or battery camera have
 all of their picture: until now it stood still for up to 4 s, several times in
-the first half minute. A recording can also be watched while it is being fetched, which Home Assistant
-uses to start it within seconds instead of after a minute.
+the first half minute. A recording can also be watched while it is being fetched,
+which Home Assistant uses to start it within seconds instead of after a minute.
 
 Changes on a default path: a card recording of an SDES camera (A001513, A001064)
 is played without asking the camera for keyframes. `growing` has to be asked
@@ -24,9 +24,10 @@ for. One setting is retired.
   keyframe. Without one packet lost, an A001064's 60 s night clip came with 255 of
   its 301 pictures and stood still for 1.6 to 4 s after each request, a day clip
   lacked its first second, and an A001513's 15 s clip came with 115 of 222
-  pictures and as much less of its sound. No session asks any more (live ones stopped in 1.5.9), and every
-  picture comes: 4 of 4 night clips and 6 of 6 battery camera clips. A recording
-  starts on a keyframe without being asked, and seeks land as before.
+  pictures and as much less of its sound. No session asks any more (live ones
+  stopped in 1.5.9), and every picture comes: 4 of 4 night clips, and 14 of 14
+  fetches of a battery camera's clips. A recording starts on a keyframe without
+  being asked, and seeks land as before.
 
 ### Added
 - **A card recording can be watched while it is fetched.**
@@ -36,9 +37,8 @@ for. One setting is retired.
   at the end and its sound was a data stream no player reads. On an A001064 a
   60 s clip could be read from 6 s after the open on, and from then grew about as
   fast as it plays, by day and by night. Its sound lasts as long as its picture,
-  with silence where the camera sent none. Without
-  `growing` the file is as before. A DTLS camera's (A000088) always was like
-  that.
+  with silence where the camera sent none. Without `growing` the file is as
+  before. A DTLS camera's (A000088) always was like that.
 
 ### Changed
 - **`AIDOT_SDES_NACK` is retired.** It is still accepted, does nothing, and logs
