@@ -147,7 +147,13 @@ read per frame, not from the container header, so a switch partway through would
 have shown. The "does not survive a session" line above is now measured rather
 than inferred: the follow-up sessions confirm it.
 
-**The control is settled as inert on this firmware** - on both transports, on
+**Why, read in the firmware on 2026-12-26:** all of these sessions announced
+client class 2 in the peer id, and a camera gives that class its sub stream
+whatever the quality says. The command sets the level of the main stream, which
+only class 0 and 1 are sent. See "Full-resolution live view" in
+[CAMERAS.md](CAMERAS.md#full-resolution-live-view-sdes-cameras).
+
+**The control is settled as inert on this firmware** (for a class-2 session) - on both transports, on
 every value the enum defines, and on the extra value the app itself sends for
 Auto. Five of those seven had never been sent to any camera on this fleet.
 
@@ -171,8 +177,8 @@ numbers in `docs/ROAD-TO-1.0.md` item 2.
 on 2026-08-23 separate perfectly by the video payload type negotiated: H264
 (pt=96) at 1597-1685 kbps against H265 (pt=97) at 766-774, no overlap. So the
 saving the app gets from SD is available in principle from the codec, which is
-chosen in our own offer rather than by a control byte the camera ignores.
-Selecting it is unsolved (narrowing to 97 returns no video) and HEVC over MSE
+chosen by the client class in our own peer id rather than by a control byte
+(narrowing the offer to 97 returns no video). `sdes_main_stream` selects it; HEVC over MSE
 may not suit the consumer; see `docs/ROAD-TO-1.0.md` item 2.
 
 One loose thread, recorded rather than interpreted: value 16 acked in 0.54 s
@@ -340,10 +346,10 @@ like better explanations:
   never written back to the cloud. It reports that a camera can adapt; it does
   not control whether it does.
 
-So the profile choice is internal to the firmware and is not exposed through any
-property or command the vendor app uses. The only lever found that does move
-this camera is the offer's video codec list - see the codec-pinning note in the
-0.17.1 changelog.
+The lever turned out to be neither a property nor a command: it is the client
+class, the first character of the peer id's second field (firmware read
+2026-12-26). It was a random digit in these sessions, 0 or 1 in 2 of 16, and
+those were the H.265 2560x1440 ones.
 
 ## The one real difference still unexplained
 
@@ -358,6 +364,8 @@ artefact of the Home Assistant or go2rtc path (these numbers are off the library
 alone), and it is not the HD/SD control - see above, MAX and MIDDLE produce the
 same bytes per frame.
 
-Whatever the app asks for that we do not, it is not that command. Answering it
+Whatever the app asks for that we do not, it is not that command: it is client
+class 0, the main stream (firmware read 2026-12-26), so the app's figures and
+ours were for two different streams. Before that was known: answering it
 needs a capture of the app's own session setup against **an A001064**, not
 another guess - nine hypotheses have died here now.

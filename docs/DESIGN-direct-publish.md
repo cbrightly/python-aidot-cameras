@@ -422,8 +422,9 @@ never takes the cold path.
    session keeps the ffmpeg serve; the switch that lifted it was removed in
    1.0.0rc44 - the depacketizer carries H.264 only).
    Across 9 sessions on 2026-09-19 - 4 of them with H.265 offered first - the
-   A001064 answered H.264 every time, and the HD/SD control that might have
-   moved it is acked and inert on that model. What IS proven is the publisher
+   A001064 answered H.264 every time, since the client class in our peer id
+   (2) is given the H.264 sub stream; `sdes_main_stream` asks for the H.265
+   one, and ffmpeg serves it. What IS proven is the publisher
    and go2rtc: synthetic H.265 (libx265, headers repeated per keyframe)
    publishes and decodes, with go2rtc dropping our parameter-less fmtp and
    taking the parameter sets in-band. What that does NOT prove is the

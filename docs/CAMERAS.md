@@ -14,7 +14,7 @@ This is the one table for both projects; the two READMEs link here.
 | --- | --- | --- | --- | --- | --- |
 | A000088 | M3 Pro (incl. A000088-1) | DTLS-SRTP | Wired/mains | **Live, daily** (three units on the reference account; every release is validated against them) | Advertises two consecutive ICE ports; the high-port nomination fix applies. Keeps a fixed 3.0 s keyframe interval and never sends a keyframe on request: each keyframe request (PLI) makes it replay everything since its last keyframe, which the library drops as re-sent video. So by default the library sends none after the session starts and relies on NACK, which it does answer. |
 | A001513 | "L2" battery cam | SDES-SRTP | Battery | **Live, daily** (one unit; validated end-to-end, including wake and release) | AVIO keepalive + cloud keep-alive renew; woken on demand. Must **not** get the `liveStreamParam` pre-connect (see below). Keeps a fixed 3.0-3.3 s keyframe interval and opens on a keyframe; a keyframe request (PLI) brings none sooner and often makes it replay everything since its last keyframe, which the library drops as re-sent video. So by default a live session sends none (1.5.9) and relies on NACK. SD playback keeps its requests. Opens with everything since that keyframe in one burst (1 to 4 s of video, sequence number 0 on); see "The opening burst of an SDES camera" below. |
-| A001064 | PTZ | SDES-SRTP | Wired/mains | **Live, daily** (one unit) | Role-reversal handshake; excluded from SDES fast-liveplay for correctness. Answers H.265 in about one pinned open in seven; see "A pinned camera that sends H.265" below. Keeps a fixed 1.0 s keyframe interval and opens on a keyframe; it answers every keyframe request (PLI) with a replay of everything since its last keyframe, never a sooner one, so a live session sends none by default (1.5.9, as for the A001513). |
+| A001064 | PTZ | SDES-SRTP | Wired/mains | **Live, daily** (one unit) | Role-reversal handshake; excluded from SDES fast-liveplay for correctness. A normal live view is 1280x720 H.264, a recording 2560x1440 H.265; see "Full-resolution live view" below. Keeps a fixed 1.0 s keyframe interval and opens on a keyframe; it answers every keyframe request (PLI) with a replay of everything since its last keyframe, never a sooner one, so a live session sends none by default (1.5.9, as for the A001513). |
 | A001108, A001360 | battery cams | SDES-SRTP | Battery | Recognised only (cloud profile; no unit on the reference account) | Same battery handling as A001513. |
 | other `LK.IPC.*` | - | SDES-SRTP | - | Untested | Falls through to the generic SDES path. Reports welcome. |
 
@@ -343,11 +343,58 @@ for good) retries as before, a viewer that is watching keeps it retrying, and a
 viewer state that cannot be read never lets a mains camera go (a battery camera
 goes after `AIDOT_BATTERY_UNKNOWN_VIEWER_RELEASE_S`).
 
+### Full-resolution live view (SDES cameras)
+
+A camera has two streams: the main one, which it records on its card, and a
+smaller sub stream. A live view gets the sub stream, and which of the two it is
+is decided by us, not by the camera or by chance. The peer id we send carries a
+client class, and the firmware of all three models (read 2026-12-26) gives
+class 2 (web), which live views announce, the sub stream always, and class 0
+(the Android app) the main stream, with the H.265 video section it needs.
+
+| Model | normal live view | main stream |
+| --- | --- | --- |
+| A001064 | 1280x720 H.264 | 2560x1440 H.265 |
+| A001513 | 1280x960 H.264 | 2560x1920 H.265 |
+
+`sdes_main_stream = True` on a camera's client (or `AIDOT_SDES_MAIN_STREAM=1`
+for all of them) asks for the main stream: class 0, quality HD, both codecs in
+the offer. A card playback opens the same way and works on both models; a
+**live** view opened so has not been tried on a camera yet. It is off by default
+because many browsers cannot play H.265, and:
+
+- **go2rtc and the HTTP serve**: ffmpeg copies the H.265 through, one ffmpeg
+  per stream. The library's own publisher takes H.264 only.
+- **In-sync HLS** (`AIDOT_HLS_DIRECT_TS`) is H.264 only, so `hls_ts_url()` is
+  `None` while the option is on; read go2rtc's RTSP.
+- **Recordings** are copied as they come, H.265 tagged for Apple's players in
+  an MP4.
+- **Snapshots** during the view are taken from its keyframes, in full
+  resolution, without a second session.
+- **Without ffmpeg** the normal stream is used, with a warning.
+- **On a DTLS camera (A000088)** it is ignored with a warning. That camera
+  sends the main stream as H.265 on a video section of its own, which the live
+  path (aiortc) cannot receive.
+- **A camera that sends nothing for it**: after three opens in a row without
+  video the view goes back to the normal stream and says so in the log, until
+  the option is switched off and on again.
+- **A session opened only to talk** keeps the normal stream.
+
+The quality command (800, `async_set_resolution`) does not choose between the
+two for a normal view. On an A001064 it sets the level of the main stream, for
+every viewer of the camera. On an A001513 "hd" moves the viewer itself to the
+main stream, whose H.265 a normal view cannot be sent, so the picture would
+stop: there the command is refused on a normal view (read in the firmware).
+
+`live_play_at_connect` (or `AIDOT_LIVE_PLAY_AT_CONNECT=1`) is a separate choice,
+for every model: the camera then starts the picture as it connects, rather than
+when the data channel has told it to. Also read in the firmware and not tried.
+
 ### The SDP handed to ffmpeg carries ONE codec
 
 The ffmpeg-input SDP advertises both video codecs (`m=video ... 96 97`) and both
-audio ones (`m=audio ... 0 8`), because which pair a camera uses varies per
-session. It **must** be narrowed to the ones actually in use before ffmpeg
+audio ones (`m=audio ... 0 8`), because which pair arrives depends on the stream
+that was asked for and on the camera. It **must** be narrowed to the ones actually in use before ffmpeg
 launches, and getting it wrong is expensive in two different ways:
 
 - ffmpeg binds each depacketizer to the **first** payload type on the m-line and
@@ -416,9 +463,8 @@ the publish already carries as the camera's own. Design, measurements and rollou
   wall seconds per camera second) is not tracked; the cameras measured so far
   sit within 0.9998-1.0002 once re-sent frames are dropped.
 - **H.264 only.** The publisher is measured on H.264; a camera's H.265 has
-  never gone through it (the A001064 picks its own codec and answered H.264 in
-  9 of 9 sessions, 4 of them offered H.265 first). A session narrowed to H.265
-  keeps the ffmpeg serve and says so in the log.
+  never gone through it. An H.265 session (a full-resolution view) keeps the
+  ffmpeg serve and says so in the log.
 
 What go2rtc needs, and what goes wrong without it:
 
@@ -520,10 +566,14 @@ taken 2.4 and 2.8 s after.
 
 ### A pinned camera that sends H.265 (in-sync HLS)
 
+This should no longer happen. The H.265 came from the client class in our own
+peer id, a random digit until 2026-09-07: about 2 opens in 16 announced class 0
+or 1 and got the main stream. A live view announces class 2 now, which has no
+H.265. The retry below is left in place in case.
+
 With `AIDOT_HLS_DIRECT_TS` on and the offer pinned to H.264
 (`AIDOT_SDES_VIDEO_PT=96`), the in-sync TS is promised to the consumer before
-a session exists, and only an H.264 session feeds it. The A001064 answers from
-its own template and sent H.265 in 15 of 107 pinned opens (2026-08-26). Since
+a session exists, and only an H.264 session feeds it. The A001064 sent H.265 in 15 of 107 pinned opens (2026-08-26). Since
 1.0.0rc42 such a session is abandoned to a fresh open - `sent video payload
 type 97 against an offer pinned to 96 ... re-opening [n of 2]` at WARNING -
 up to `AIDOT_PINNED_CODEC_RETRIES` times in a row, then served as it came with
@@ -983,7 +1033,7 @@ What makes the camera send the recording, read from the firmware of every
 owned model and played live on an A001064 (2026-10-27):
 
 - **The peer id announces the Android app (client class 0), playCmd 1 (SD
-  card) and StreamID 0.** Only class 0 or 1 gets H265, and only then does the
+  card) and StreamID 0 (quality HD).** Only class 0 or 1 gets H265, and only then does the
   camera add the second video transceiver that recorded H265 goes out on.
   With the library's live class (2) an H265-recording camera sends the
   recording's audio and no video.
@@ -1142,14 +1192,13 @@ the bandwidth-heavy media therefore stays on the LAN.
   high-port nomination fix substantially raises the per-attempt rate).
 - **The A001064 (PTZ) streams at about 2.2 Mbps, about 24% above the AiDot
   app** (measured from a capture of the app on the same camera: about 1796 Kbps
-  on HD, 866 Kbps on SD). The app's SD setting halves its rate; the same command
-  sent here, byte for byte, does not change ours. Streaming is correct either
-  way; the cost is bandwidth. An H.265 session costs about half an H.264 one
-  (766-774 against 1597-1685 Kbps over ten sessions), but the camera chooses the
-  codec: narrowing the offer to H.265 gets no video at all (see
-  `AIDOT_SDES_VIDEO_PT`), reordering the offer does not move the choice, and
-  browser support for HEVC over Media Source Extensions is far narrower than for
-  H.264.
+  on HD, 866 Kbps on SD). The app watches the H.265 main stream, whose rate its
+  SD setting halves; a normal view here is the H.264 sub stream, which that
+  command does not touch. An H.265 session costs about half an H.264 one
+  (766-774 against 1597-1685 Kbps over ten sessions), and `sdes_main_stream`
+  asks for it, but browser support for HEVC over Media Source Extensions is far
+  narrower than for H.264. Narrowing the offer to H.265 gets no video at all
+  (see `AIDOT_SDES_VIDEO_PT`).
 
 ## Choosing a video decoder
 
