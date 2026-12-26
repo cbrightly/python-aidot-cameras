@@ -257,7 +257,8 @@ def test_a_dtls_camera_ignores_it_and_says_so_once(
         for _ in range(3):
             peer = _open_peer_id(cam, monkeypatch, sdes=False, on_frame=print)
             assert peer == DTLS_DEFAULT
-    said = [r.getMessage() for r in caplog.records]
+    # An older python-aidot has a line of its own in there (the redacted record).
+    said = [r.getMessage() for r in caplog.records if r.name == live_view.__name__]
     assert len(said) == 1 and "ignored" in said[0] and "A000088" in said[0]
 
 
