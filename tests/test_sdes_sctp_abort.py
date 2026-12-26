@@ -21,6 +21,9 @@ does not move.
 
 import struct
 
+import pytest
+
+from aidot_cameras.camera import sdes_open as so
 from aidot_cameras.camera.sdes_open import _sctp_abort_chunk
 
 
@@ -112,3 +115,64 @@ async def test_a_session_without_the_holder_at_all_still_stops():
     s._proc.stderr.read.return_value = b""
     await s.stop()
     s._proc.terminate.assert_called_once()
+
+
+# --------------------------------------------------------------------------- #
+# The RTCP BYE that goes before it
+# --------------------------------------------------------------------------- #
+
+
+def test_the_bye_decrypts_under_our_key_and_is_a_bye():
+    """The camera drops what does not authenticate, and ends the session on the
+    packet type (203)."""
+    import base64
+    import types
+
+    pylibsrtp = pytest.importorskip("pylibsrtp")
+    key = bytes(range(30))
+    bridge = types.SimpleNamespace()
+    session = so._rtcp_tx_session(bridge, base64.b64encode(key).decode())
+    # It is the session the NACKs go under: one of its own would begin its
+    # packet index again, and the camera's replay check would drop the BYE.
+    session.protect_rtcp(so.build_nack(so._CAM_RTCP_SENDER_SSRC, 1, [5]))
+    sent = []
+    assert so._send_bye(sent.append, session) is True
+    assert len(sent) == so._BYE_COPIES
+
+    camera = pylibsrtp.Session(
+        policy=pylibsrtp.Policy(
+            key=key,
+            ssrc_type=pylibsrtp.Policy.SSRC_ANY_INBOUND,
+            srtp_profile=pylibsrtp.Policy.SRTP_PROFILE_AES128_CM_SHA1_80,
+        )
+    )
+    for packet in sent:
+        plain = camera.unprotect_rtcp(packet)
+        assert plain == struct.pack("!BBHI", 0x81, 203, 1, so._CAM_RTCP_SENDER_SSRC)
+
+
+def test_without_a_key_no_bye_is_claimed():
+    sent = []
+    assert so._send_bye(sent.append, None) is False
+    assert sent == []
+
+
+def test_a_bye_that_cannot_be_sent_does_not_raise():
+    def _closed(_packet):
+        raise OSError("socket closed")
+
+    class _Session:
+        def protect_rtcp(self, raw):
+            return raw
+
+    assert so._send_bye(_closed, _Session()) is False
+
+
+def test_the_teardown_sender_says_bye_before_it_aborts():
+    """Read off the source: the sender is a closure of the bridge thread."""
+    import inspect
+
+    source = inspect.getsource(so)
+    body = source[source.index("def _persistent_sdes_abort(") :]
+    body = body[: body.index("_abort_chan[0] =")]
+    assert 0 < body.index("_send_bye(") < body.index("_sctp_abort_chunk()")

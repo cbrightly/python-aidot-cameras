@@ -457,8 +457,9 @@ def _sctp_take_in_order(state: dict, tsn: int, chunk: Any, now: float) -> list:
 def _sctp_abort_chunk() -> bytes:
     """An SCTP ABORT chunk (RFC 4960 s3.3.7): type 6, T=0, no parameters.
 
-    Sent at teardown so the camera learns the association is over rather than
-    timing it out. Measured 2026-08-07: reopening 2s after a close is refused
+    Sent at teardown, after the RTCP BYE that ends the session for the camera
+    (_send_bye), so that its SCTP layer does not go on with the association.
+    Measured 2026-08-07: reopening 2s after a close is refused
     with -50002 (session-exceed) while 8s is fine, and we were the only one of
     the three implementations saying nothing - the official app disposes its
     data channel and our own DTLS path (aiortc) sends this same chunk.
@@ -937,6 +938,27 @@ def _send_rtcp_fb(send, srtcp_sess, raw: bytes) -> bool:
 #: the SRTP TX policy is keyed `ssrc_value=_CAM_RTCP_SENDER_SSRC`, so the PLI,
 #: REMB, RR and NACK must all agree or the camera drops the packet.
 _CAM_RTCP_SENDER_SSRC = 0xAB12CD34
+
+#: Copies of the BYE: it is UDP, unanswered, and the last thing said.
+_BYE_COPIES = 3
+
+
+def _send_bye(send, srtcp_sess) -> bool:
+    """Tell the camera the session is over (RTCP BYE). True if one went out.
+
+    This, and not the SCTP ABORT, is what the A001064 (V3.05.25) and A001513
+    (V3.01.03) firmware ends a session on: a BYE closes it at once, while an
+    aborted association is noted and the media goes on until 20 s after the last
+    heartbeat, with the viewer place held and a battery camera kept awake. Only
+    the packet type is looked at, but it has to decrypt under our own key, so
+    without a session there is nothing worth sending. Never to be sent while
+    the session is still wanted.
+    """
+    if srtcp_sess is None:
+        return False
+    bye = _struct_mod.pack("!BBHI", 0x81, 203, 1, _CAM_RTCP_SENDER_SSRC)
+    return any([_send_rtcp_fb(send, srtcp_sess, bye) for _ in range(_BYE_COPIES)])
+
 
 #: ffmpeg lines the serve emits continuously on a healthy-but-lossy stream, and
 #: which therefore cannot be allowed to fill a fixed-size tail.  Both camera
@@ -3487,8 +3509,8 @@ def _abort_failed_open(
     """Tell the camera a failed or cancelled open's session is over.
 
     An ExitStack exit callback on the cold open's cleanup stack. Once the
-    bridge has the data channel up it installs the SCTP ABORT sender in
-    ``abort_chan``, and SdesSession.stop() sends it so the camera frees its
+    bridge has the data channel up it installs the sender of the RTCP BYE and
+    SCTP ABORT in ``abort_chan``, and SdesSession.stop() sends it so the camera frees its
     viewer slot at once (measured 2026-08-07: a reopen 2 s after a silent
     close is refused with -50002, the camera still holding the old session).
     An open that failed or was cancelled after that point - a snapshot at its
@@ -4589,7 +4611,7 @@ def make_sdes_bridge(
                                     return False
 
                             def _persistent_sdes_abort():
-                                """ABORT the association from the same socket the commands use.
+                                """BYE, then ABORT the association, from the socket the commands use.
 
                                 Lives here rather than in the bridge's main
                                 loop because this is where the encrypted
@@ -4603,6 +4625,13 @@ def make_sdes_bridge(
                                 _csrc = _sctp.get("dcep_src")
                                 if _csock is None or _csrc is None:
                                     return False
+                                _send_bye(
+                                    _br_sender(_csock, _csrc, _sctp.get("dcep_peer")),
+                                    _rtcp_tx_session(
+                                        _bridge_fn,
+                                        _our_tx_srtp_key_audio or get_srtp_key_audio(),
+                                    ),
+                                )
                                 _br_send_to_cam(
                                     _csock,
                                     _enc_c8_sctp(
