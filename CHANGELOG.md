@@ -35,6 +35,9 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 - **A retry after an open that connected but brought no video could not work** while the
   camera still had the first session: it drops an offer under a peer id it knows,
   without a word. Each attempt now has an id of its own.
+- **A camera could be "busy" right after a restart or crash** of Home Assistant, held by
+  the session from before it. The id a camera knows us by is now kept for the
+  installation, so it ends that session itself at the next open.
 
 ## [1.8.1]
 

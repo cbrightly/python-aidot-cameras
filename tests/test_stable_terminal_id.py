@@ -20,6 +20,9 @@ reconnecting, not like hundreds of different ones.
 
 import re
 
+import pytest
+
+from aidot_cameras.camera import client as cc
 from aidot_cameras.camera.client import CameraMixin, _stable_terminal_id
 
 HEX6 = re.compile(r"^[0-9a-f]{6}$")
@@ -63,3 +66,55 @@ class TestStability:
         assert _stable_terminal_id(seed="abc") == _stable_terminal_id(seed="abc")
         assert _stable_terminal_id(seed="abc") != _stable_terminal_id(seed="xyz")
         assert HEX6.match(_stable_terminal_id(seed="abc"))
+
+
+class TestKeptForTheInstallation:
+    @pytest.fixture(autouse=True)
+    def _a_new_process(self, monkeypatch):
+        def _start():
+            monkeypatch.setattr(cc, "_TERMINAL_ID", None)
+            monkeypatch.setattr(cc, "_INSTALL_IDENTITY_SET", False)
+
+        self.restart = _start
+        _start()
+
+    @staticmethod
+    def _field_one():
+        return CameraMixin.generate_webrtc_peer_id(sdes=True).split("_")[0]
+
+    def test_the_same_after_a_restart_and_another_elsewhere(self):
+        cc._set_install_identity("one-install")
+        before = self._field_one()
+        self.restart()
+        cc._set_install_identity("one-install")
+        assert self._field_one() == before
+        assert re.fullmatch(r"[0-9a-f]{32}", before)
+        self.restart()
+        cc._set_install_identity("another")
+        assert self._field_one() != before
+
+    def test_the_id_it_comes_from_is_not_in_it(self):
+        cc._set_install_identity("0123456789abcdef01234")
+        assert "0123456789" not in self._field_one()
+
+    def test_the_first_one_stays(self):
+        cc._set_install_identity("one-install")
+        before = self._field_one()
+        cc._set_install_identity("another")
+        assert self._field_one() == before
+
+    def test_the_account_client_says_it(self, tmp_path, monkeypatch):
+        import asyncio
+        from types import SimpleNamespace
+
+        from aidot_cameras.client import AidotClient
+
+        monkeypatch.setenv("AIDOT_TOKEN_FILE", str(tmp_path / "token.json"))
+
+        def _process():
+            self.restart()
+            account = SimpleNamespace(_mqtt_session_id=None, login_info={})
+            asyncio.run(AidotClient._mqtt_config2_session_id(account))
+            return self._field_one()
+
+        assert _process() == _process()

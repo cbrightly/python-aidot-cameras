@@ -797,6 +797,10 @@ class CameraClient(_UpstreamAidotClient):
                 sid = mqtt_config2.new_session_id()
                 self.login_info[_MQTT_SESSION_ID_KEY] = sid
         self._mqtt_session_id = sid
+        # Here and not at the top: this module does not load the camera stack.
+        from .camera.client import _set_install_identity
+
+        _set_install_identity(sid)
         return sid
 
     async def _async_fetch_mqtt_config2(self, region: str, headers: dict) -> bool:

@@ -1798,6 +1798,7 @@ def _ack_matches_seq(msg, seq):
 
 
 _TERMINAL_ID: "Optional[str]" = None
+_INSTALL_IDENTITY_SET = False
 
 
 def _stable_terminal_id(seed: "Optional[str]" = None, width: int = 6) -> str:
@@ -1815,9 +1816,9 @@ def _stable_terminal_id(seed: "Optional[str]" = None, width: int = 6) -> str:
     client that reconnects every couple of minutes should look like one client
     reconnecting.
 
-    Stable for the life of the process.  ``seed`` makes it deterministic for
-    tests and would allow deriving it from a durable identity later; without one
-    it is random per process, which is already the property that matters.
+    Stable for the life of the installation once the account client has said
+    which one this is (_set_install_identity), and until then for the life of
+    the process.  ``seed`` makes it deterministic for tests.
     """
     global _TERMINAL_ID
     if seed is not None:
@@ -1829,6 +1830,28 @@ def _stable_terminal_id(seed: "Optional[str]" = None, width: int = 6) -> str:
 
         _TERMINAL_ID = os.urandom(16).hex()
     return _TERMINAL_ID[:width]
+
+
+def _set_install_identity(install_id: str) -> None:
+    """Derive the terminal id from an id this installation keeps.
+
+    With one made afresh by each process, the session a crash or restart left
+    behind belonged to a stranger: it kept one of the camera's viewer places
+    (two on an A001513) until 20 s after its last heartbeat, and the next open
+    could be refused as busy. A camera ends the old session of a terminal id it
+    knows by itself (read in the firmware of all three models).
+
+    Hashed, as the id goes to the camera in the clear and the one it comes from
+    is part of the account's MQTT login. Two installations must not share it,
+    since each would end the other's sessions; a copied token file does.
+
+    The first one said stays: sessions may be open under it.
+    """
+    global _TERMINAL_ID, _INSTALL_IDENTITY_SET
+    if _INSTALL_IDENTITY_SET or not install_id:
+        return
+    _INSTALL_IDENTITY_SET = True
+    _TERMINAL_ID = _stable_terminal_id(seed=f"peer-id:{install_id}", width=32)
 
 
 #: How long to leave between waking a battery camera and sending the command.
