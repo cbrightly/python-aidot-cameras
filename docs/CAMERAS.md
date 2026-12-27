@@ -633,6 +633,24 @@ still holding the stream registered, so a caller that treats any non-200 as
 "go2rtc is unavailable" falls back further than it needs to; `GET /api/streams`
 tells the two apart.
 
+### A pulled camera and go2rtc 1.11.0
+
+This is about a camera that go2rtc pulls from the library's `http://` serve, not one
+published to it over RTSP, which is the usual way. The serve accepts a consumer while
+the camera is still starting and answers it once there is video. Up to 1.10.0 go2rtc
+waits for that. go2rtc 1.11.0 gives an HTTP source 5 s for its answer and 5 s for each
+read after it, so a camera that needs longer to start is dropped and dialled again (after
+1 s for the first five times, then 5, 10 and 60 s), and one silent for 5 s is cut. The
+view comes with a later try. Publish over RTSP, or stay with 1.10.0, if that matters.
+
+Answering at once and sending MPEG-TS null packets until the video comes does not help.
+go2rtc looks for tracks for 5 s from the first byte. Null packets do not end that wait,
+but they do not stop its clock either: when the program tables come after it, go2rtc has
+a source without tracks and refuses the viewer. Tried on loopback with video that
+started after 9 s: 1.9.14 and 1.9.15 answered the first viewer with 404 and the log line
+`streams: unknown error`, where the held answer worked at once. The code for it is the
+same in 1.10.0 and 1.11.0.
+
 ### An AAC transcoding source makes every player crawl
 
 A stream registered with an `ffmpeg:<name>#audio=aac` source alongside the live

@@ -362,7 +362,11 @@ class TsServer(_TsListener):
     they were - and keeps the ones still waiting for a keyframe.
     """
 
-    #: How long a consumer may wait for a mux before it is closed.
+    #: How long a consumer may wait for a mux before it is closed. go2rtc 1.11.0
+    #: gives up after 5 s of its own accord. Do not answer it early and fill the
+    #: wait with null packets: every version counts 5 s from the first byte and
+    #: then takes the stream as one without tracks (tried with 1.9.14 and
+    #: 1.9.15; docs/CAMERAS.md, "A pulled camera and go2rtc 1.11.0").
     READY_TIMEOUT_S = 90.0
 
     _NAME = "ts-serve"
