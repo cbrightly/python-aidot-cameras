@@ -225,10 +225,11 @@ def test_minor_of_refuses_what_is_not_a_version(version):
 
 def test_the_rule_reaches_every_live_hatch_in_the_registry():
     """Guards the rule against passing because it looks at nothing: far enough
-    ahead, every live escape hatch is due and nothing else is."""
-    due = settings.due_for_review("99.0.0")
-    assert due == _hatches(live_only=True)
-    assert due  # two after the review for 1.7; the count only has to be a real one
+    ahead, every live escape hatch is due and nothing else is. The registry may
+    hold none (AIDOT_SDES_TALK_FILL was the last), so one is added to it."""
+    registry = {**settings.KNOBS, **_hatch("1.9.0")}
+    due = settings.due_for_review("99.0.0", registry)
+    assert due == [*_hatches(live_only=True), registry["AIDOT_X_HATCH"]]
 
 
 # ------------------------------------------------------------------ the docs

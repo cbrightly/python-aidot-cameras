@@ -1,11 +1,10 @@
 """What the SDES talk pump puts on the wire - no camera needed.
 
-The vendor's app keeps one audio track for the whole view and switches it on
-and off around a talk; a track that is off still sends silence.  The camera
-therefore only ever met talk audio as an unbroken stream.  The pump gives it
-one: from a session's first talk packet on, a packet every 20 ms - silence
-when there is nothing to say - with sequence numbers and timestamps that never
-skip.  A session nobody talks through sends nothing.
+While the camera's speaker is open it wants an unbroken stream, as from the
+vendor's app with its microphone on: a packet every 20 ms, silence when there
+is nothing to say. That goes on until half a second after SPEAKERSTOP, and
+between talks nothing is sent. Sequence numbers and timestamps never skip. A
+session nobody talks through sends nothing.
 """
 
 import base64
@@ -76,42 +75,6 @@ class _Script:
         return self._frames.pop(0)
 
 
-@pytest.fixture
-def pump(monkeypatch):
-    monkeypatch.delenv("AIDOT_SDES_TALK_FILL", raising=False)
-    wire = _Wire()
-    state = {
-        "provider": None,
-        "src": ("127.0.0.1", 9),
-        "sock": wire,
-        "ssrc": _SSRC,
-        "key": base64.b64encode(_KEY).decode(),
-        "want_speaker": False,
-        "speaker_on": True,
-        "speaker_open": True,
-        "spk_eligible_ts": None,
-        "stop": False,
-    }
-    thread = threading.Thread(target=_run_sdes_talk_pump, args=(state,), daemon=True)
-    thread.start()
-
-    def talk(frames):
-        script = _Script(frames)
-        state["provider"] = script
-        assert script.done.wait(5.0), "the pump did not play the talk out"
-        # The pump clears the provider when the script ends; wait for that, so
-        # a talk that follows is not cleared in its place.
-        deadline = time.monotonic() + 2.0
-        while state["provider"] is not None and time.monotonic() < deadline:
-            time.sleep(0.005)
-        assert state["provider"] is None
-
-    yield wire, talk
-    state["stop"] = True
-    thread.join(timeout=2.0)
-    assert not thread.is_alive()
-
-
 def _unbroken(packets):
     first = packets[0]
     return [(p["seq"] - first["seq"], p["ts"] - first["ts"]) for p in packets] == [
@@ -119,128 +82,11 @@ def _unbroken(packets):
     ]
 
 
-def test_a_session_nobody_talks_through_sends_nothing(pump):
-    wire, _talk = pump
-    time.sleep(0.4)
-    assert wire.packets == []
-
-
-def test_a_talk_is_sent_frame_after_frame(pump):
-    wire, talk = pump
-    talk([_FRAME] * 6)
-    assert wire.kinds().startswith("vvvvvv")
-    assert _unbroken(wire.packets)
-
-
-def test_nothing_to_say_inside_a_talk_is_sent_as_silence(pump):
-    wire, talk = pump
-    talk([_FRAME] * 3 + [b""] * 5 + [_FRAME] * 3)
-    assert wire.kinds().startswith("vvv" + "sssss" + "vvv")
-    assert _unbroken(wire.packets)
-
-
-def test_silence_keeps_flowing_between_talks_and_after(pump):
-    wire, talk = pump
-    talk([_FRAME] * 3)
-    time.sleep(0.5)
-    talk([_FRAME] * 3)
-    time.sleep(0.2)
-    kinds = wire.kinds()
-    first, second = kinds.index("vvv"), kinds.rindex("vvv")
-    between = kinds[first + 3 : second]
-    # Half a second at 50 packets a second, give or take the scheduler.
-    assert between and set(between) == {"s"} and 15 <= len(between) <= 40
-    after = kinds[second + 3 :]
-    assert after and set(after) == {"s"}
-    assert _unbroken(wire.packets)
-    # On the clock too: no stretch without a packet once the first has gone.
-    gaps = [b["at"] - a["at"] for a, b in zip(wire.packets, wire.packets[1:])]
-    assert max(gaps) < 0.15
-
-
-def test_switched_off_only_a_talks_audio_is_sent(monkeypatch):
-    monkeypatch.setenv("AIDOT_SDES_TALK_FILL", "0")
-    wire = _Wire()
-    state = {
-        "provider": None,
-        "src": ("127.0.0.1", 9),
-        "sock": wire,
-        "ssrc": _SSRC,
-        "key": base64.b64encode(_KEY).decode(),
-        "want_speaker": False,
-        "speaker_on": True,
-        "speaker_open": True,
-        "spk_eligible_ts": None,
-        "stop": False,
-    }
-    thread = threading.Thread(target=_run_sdes_talk_pump, args=(state,), daemon=True)
-    thread.start()
-    try:
-        for _ in range(2):
-            script = _Script([_FRAME] * 2 + [b""] * 3 + [_FRAME] * 2)
-            state["provider"] = script
-            assert script.done.wait(5.0)
-            time.sleep(0.3)
-        assert wire.kinds() == "vvvv" * 2
-        assert _unbroken(wire.packets)
-    finally:
-        state["stop"] = True
-        thread.join(timeout=2.0)
-    assert not thread.is_alive()
-
-
-def test_audio_waits_for_the_speaker_but_the_stream_does_not_stop(monkeypatch):
-    monkeypatch.delenv("AIDOT_SDES_TALK_FILL", raising=False)
-    wire = _Wire()
-    state = {
-        "provider": None,
-        "src": ("127.0.0.1", 9),
-        "sock": wire,
-        "ssrc": _SSRC,
-        "key": base64.b64encode(_KEY).decode(),
-        "want_speaker": False,
-        "speaker_on": True,
-        "speaker_open": True,
-        "spk_eligible_ts": None,
-        "stop": False,
-    }
-    thread = threading.Thread(target=_run_sdes_talk_pump, args=(state,), daemon=True)
-    thread.start()
-    try:
-        first = _Script([_FRAME] * 3)
-        state["provider"] = first
-        assert first.done.wait(5.0)
-        time.sleep(0.1)
-        # A second talk whose SPEAKERSTART is not answered yet: its audio is
-        # held, silence goes on.
-        state["speaker_open"] = False
-        second = _Script([_FRAME] * 3)
-        state["provider"] = second
-        time.sleep(0.3)
-        assert not second.done.is_set()
-        held = wire.kinds()
-        assert held.count("v") == 3 and held.endswith("sssss")
-        state["speaker_open"] = True
-        assert second.done.wait(5.0)
-        time.sleep(0.1)
-        assert wire.kinds().count("v") == 6
-        assert _unbroken(wire.packets)
-    finally:
-        state["stop"] = True
-        thread.join(timeout=2.0)
-    assert not thread.is_alive()
-
-
-# --- a camera whose player wants a reserve (the A001064) --------------------- #
-
-_LEAD = 13  # packets: 250 ms, rounded up
-
-
 class _Talk:
     """A pump behind the real end-of-talk and the bridge's own decision when to
     close the speaker."""
 
-    def __init__(self, lead_ms, address=("127.0.0.1", 9)):
+    def __init__(self, lead_ms=0, address=("127.0.0.1", 9)):
         self.wire = _Wire()
         self.state = {
             "provider": None,
@@ -264,6 +110,12 @@ class _Talk:
     def opened(self, provider):
         self.state.update(provider=provider, want_speaker=True, speaker_on=True)
         self.state["speaker_open"] = True
+
+    def play(self, frames):
+        clip = _Script(frames)
+        self.opened(clip)
+        assert clip.done.wait(5.0), "the pump did not play the talk out"
+        self.bridge_until_closed()
 
     def bridge_until_closed(self):
         def send(cmd, _payload):
@@ -295,6 +147,88 @@ def make_talk():
     yield make
     for t in made:
         t.close()
+
+
+def test_a_session_nobody_talks_through_sends_nothing(make_talk):
+    t = make_talk()
+    time.sleep(0.4)
+    assert t.wire.packets == []
+
+
+def test_a_talk_is_sent_frame_after_frame(make_talk):
+    t = make_talk()
+    t.play([_FRAME] * 6)
+    assert t.wire.kinds().startswith("vvvvvv")
+    assert _unbroken(t.wire.packets)
+
+
+def test_nothing_to_say_inside_a_talk_is_sent_as_silence(make_talk):
+    t = make_talk()
+    t.play([_FRAME] * 3 + [b""] * 5 + [_FRAME] * 3)
+    assert t.wire.kinds().startswith("vvv" + "sssss" + "vvv")
+    assert _unbroken(t.wire.packets)
+
+
+def test_silence_goes_on_for_half_a_second_after_the_talk_and_then_nothing(make_talk):
+    t = make_talk()
+    for talks in (1, 2):
+        t.play([_FRAME] * 3)
+        time.sleep(1.0)
+        packets = list(t.wire.packets)
+        kinds = t.wire.kinds()
+        after = kinds[kinds.rindex("vvv") + 3 :]
+        # Half a second at 50 packets a second, give or take the scheduler.
+        assert set(after) == {"s"} and 15 <= len(after) <= 28
+        assert 0.4 < packets[-1]["at"] - t.stopped_at < 0.6
+        # On the clock too: no hole from the first word to the last silence.
+        at = [p["at"] for p in packets[kinds.rindex("vvv") :]]
+        assert max(b - a for a, b in zip(at, at[1:])) < 0.15
+        time.sleep(0.2)
+        assert len(t.wire.packets) == len(packets)
+        assert kinds.count("v") == 3 * talks
+    # Over the pause between the two talks the numbers run on.
+    assert _unbroken(t.wire.packets)
+
+
+def test_a_speaker_that_stays_open_is_kept_fed(make_talk):
+    """Between the last word and the close, however long the bridge takes."""
+    t = make_talk()
+    clip = _Script([_FRAME] * 3)
+    t.opened(clip)
+    assert clip.done.wait(5.0)
+    time.sleep(0.8)
+    kinds = t.wire.kinds()
+    assert set(kinds[3:]) == {"s"} and 30 <= len(kinds[3:]) <= 45
+
+
+def test_audio_waits_for_the_cameras_answer(make_talk):
+    t = make_talk()
+    t.play([_FRAME] * 3)
+    # A second talk whose SPEAKERSTART is out and not answered yet: its audio
+    # is held, and once the first one's silence is over nothing is sent.
+    second = _Script([_FRAME] * 3)
+    t.state.update(provider=second, want_speaker=True, speaker_on=True)
+    time.sleep(0.8)
+    assert not second.done.is_set()
+    held = len(t.wire.packets)
+    time.sleep(0.2)
+    assert len(t.wire.packets) == held and t.wire.kinds().count("v") == 3
+    t.state["speaker_open"] = True
+    assert second.done.wait(5.0)
+    assert t.wire.kinds()[held:].startswith("vvv")
+    assert _unbroken(t.wire.packets)
+
+
+def test_the_retired_switch_changes_nothing(make_talk, monkeypatch):
+    monkeypatch.setenv("AIDOT_SDES_TALK_FILL", "0")
+    t = make_talk()
+    t.play([_FRAME] * 2 + [b""] * 3 + [_FRAME] * 2)
+    assert t.wire.kinds().startswith("vvsssvv" + "s")
+
+
+# --- a camera whose player wants a reserve (the A001064) --------------------- #
+
+_LEAD = 13  # packets: 250 ms, rounded up
 
 
 def test_silence_goes_ahead_of_the_first_word_all_at_once(make_talk):

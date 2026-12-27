@@ -233,3 +233,4 @@ TALK_PCM_RATE = 8000
 TALK_PCM_FRAME_BYTES = 320  # 160 samples (20 ms @ 8 kHz) x 2 bytes (s16)
 SDES_SPEAKERSTART_DELAY = 0.6  # seconds after command channel up
 SDES_TALK_PUMP_IDLE_TICK = 0.1  # pump idle sleep when not actively speaking
+SDES_TALK_FILL_AFTER_S = 0.5  # silence goes on this long after SPEAKERSTOP

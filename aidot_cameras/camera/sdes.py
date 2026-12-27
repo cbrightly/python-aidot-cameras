@@ -14,6 +14,7 @@ from typing import Callable, Optional
 from .constants import (
     IOTYPE_USER_IPCAM_SPEAKERSTART_WEB_RTC_RESP,
     SDES_SPEAKERSTART_DELAY,
+    SDES_TALK_FILL_AFTER_S,
     SDES_TALK_PUMP_IDLE_TICK,
     TALK_PCM_FRAME_BYTES,
 )
@@ -885,23 +886,22 @@ def _run_sdes_talk_pump(state: dict) -> None:
     Indication when the camera reached us through our relay, a plain write
     when it is direct); a state without one is written to ``state['src']``
     via ``state['sock']``.  Waits until the camera audio address
-    is known before emitting, idles cheaply (20 ms tick) when no provider is set,
+    is known before emitting, idles cheaply while no talk is on,
     and exits when ``state['stop']`` is set.  This is the validated spike pump
     with a live provider in place of the test tone.
 
-    Once a talk has sent its first packet the pump sends one every 20 ms for
-    the rest of the session: the talk's audio while there is some, A-law
-    silence otherwise - through a provider's empty frames and through the
-    time between talks.  The cameras want that during a talk: a hole empties
-    their player.  Between talks they drop whatever arrives (the firmware of all
-    three models), and the vendor's app sends nothing then.
-    A session nobody talks through sends nothing, as before.
+    While the camera's speaker is open the pump sends a packet every 20 ms:
+    the talk's audio while there is some, A-law silence otherwise, as the
+    vendor's app does with an open microphone - a hole empties the camera's
+    player.  The silence goes on for SDES_TALK_FILL_AFTER_S after SPEAKERSTOP,
+    since an A001513 fed only a talk's own audio played it with a hole before
+    its last half second.  Then nothing is sent, as by the app: the camera
+    drops all that comes between talks.  Sequence numbers and timestamps run
+    on over the pause.
     A camera whose profile has a ``talk_lead_ms`` (``state['lead_ms']``) gets
     that much silence at once when its speaker has opened, so that its player
     has it in reserve; a tick that comes late is then made up for, or the
     reserve would shrink by each.
-    ``AIDOT_SDES_TALK_FILL=0`` restores the old stream: packets only while a
-    talk has audio.
     """
     import time as _t
     import struct as _st
@@ -911,16 +911,13 @@ def _run_sdes_talk_pump(state: dict) -> None:
         import pylibsrtp as _pls
     except Exception:
         return
-    from .. import settings
     from ..g711 import pcm_to_alaw
 
     _tx = None
     _seq = 1
     _ts = 0
-    _fill = settings.read("AIDOT_SDES_TALK_FILL")
     _silence = pcm_to_alaw(b"\x00" * TALK_PCM_FRAME_BYTES)
-    # True once a packet has gone out: from then on every tick sends one.
-    _flowing = False
+    _fill_until = float("-inf")
     _lead = state.get("lead_ms", 0)
     _ahead = 0  # silent packets still to be sent ahead of this talk
     _was_open = False
@@ -957,8 +954,10 @@ def _run_sdes_talk_pump(state: dict) -> None:
         if _open and not _was_open:
             _ahead = -(-_lead // 20)
         _was_open = _open
-        _talking = _provider is not None and _open
-        if _src is not None and _sock is not None and (_talking or _flowing):
+        if _open:
+            _fill_until = _t.monotonic() + SDES_TALK_FILL_AFTER_S
+        _filling = _t.monotonic() < _fill_until
+        if _src is not None and _sock is not None and _filling:
             if _tx is None:
                 try:
                     _pol = _pls.Policy(
@@ -976,8 +975,8 @@ def _run_sdes_talk_pump(state: dict) -> None:
                     _emit(_silence)
                 _ahead = 0
                 _next = _t.monotonic()
-            _alaw = _silence if _fill else b""
-            if _talking:
+            _alaw = _silence
+            if _open and _provider is not None:
                 try:
                     _pcm = _provider()
                 except Exception:
@@ -986,9 +985,7 @@ def _run_sdes_talk_pump(state: dict) -> None:
                     _end_talk(state, _provider)
                 else:
                     _alaw = pcm_to_alaw(_pcm) or _alaw
-            if _alaw:
-                _emit(_alaw)
-                _flowing = _fill
+            _emit(_alaw)
             # Hold 20 ms pacing for the audio cadence.
             _next += 0.02
             _d = _next - _t.monotonic()
@@ -997,7 +994,7 @@ def _run_sdes_talk_pump(state: dict) -> None:
             elif -_d * 1000 >= _lead:
                 _next = _t.monotonic()
         else:
-            # Idle (no talk yet on this session, or no address to send to):
+            # Idle (no talk on, or no address to send to):
             # tick slowly so the thread does not busy-spin for the whole
             # session lifetime.  A talk that is opening is about to be heard.
             _t.sleep(0.02 if state.get("want_speaker") else SDES_TALK_PUMP_IDLE_TICK)

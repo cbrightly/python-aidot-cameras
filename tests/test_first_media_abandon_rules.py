@@ -315,6 +315,7 @@ def test_tutk_framed_media_is_counted_for_the_no_media_rule():
         "AIDOT_SDES_ANSWER_PROBE_GRACE_S",
         "AIDOT_SDES_TRIGGER_GRACE_S",
         "AIDOT_SDES_STALL_NUDGE_AFTER_S",
+        "AIDOT_SDES_TALK_FILL",
     ],
 )
 def test_a_removed_knob_is_named_once_per_process(name, monkeypatch, caplog):

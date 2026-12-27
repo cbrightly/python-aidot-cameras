@@ -802,18 +802,21 @@ A-law (PCMA, PT=8) - the codec the camera negotiates.
   library opens the speaker with AVIO `SPEAKERSTART`/`SPEAKERSTOP` over the SCTP
   control channel and pumps PCMA as SRTP to the camera's media address. Validated
   audibly on an A001513 (the camera ACKs `SPEAKERSTART` with `851`). Pure-streaming
-  opens stay `recvonly` and are unaffected. From a session's first talk packet
-  on, the pump sends a packet every 20 ms until the session ends - A-law
-  silence when nothing is being said. The cameras need an unbroken stream during
-  a talk; between talks they drop what arrives, and the vendor's app sends
-  nothing (their firmware and the app, read 2026-12-26). Fed packets only while a talk had audio, an A001513
-  played each talk with a hole before its last half second (measured
-  2026-12-20 with a second camera listening). `AIDOT_SDES_TALK_FILL=0`
-  restores the old stream. Fed that way an A001513 plays a tone in one piece
+  opens stay `recvonly` and are unaffected. While the speaker is open the pump
+  sends a packet every 20 ms, A-law silence when nothing is being said, and
+  goes on with silence for half a second after `SPEAKERSTOP`; between talks it
+  sends nothing, as the vendor's app does (the cameras drop what arrives then).
+  Fed packets only while a talk had audio, an A001513 played each talk with a
+  hole before its last half second (measured 2026-12-20 with a second camera
+  listening). An A001513 plays a tone in one piece
   but can still send it back through its own microphone, which it did with
   three of three on 2026-12-23, one only as an overtone; a spoken sentence
-  the same day came back from neither it nor an A001064. The A001064 plays a
-  tone with breaks of about 0.1 s. From 1.5.14 a `SPEAKERSTART` that did not
+  the same day came back from neither it nor an A001064. The A001064 played a
+  tone with breaks of about 0.1 s: its player sleeps 100 ms whenever its buffer
+  runs empty inside a block of 62.5 ms (V3.05.25). So it is sent 250 ms of
+  silence at once before the first word, and as much, at the normal pace, after
+  the last one before its speaker is closed (`talk_lead_ms` in its model
+  profile); that has not been listened to yet. From 1.5.14 a `SPEAKERSTART` that did not
   go out is sent again on the bridge's next pass, from 1.5.15 under the same
   SCTP numbers, so it leaves no gap for the camera to wait on. Commands
   (from 1.5.15) and talk packets (from 1.5.14) go out through the bridge's
@@ -821,6 +824,20 @@ A-law (PCMA, PT=8) - the codec the camera negotiates.
   library's own TURN allocation. Those were found by reading and are tested
   on loopback only: no camera here has had a command fail to leave or
   streamed through that allocation.
+
+**What the camera answers:** `851`, and byte 1 of it is the result in the
+firmware of all three models: `c8` the speaker is open, `64` another session
+has it, `00` it could not be started. Talk audio is dropped until the answer was
+`c8`. So the first frame is asked for after it, and `async_start_talk` returns
+False on anything else: after `64` it sends `SPEAKERSTOP` and `SPEAKERSTART`
+once more first, since the speaker may be this session's own. The answer took
+0.01 to 0.9 s and is waited for 5 s, because an A001513 that is playing a sound
+file answers when that has ended. On SDES an unanswered command is sent again
+each second under the numbers it had; on DTLS the data channel does that by
+itself. Each talk logs one line, `talk: SPEAKERSTART answered 00c8`. In August
+2026 all three models were heard to play talks they had answered with `64`; the
+library then used peer ids for which a camera opens its speaker by itself as
+the session connects, which it has not done since September 2026.
 
 **Releasing the speaker on teardown:** when a session that used talk is stopped,
 the library sends `SPEAKERSTOP(849)` and gives the transport a brief flush window

@@ -48,6 +48,14 @@ tested without a camera; no talk has been played with it yet.
   silence at once before the first word, and as much after the last one before the speaker
   is closed. The other models are talked to as before.
 
+### Changed
+- An A001064 or A001513 is sent no silence between talks any more: the camera drops it, and
+  the vendor's app sends none. Inside a talk it is sent as before, and for half a second
+  after it.
+
+### Deprecated
+- `AIDOT_SDES_TALK_FILL` is accepted and ignored, with one warning.
+
 ## [1.9.1]
 
 **What you will notice:** a stop ends a held pan at once, and an M3 Pro (A000088) no longer

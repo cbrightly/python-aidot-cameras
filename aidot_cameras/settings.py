@@ -604,21 +604,15 @@ KNOBS: "dict[str, Knob]" = _registry(
     ),
     Knob(
         "AIDOT_SDES_TALK_FILL",
-        True,
-        "bool_on",
+        None,
+        "str",
+        deprecated=(
+            "a talk is always an unbroken stream, from the moment the camera's"
+            " speaker opens until just after it is closed, and nothing is sent"
+            " between talks"
+        ),
         tier=ESCAPE_HATCH,
         since="1.5.13",
-        keep=Keep(
-            reason=(
-                "The cameras want an unbroken stream during a talk and drop"
-                " everything outside one (their firmware), so neither value is"
-                " right: on sends silence between talks for nothing, off leaves"
-                " holes inside a talk. What replaces both fills from a talk's"
-                " start to just after its end, and takes a test with sound, not"
-                " made yet"
-            ),
-            review="1.10",
-        ),
     ),
     Knob("AIDOT_HLS_TS_PORT", 0, "int", minimum=0, tier=DEPLOYMENT),
     Knob("AIDOT_PUBLISH_GAP_WARN_S", 1.0, "float", minimum=0.0, tier=TUNING),
