@@ -7341,7 +7341,8 @@ class CameraMixin(
         once the clip is finished. Reuses the warm keepalive session if one is open
         and talk-capable, otherwise opens a temporary session (with retries) and
         closes it afterwards. Returns True if talk ran end-to-end, False if no
-        session could carry talk or the one carrying it closed first (an idle
+        session could carry talk, the camera did not open its speaker (another
+        viewer is talking, say) or the one carrying it closed first (an idle
         release, the camera hanging up). Works for both DTLS and SDES cameras
         (same WebRTC audio path).
         """

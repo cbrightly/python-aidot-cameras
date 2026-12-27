@@ -834,10 +834,15 @@ once more first, since the speaker may be this session's own. The answer took
 0.01 to 0.9 s and is waited for 5 s, because an A001513 that is playing a sound
 file answers when that has ended. On SDES an unanswered command is sent again
 each second under the numbers it had; on DTLS the data channel does that by
-itself. Each talk logs one line, `talk: SPEAKERSTART answered 00c8`. In August
-2026 all three models were heard to play talks they had answered with `64`; the
-library then used peer ids for which a camera opens its speaker by itself as
-the session connects, which it has not done since September 2026.
+itself. Each talk logs one line, `talk: SPEAKERSTART answered 00c8`.
+
+In August 2026 all three models answered `64` to talks that were taken to have
+opened. The library then gave most sessions a peer id for which an A000088 or
+A001513 opens its speaker by itself as the session connects, so its own command
+met an open speaker; since 2026-09-07 it does not. For the A001064 that is no
+explanation, and none is known. If a model still answers `64` on a first talk
+that can be heard, `speaker_verdict` in `camera/protocol.py` is the one place to
+change.
 
 **Releasing the speaker on teardown:** when a session that used talk is stopped,
 the library sends `SPEAKERSTOP(849)` and gives the transport a brief flush window
