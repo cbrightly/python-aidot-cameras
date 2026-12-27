@@ -71,6 +71,7 @@ from .const import (
     LOGIN_INFO_MQTT_CREDENTIALS_KEY,
     LOGIN_INFO_PERSISTENT_MQTT_KEY,
     LOGIN_INFO_PERSISTENT_MQTT_LOCK_KEY,
+    LOGIN_INFO_ACCOUNT_WATCHES_KEY,
     RUNTIME_ONLY_LOGIN_INFO_KEYS,
     is_camera_model,
 )
@@ -453,6 +454,7 @@ class CameraClient(_UpstreamAidotClient):
             for k in (
                 LOGIN_INFO_PERSISTENT_MQTT_KEY,
                 LOGIN_INFO_PERSISTENT_MQTT_LOCK_KEY,
+                LOGIN_INFO_ACCOUNT_WATCHES_KEY,
                 # Per install, not per login: a re-login must not mint a new one.
                 _MQTT_SESSION_ID_KEY,
             )
@@ -696,6 +698,13 @@ class CameraClient(_UpstreamAidotClient):
             "locale": "en-US",
             "accept": "application/json, text/plain, */*",
         }
+        # Every install, whichever endpoint supplies the password: no camera is
+        # opened before this has run, and the id is what tells a camera that the
+        # session a crash left behind was ours.
+        try:
+            await self._mqtt_config2_session_id()
+        except Exception:
+            _LOGGER.debug("no install id; the cameras get a new one", exc_info=True)
         # Opt-in: the app's own endpoint first, today's chain if it fails.
         if settings.read("AIDOT_MQTT_CONFIG2"):
             if await self._async_fetch_mqtt_config2(region, headers):
@@ -773,7 +782,8 @@ class CameraClient(_UpstreamAidotClient):
         )
 
     async def _mqtt_config2_session_id(self) -> str:
-        """This install's mqttConfig2 sessionId, generated once.
+        """The id this install keeps: mqttConfig2's sessionId, and what the
+        cameras know us by (``_set_install_identity``). Generated once.
 
         Kept next to AIDOT_TOKEN_FILE when one is configured, as the app keeps
         its own in shared preferences; otherwise in login_info, which an
@@ -796,6 +806,13 @@ class CameraClient(_UpstreamAidotClient):
             else:
                 sid = mqtt_config2.new_session_id()
                 self.login_info[_MQTT_SESSION_ID_KEY] = sid
+                # Stored now, not with the next token refresh: a restart before
+                # that would make another one.
+                if self._token_fresh_cb:
+                    try:
+                        self._token_fresh_cb()
+                    except Exception:
+                        _LOGGER.debug("storing the install id failed", exc_info=True)
         self._mqtt_session_id = sid
         # Here and not at the top: this module does not load the camera stack.
         from .camera.client import _set_install_identity
@@ -1144,6 +1161,10 @@ class CameraClient(_UpstreamAidotClient):
         # It is stashed on the shared login_info by the camera command/attr
         # paths; closing it here stops its background paho loop.
         pm = self._login_info.pop(LOGIN_INFO_PERSISTENT_MQTT_KEY, None)
+        # Its watches first, or they would ask for another connection.
+        watches = self._login_info.pop(LOGIN_INFO_ACCOUNT_WATCHES_KEY, None)
+        if watches is not None:
+            watches.close()
         # Drop the lock too, so the asyncio.Lock does not linger on the
         # account-shared login_info after close.
         self._login_info.pop(LOGIN_INFO_PERSISTENT_MQTT_LOCK_KEY, None)

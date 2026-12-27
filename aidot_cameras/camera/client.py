@@ -28,6 +28,7 @@ from ..const import (
     LOGIN_INFO_MQTT_PASSWORD_KEYS,
     LOGIN_INFO_PERSISTENT_MQTT_KEY,
     LOGIN_INFO_PERSISTENT_MQTT_LOCK_KEY,
+    LOGIN_INFO_ACCOUNT_WATCHES_KEY,
 )
 
 # Wire/protocol constants live in constants.py; re-imported here so all
@@ -55,6 +56,7 @@ from .models import (  # re-exported: data models split into models.py
     _cloud_reports_offline,
     _cloud_says_unavailable,
 )
+from .account_watches import AccountWatches
 from .webrtc import WebRTCSession  # re-exported (split into webrtc.py)
 from . import h264_sps as _h264_sps
 from .ts_fanout import TsServer
@@ -6641,13 +6643,11 @@ class CameraMixin(
         a consumer polling the device list only notices at its next refresh.
         Rides the account's persistent MQTT connection, subscribed to the
         account wildcard, so it costs no extra connection. Returns False when
-        there is no MQTT session to listen on (the caller keeps polling).
+        there is no MQTT session to listen on yet: the watch is kept and starts
+        by itself when there is one, and it moves to a rebuilt connection.
         A notice without a device id is passed on too: a refresh is cheap and
         the shape of that message is not pinned down.
         """
-        pm = await self._get_persistent_mqtt()
-        if pm is None:
-            return False
         device_id = self.device_id
         loop = asyncio.get_running_loop()
 
@@ -6672,8 +6672,7 @@ class CameraMixin(
             )
             loop.call_soon_threadsafe(_call_guarded, callback)
 
-        await self._install_account_watch("_unbind_watch", pm, _handler)
-        return True
+        return await self._install_account_watch("_unbind_watch", _handler)
 
     async def async_watch_events(self, callback: "Callable[[], None]") -> bool:
         """Call ``callback()`` on the loop when the cloud announces an event
@@ -6681,11 +6680,9 @@ class CameraMixin(
         ``eventNotify``), so a consumer can poll the event list at once
         instead of at its next interval. Whether these cameras announce their
         events there is not yet measured; the watch costs nothing if they do
-        not. Returns False when there is no MQTT session to listen on.
+        not. Kept over a lost connection, and False when there is none yet, as
+        for ``async_watch_unbind``.
         """
-        pm = await self._get_persistent_mqtt()
-        if pm is None:
-            return False
         device_id = self.device_id
         loop = asyncio.get_running_loop()
         seen_names: set[str] = set()
@@ -6738,13 +6735,11 @@ class CameraMixin(
             loop.call_soon_threadsafe(_call_guarded, callback)
 
         # The camera speaks on its own topic, the cloud on the account's.
-        await self._install_account_watch(
+        return await self._install_account_watch(
             "_event_watch",
-            pm,
             _handler,
             topics=[f"iot/v1/c/{self.user_id}/#", f"iot/v1/cb/{device_id}/#"],
         )
-        return True
 
     async def async_watch_attributes(self, callback: "Callable[[], None]") -> bool:
         """Read the camera's own reports of its settings and state as it sends
@@ -6758,17 +6753,20 @@ class CameraMixin(
         V3.01.03 firmware; the A000088 has the message, its occasions are not
         traced). ``status`` is updated before the callback. Without a watch the
         same values arrive with the next cloud poll, the siren's not at all.
-        Returns False when there is no MQTT session to listen on.
+        Kept over a lost connection, and False when there is none yet, as for
+        ``async_watch_unbind``.
         """
-        pm = await self._get_persistent_mqtt()
-        if pm is None:
-            return False
         device_id = self.device_id
         prefix = f"iot/v1/cb/{device_id}/"
         loop = asyncio.get_running_loop()
 
         def _apply(attrs: dict) -> None:
             self.status.update_from_camera_attributes(attrs)
+            if "TurnOnOff" in attrs and getattr(self, "_power_write", None):
+                # The camera's own word: our write need not outrank it, as it
+                # does the cloud's copy, which can be behind.
+                self._power_write = None
+                _sh._tracker_of(self).notify()
             if (ringing := _as_bool(attrs.get("sirenRing"))) is not None:
                 # Read here and not with the cloud's copy of the properties:
                 # one that is behind would hold a siren on that has stopped.
@@ -6787,38 +6785,33 @@ class CameraMixin(
             if isinstance(attrs, dict) and attrs:
                 loop.call_soon_threadsafe(_call_guarded, lambda: _apply(attrs))
 
-        await self._install_account_watch(
-            "_attribute_watch", pm, _handler, topics=[f"{prefix}#"]
+        return await self._install_account_watch(
+            "_attribute_watch", _handler, topics=[f"{prefix}#"]
         )
-        return True
 
     async def async_stop_watching_attributes(self) -> None:
         """Stop the ``async_watch_attributes`` listener, if any."""
         self._remove_account_watch("_attribute_watch")
 
-    async def _install_account_watch(
-        self, attr: str, pm: Any, handler: Any, topics: "Optional[list]" = None
-    ) -> None:
-        """Listen on the account's topics (or ``topics``) with ``handler``, in
-        place of any watch already kept under ``attr``."""
-        self._remove_account_watch(attr)
-        await pm.subscribe(topics or [f"iot/v1/c/{self.user_id}/#"])
-        # Kept with the connection it was added to: that connection can be
-        # retired and rebuilt (a credential refusal), and the handler must
-        # come off the one it is on, not whichever is current then. A rebuilt
-        # connection does not carry the watch; the consumer keeps polling.
-        setattr(self, attr, (pm, pm.add_handler(handler)))
+    def _account_watches(self) -> AccountWatches:
+        """The account's watches, kept beside its MQTT connection."""
+        home = getattr(self, "_user_info", None)
+        if not isinstance(home, dict):
+            home = self.__dict__
+        return home.setdefault(LOGIN_INFO_ACCOUNT_WATCHES_KEY, AccountWatches())
 
-    def _remove_account_watch(self, attr: str) -> None:
-        """Take the watch kept under ``attr`` off its connection, if there is
-        one. Touches only the connection the handler was added to; never
-        builds one."""
-        watch = getattr(self, attr, None)
-        if watch is None:
-            return
-        setattr(self, attr, None)
-        pm, handler = watch
-        pm.remove_handler(handler)
+    async def _install_account_watch(
+        self, name: str, handler: Any, topics: "Optional[list]" = None
+    ) -> bool:
+        """Listen on the account's topics (or ``topics``) with ``handler``, in
+        place of any watch already kept under ``name``."""
+        return await self._account_watches().add(
+            self, name, handler, topics or [f"iot/v1/c/{self.user_id}/#"]
+        )
+
+    def _remove_account_watch(self, name: str) -> None:
+        """Forget the watch kept under ``name``, if there is one."""
+        self._account_watches().remove(self, name)
 
     async def async_stop_watching_events(self) -> None:
         """Stop the ``async_watch_events`` listener, if any."""
@@ -8421,6 +8414,8 @@ class CameraMixin(
                 async with lock:
                     if li.get(LOGIN_INFO_PERSISTENT_MQTT_KEY) is pm:
                         li.pop(LOGIN_INFO_PERSISTENT_MQTT_KEY, None)
+                if (watches := li.get(LOGIN_INFO_ACCOUNT_WATCHES_KEY)) is not None:
+                    watches.lost(pm)
                 # Outside the lock: retire() blocks briefly joining paho's thread.
                 await _loop.run_in_executor(None, pm.retire)
 

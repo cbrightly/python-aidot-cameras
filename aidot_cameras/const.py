@@ -67,6 +67,8 @@ BASE_URL = API_URL_TEMPLATE.format(region=DEFAULT_REGION)
 # exclude them first - see CameraClient.serializable_login_info().
 LOGIN_INFO_PERSISTENT_MQTT_KEY = "_persistent_mqtt"
 LOGIN_INFO_PERSISTENT_MQTT_LOCK_KEY = "_persistent_mqtt_lock"
+# The listeners that outlive a retired connection (camera/account_watches.py).
+LOGIN_INFO_ACCOUNT_WATCHES_KEY = "_account_watches"
 
 # The MQTT password is a CACHE, not state, and must never be persisted.  The
 # broker issues a new one on every account login and allows a single connection,
@@ -98,6 +100,7 @@ RUNTIME_ONLY_LOGIN_INFO_KEYS = frozenset(
     {
         LOGIN_INFO_PERSISTENT_MQTT_KEY,
         LOGIN_INFO_PERSISTENT_MQTT_LOCK_KEY,
+        LOGIN_INFO_ACCOUNT_WATCHES_KEY,
         *LOGIN_INFO_MQTT_PASSWORD_KEYS,
         LOGIN_INFO_MQTT_CREDENTIALS_KEY,
     }

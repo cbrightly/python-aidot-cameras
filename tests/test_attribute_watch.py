@@ -134,3 +134,18 @@ def test_the_siren_is_on_only_when_the_command_went_out(cam, sent):
     cam.async_trigger_device_action = _action
     assert asyncio.run(cam.async_set_siren(True)) is sent
     assert cam.status.siren is sent
+
+
+def test_the_cameras_word_on_its_power_ends_the_grace_of_our_write(cam):
+    """Switched on here, then off in the app: the camera says so at once, and
+    our own write must not outrank that for the rest of its minute."""
+    import time
+
+    from aidot_cameras.camera.models import _camera_powered_off
+    from aidot_cameras.camera.stream_health import _tracker_of
+
+    cam._power_write = (time.monotonic(), True)
+    told = []
+    _tracker_of(cam)._listeners.append(lambda: told.append(_camera_powered_off(cam)))
+    _watched(cam, lambda: cam.pm.deliver(cam.device_id, {"TurnOnOff": 0}))
+    assert told == [True]

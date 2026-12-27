@@ -6,6 +6,22 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **A light turned on by hand switched "light up when someone appears" off for good.**
+  `async_set_floodlight` set that automation to off first and nothing set it back. The
+  cameras do not need it (their firmware, and lamps of an A000088 and an A001513).
+  If it is off on your camera and you want it, switch it on once more.
+- **A camera could still be "busy" after a restart or crash.** The id it knows us by was
+  kept for the installation (1.9.0) only with `AIDOT_MQTT_CONFIG2`, which is off by
+  default. It is kept for every installation now.
+- **What a camera reports by itself stopped coming after another login on the account**,
+  such as the phone app's: the watches (`async_watch_attributes`, `async_watch_events`,
+  `async_watch_unbind`) were on the connection that login ended. They move to the next
+  one, which is now also asked for without waiting for a command, and one started before
+  there is a connection begins with it.
+- **A camera switched in the app within a minute of being switched here** was taken for
+  what it was before, for the rest of that minute.
+
 ## [1.9.1]
 
 **What you will notice:** a stop ends a held pan at once, and an M3 Pro (A000088) no longer

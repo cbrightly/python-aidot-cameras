@@ -118,3 +118,35 @@ class TestKeptForTheInstallation:
             return self._field_one()
 
         assert _process() == _process()
+
+    def test_an_install_with_default_settings_keeps_it_too(self, monkeypatch):
+        """The password comes from userConfig there, and the id from the entry
+        an integration stores."""
+        import asyncio
+
+        from test_mqtt_config2 import _USERCONFIG_REPLY, _USERCONFIG_URL
+        from test_mqtt_config2 import _client, _Session
+
+        monkeypatch.delenv("AIDOT_TOKEN_FILE", raising=False)
+        monkeypatch.delenv("AIDOT_MQTT_CONFIG2", raising=False)
+        stored = {"id": "u1", "accessToken": "t"}
+        saves = []
+
+        def _process():
+            self.restart()
+            account = _client(
+                _Session({_USERCONFIG_URL: _USERCONFIG_REPLY}), {**stored}
+            )
+
+            def _save():
+                saves.append(1)
+                stored.update(account.serializable_login_info())
+
+            account._token_fresh_cb = _save
+            asyncio.run(account._async_fetch_user_config())
+            return self._field_one()
+
+        first = _process()
+        assert _process() == first
+        # Stored when it was made, and not again.
+        assert saves == [1]

@@ -96,5 +96,6 @@ def test_runtime_only_keys_constant_matches_the_key_names_written():
         LOGIN_INFO_PERSISTENT_MQTT_KEY,
         LOGIN_INFO_PERSISTENT_MQTT_LOCK_KEY,
         *LOGIN_INFO_MQTT_PASSWORD_KEYS,
+        "_account_watches",
         LOGIN_INFO_MQTT_CREDENTIALS_KEY,
     }
