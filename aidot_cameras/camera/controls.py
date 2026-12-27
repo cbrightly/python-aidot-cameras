@@ -139,15 +139,12 @@ class _CameraControlsMixin:
 
     async def async_set_floodlight(self, on: bool, brightness: int = 100) -> bool:
         """Turn the floodlight on/off (with optional 0-100 brightness)."""
-        # Confirmed 2026-05-05: cameras with autoLightEnable=1 (A001064 PTZ, A000088) ignore
-        # manual LightOnOff commands unless auto-light is disabled first.
-        # Turning on: disable auto-light, set LightOnOff=1 (and optional Dimming).
-        # Turning off: set LightOnOff=0 only (leave autoLightEnable as-is so the
-        # camera can resume auto mode on its own schedule).
-        if on:
-            # Fire prereq without blocking - 1.5s is enough to catch most ACKs but
-            # we don't need confirmation before sending LightOnOff.
-            await self.async_set_device_attribute("autoLightEnable", 0, timeout=1.5)
+        # LightOnOff alone. Until 1.9.1 autoLightEnable was set to 0 first, on a
+        # measurement of 2026-05-05 that cameras ignore the light command while
+        # that automation is on. Nothing put it back, so one press ended the
+        # automation for good. The firmware of all three models goes straight to
+        # the lamp without looking at it, and on 2026-12-27 A000088 and A001513
+        # lamps were lit by a command with the automation on.
         ok = await self.async_set_device_attribute("LightOnOff", 1 if on else 0)
         if ok and on and brightness != 100:
             await self.async_set_device_attribute(

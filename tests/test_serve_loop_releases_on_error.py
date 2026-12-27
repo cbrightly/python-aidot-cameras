@@ -308,3 +308,18 @@ async def test_floodlight_brightness_clamps_to_the_documented_floor():
 
     assert await _Cam().async_set_floodlight(on=True, brightness=5)
     assert ("Dimming", LIGHT_BRIGHTNESS_MIN) in sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False])
+async def test_the_floodlight_leaves_its_automation_alone(on):
+    """autoLightEnable was set to 0 before the light went on, and stayed 0."""
+    sent = []
+
+    class _Cam(_CameraControlsMixin):
+        async def async_set_device_attribute(self, key, value, timeout=None):
+            sent.append((key, value))
+            return True
+
+    assert await _Cam().async_set_floodlight(on)
+    assert sent == [("LightOnOff", int(on))]
