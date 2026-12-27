@@ -7,6 +7,7 @@ preserving extraction; re-exported from client.py.
 
 import asyncio
 import logging
+import threading
 from typing import Callable, Optional
 
 from .constants import (
@@ -17,10 +18,16 @@ from .constants import (
 )
 from .protocol import (
     SPEAKER_ACK_TIMEOUT_S,
+    SPEAKER_IN_USE,
+    SPEAKER_NO_ANSWER,
+    SPEAKER_OPENED,
+    SPEAKER_SEND_TIMEOUT_S,
     AvioRequestMixin,
     AvioResponseRouter,
     _StopOnceMixin,
-    _speaker_ack_accepted,
+    _log_speaker_answers,
+    _speaker_answer,
+    speaker_verdict,
 )
 from .sd_playback import _PlaybackControls
 
@@ -31,23 +38,35 @@ _STOP_MQTT_WAIT_S = 5.0
 
 #: The bridge does not send SPEAKERSTART the moment talk starts - it waits
 #: SDES_SPEAKERSTART_DELAY after the command channel is up, because a
-#: SPEAKERSTART sent too early is ignored and never acked.  The ack budget
-#: has to cover that delay as well as the round trip, or the wait expires
-#: before the command has even left and every press-to-talk pays the full
-#: timeout for no verdict.
+#: SPEAKERSTART sent too early is ignored and never acked.  One asking has
+#: this long in all: that delay, and the wait for the answer.
 SDES_SPEAKER_ACK_TIMEOUT_S = SDES_SPEAKERSTART_DELAY + SPEAKER_ACK_TIMEOUT_S
 
+#: How long the bridge may take to send the command of a talk, or of the one
+#: before it that is still closing: it passes at least every 0.5 s.
+SDES_SPEAKER_SEND_TIMEOUT_S = SDES_SPEAKERSTART_DELAY + SPEAKER_SEND_TIMEOUT_S
 
-def _end_talk(state: dict) -> None:
+#: The talk state is changed by the event loop and by the pump. Held for a few
+#: dict operations, never over a wait.
+_TALK_STATE_LOCK = threading.Lock()
+
+
+def _end_talk(state: dict, provider=None) -> None:
     """Stop a talk's audio and ask the bridge to close the speaker.
+
+    With ``provider``, only while the talk is still that one's: a clip that
+    ends as the next talk begins leaves the next one alone.
 
     The SPEAKERSTART delay is re-armed: left set, the next talk's command
     would be due at once, and the camera ignores one sent before its audio
     path is ready.
     """
-    state["provider"] = None
-    state["want_speaker"] = False
-    state["spk_eligible_ts"] = None
+    with _TALK_STATE_LOCK:
+        if provider is not None and state.get("provider") is not provider:
+            return
+        state["provider"] = None
+        state["want_speaker"] = False
+        state["spk_eligible_ts"] = None
 
 
 #: RFC 3550 6.6, for one source; with a reason, since ffmpeg takes nothing
@@ -191,6 +210,10 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         # by the bridge (camera audio addr) and by async_start_talk (provider).
         self._talk_state = talk_state
         self._talk_thread = None
+        # Counts the stops, so that a start still waiting for the camera's
+        # answer sees that one came; and one start at a time.
+        self._talk_stops = 0
+        self._talk_opening = asyncio.Lock()
 
     def _avio_cmd(self, cmd: int, payload: bytes = b"") -> bool:
         """Send an AVIO IOCtrl command via the encrypted SDES SCTP channel.
@@ -234,52 +257,126 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         s16le PCM @ 8 kHz mono (short/empty -> silence) or ``None`` once the clip
         is finished.  Mirrors the DTLS WebRTCSession API.  Sends AVIO
         SPEAKERSTART (848) over the SCTP command channel (camera ACKs 851) and
-        starts the SRTP PCMA pump.  False if talk isn't available on this session.
+        starts the SRTP PCMA pump, which asks the provider for its first frame
+        once the camera has said that its speaker is open.  False if talk isn't
+        available on this session, if the camera did not open its speaker, or if
+        the talk was stopped meanwhile.
         """
         if not self.talk_supported:
             return False
-        self._talk_state["provider"] = pcm_provider
-        self._talk_state["stop"] = False
-        self._talk_state["want_speaker"] = True
-        # SPEAKERSTART(848) is sent by the BRIDGE thread (not here) once the SCTP
-        # command channel is up - all SCTP DATA must stay on one thread or the
-        # command races the heartbeat's TSN and the camera drops it.
-        # Register interest BEFORE the pump starts, so the ack cannot arrive
-        # while nothing is listening.  Note this does NOT send 848 - the bridge
-        # thread does, once want_speaker is set.  Moving the send here would put
-        # SCTP DATA on a second thread, racing the heartbeat's TSN.
-        waiter = self._avio_responses.expect(
-            IOTYPE_USER_IPCAM_SPEAKERSTART_WEB_RTC_RESP
-        )
-        if self._talk_thread is None or not self._talk_thread.is_alive():
-            import threading
+        stops = self._talk_stops
 
-            self._talk_thread = threading.Thread(
-                target=_run_sdes_talk_pump, args=(self._talk_state,), daemon=True
-            )
-            self._talk_thread.start()
-        accepted = await _speaker_ack_accepted(waiter, SDES_SPEAKER_ACK_TIMEOUT_S)
-        # _speaker_ack_accepted is generous by design: it treats an unfamiliar or
-        # absent ack as acceptance, because no genuine refusal has ever been
-        # identified and guessing at one would break working cameras.  That
-        # generosity is about INTERPRETING the camera's answer, and it has
-        # nothing to say about the case where the question was never asked.
-        # `speaker_on` is set on exactly one line - immediately after the bridge
-        # thread dispatches SPEAKERSTART(848) - so a falsy flag here means our
-        # own bridge never sent the command, which happens whenever ffmpeg (and
-        # with it that thread) has already exited.  The ack budget above already
-        # covers SDES_SPEAKERSTART_DELAY, so a live bridge has always set it by
-        # now and this cannot race a working session.
-        if accepted and self._talk_state.get("speaker_on"):
+        def given_up() -> bool:
+            return self._talk_stops != stops or not self.is_alive
+
+        async with self._talk_opening:
+            if given_up():
+                return False
+            opened = False
+            try:
+                opened = await self._open_speaker(pcm_provider, given_up)
+                return opened
+            finally:
+                # Refused, unanswered or cancelled: a camera that opens its
+                # speaker after all is told to close it.  A stop has seen to
+                # that itself, and a new talk may already be waiting.
+                if not opened and self._talk_stops == stops:
+                    _end_talk(self._talk_state)
+
+    async def _open_speaker(self, pcm_provider, given_up) -> bool:
+        """Have the bridge open the camera's speaker for ``pcm_provider``."""
+        state = self._talk_state
+        with _TALK_STATE_LOCK:
+            if state.get("speaker_open") and state.get("want_speaker"):
+                # This session's talk is on: it goes on with the new audio.
+                state["provider"] = pcm_provider
+                return True
+        answers: list = []
+        verdict = SPEAKER_NO_ANSWER
+        for again in (False, True):
+            if again:
+                # STOP frees the speaker if it was this session's after all,
+                # and is ignored if it is another's.
+                _end_talk(state)
+            asked, answer = await self._ask_for_speaker(pcm_provider, given_up, again)
+            if given_up():
+                return False
+            if not asked:
+                # The bridge thread sends it, and ends with ffmpeg.
+                _LOGGER.warning(
+                    "camera %s: talk not started: the speaker command did not go out",
+                    self._device_id,
+                )
+                return False
+            answers.append(answer)
+            verdict = speaker_verdict(answer, held=False)
+            if verdict != SPEAKER_IN_USE:
+                break
+        _log_speaker_answers(self._device_id, answers, verdict)
+        if verdict != SPEAKER_OPENED:
+            return False
+        state["speaker_open"] = True
+        return True
+
+    async def _ask_for_speaker(
+        self, pcm_provider, given_up, at_once: bool
+    ) -> "tuple[bool, Optional[bytes]]":
+        """Have the bridge send one SPEAKERSTART: whether it went out, and the
+        payload of the camera's answer (None: it gave none).
+
+        SPEAKERSTART(848) is sent by the BRIDGE thread, not here: all SCTP DATA
+        must stay on one thread or the command races the heartbeat's TSN and
+        the camera drops it.  ``at_once`` skips the delay before the first one.
+        """
+        state = self._talk_state
+        loop = asyncio.get_running_loop()
+        begun = loop.time()
+        send_by = begun + min(SDES_SPEAKER_SEND_TIMEOUT_S, SDES_SPEAKER_ACK_TIMEOUT_S)
+
+        async def sent(on: bool) -> bool:
+            while bool(state.get("speaker_on")) is not on:
+                if given_up() or loop.time() >= send_by:
+                    return False
+                await asyncio.sleep(0.02)
             return True
-        # Either the camera refused, or the speaker command never left this
-        # process.  Stop the microphone rather than stream viewer audio at a
-        # speaker that never opened.
-        _end_talk(self._talk_state)
-        return False
+
+        # The talk before this one may still be closing.
+        if not await sent(False) or given_up():
+            return False, None
+        # Registered before the command can go out.  An answer that comes
+        # before it is a late one, to a talk that was given up.
+        waiter = self._avio_responses.expect(
+            IOTYPE_USER_IPCAM_SPEAKERSTART_WEB_RTC_RESP,
+            lambda _reply: state.get("speaker_on"),
+        )
+        try:
+            with _TALK_STATE_LOCK:
+                state["provider"] = pcm_provider
+                state["stop"] = False
+                state["spk_eligible_ts"] = 0.0 if at_once else None
+                state.pop("resend", None)
+                state["want_speaker"] = True
+            if self._talk_thread is None or not self._talk_thread.is_alive():
+                self._talk_thread = threading.Thread(
+                    target=_run_sdes_talk_pump, args=(state,), daemon=True
+                )
+                self._talk_thread.start()
+            if not await sent(True):
+                return False, None
+
+            def remind() -> None:
+                state["resend"] = True
+
+            left = begun + SDES_SPEAKER_ACK_TIMEOUT_S - loop.time()
+            return True, await _speaker_answer(waiter, left, given_up, remind)
+        finally:
+            waiter.cancel()
 
     async def async_stop_talk(self) -> bool:
-        """End two-way audio: close the camera speaker and stop sending audio."""
+        """End two-way audio: close the camera speaker and stop sending audio.
+
+        A start that still waits for the camera's answer returns False."""
+        self._talk_stops += 1
         if self._talk_state is not None:
             _end_talk(self._talk_state)
         return True
@@ -613,6 +710,7 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
     async def _stop_once(self) -> None:
         if self._sound_task is not None:
             self._sound_task.cancel()
+        self._talk_stops += 1
         if self._talk_state is not None:
             # Ask the bridge to close the camera speaker, then give it a brief
             # window to emit SPEAKERSTOP(849) on the still-live SCTP channel BEFORE
@@ -816,12 +914,12 @@ def _run_sdes_talk_pump(state: dict) -> None:
         _sock = state.get("sock")
         # Read after src: the bridge stores the sender first.
         _send = state.get("send")
-        # A talk's audio goes out only after the bridge thread has opened the
-        # camera speaker (speaker_on).  SPEAKERSTART/STOP are sent on the
+        # A talk's audio goes out only once the camera has answered that its
+        # speaker is open: it drops what comes before.  SPEAKERSTART/STOP are sent on the
         # bridge thread to keep all SCTP DATA on one thread; audio is plain
         # SRTP on the media socket (no shared SCTP state) so it is safe to
         # send from here.
-        _talking = _provider is not None and bool(state.get("speaker_on"))
+        _talking = _provider is not None and bool(state.get("speaker_open"))
         if _src is not None and _sock is not None and (_talking or _flowing):
             if _tx is None:
                 try:
@@ -842,7 +940,7 @@ def _run_sdes_talk_pump(state: dict) -> None:
                 except Exception:
                     _pcm = None
                 if _pcm is None:
-                    _end_talk(state)
+                    _end_talk(state, _provider)
                 else:
                     _alaw = pcm_to_alaw(_pcm) or _alaw
             if _alaw:

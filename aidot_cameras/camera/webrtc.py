@@ -66,7 +66,10 @@ class WebRTCSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         playback_end_waiter: Any = None,
         playback: Any = None,
         next_seq: "Optional[Callable[[], int]]" = None,
+        device_id: "Optional[str]" = None,
     ) -> None:
+        # Which camera this session belongs to, for logging only.
+        self._device_id = device_id or "?"
         self._pc = pc
         self._outgoing_q = outgoing_q
         self._mqtt_fut = mqtt_fut
@@ -86,6 +89,10 @@ class WebRTCSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         self._talk_holder = (
             talk_holder if talk_holder is not None else {"provider": None}
         )
+        # Counts the stops, so that a start still waiting for the camera's
+        # answer sees that one came; and one start at a time.
+        self._talk_stops = 0
+        self._talk_opening = asyncio.Lock()
         # SD playback (see sd_playback._PlaybackControls); None for live.
         self._playback_waiter = playback_waiter
         self._playback_end_waiter = playback_end_waiter
@@ -124,7 +131,9 @@ class WebRTCSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
 
         Mirrors the official app: ``replaceTrack`` enables the otherwise-idle audio
         sender (the app's ``setEnabled(true)``) and we send AVIO SPEAKERSTART (848) to
-        open the camera speaker. Returns False if talk isn't available on this session.
+        open the camera speaker. Returns False if talk isn't available on this session,
+        if the camera did not say that its speaker is open, or if the talk was stopped
+        meanwhile.
         """
         if not self.talk_supported:
             return False
@@ -135,37 +144,56 @@ class WebRTCSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         # cheap here - 0.01-0.38s measured on an A000088.
         #
         # 8-byte channel=0 payload; the camera answers 851.
-        self._talk_holder["provider"] = pcm_provider
-        if not await _speaker_opened(
-            self,
-            IOTYPE_USER_IPCAM_SPEAKERSTART,
-            IOTYPE_USER_IPCAM_SPEAKERSTART_WEB_RTC_RESP,
-            SPEAKER_ACK_TIMEOUT_S,
-        ):
-            self._talk_holder["provider"] = None
-            return False
-        try:
-            self._audio_sender.replaceTrack(self._talk_track)
-        except Exception:
-            self._talk_holder["provider"] = None
-            return False
-        self._talk_holder["was_active"] = True  # ensure stop() releases the speaker
-        return True
+        stops = self._talk_stops
+        async with self._talk_opening:
+            if self._talk_stops != stops:
+                return False
+            self._talk_holder["provider"] = pcm_provider
+            # From the START on, not from its answer: a stop() that comes in
+            # between has a speaker to release too.
+            self._talk_holder["was_active"] = True
+            opened = False
+            try:
+                opened = await _speaker_opened(
+                    self,
+                    IOTYPE_USER_IPCAM_SPEAKERSTART,
+                    IOTYPE_USER_IPCAM_SPEAKERSTART_WEB_RTC_RESP,
+                    SPEAKER_ACK_TIMEOUT_S,
+                )
+                if opened:
+                    try:
+                        self._audio_sender.replaceTrack(self._talk_track)
+                    except Exception:
+                        opened = False
+                if opened:
+                    self._talk_holder["speaker_open"] = True
+                return opened
+            finally:
+                # Refused, unanswered or cancelled. The STOP is for a START
+                # whose answer never came; after a refusal it does nothing.
+                if not opened and self._talk_stops == stops:
+                    self._end_talk()
 
     async def async_stop_talk(self) -> bool:
         """End two-way audio: close the camera speaker and stop sending audio.
 
         Sends AVIO SPEAKERSTOP (849) and detaches the talk track (``replaceTrack(None)``
         - the app's ``setEnabled(false)``: present-but-idle, no RTP, no renegotiation).
+        A start that still waits for the camera's answer returns False.
         """
+        self._talk_stops += 1
+        self._end_talk()
+        return True
+
+    def _end_talk(self) -> None:
+        self._talk_holder.pop("speaker_open", None)
         self._avio_cmd(IOTYPE_USER_IPCAM_SPEAKERSTOP, b"\x00" * 8)
         try:
             if self._audio_sender is not None:
                 self._audio_sender.replaceTrack(None)
         except Exception:
-            _LOGGER.debug("swallowed exception in %s", "async_stop_talk", exc_info=True)
+            _LOGGER.debug("swallowed exception in %s", "_end_talk", exc_info=True)
         self._talk_holder["provider"] = None
-        return True
 
     def _ice_path(self) -> "Optional[list]":
         """The nominated ICE candidate pair(s), read from aiortc/aioice internals.
@@ -241,12 +269,10 @@ class WebRTCSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         # processes the release.  Otherwise the camera keeps its talk channel bound
         # to this (now-dead) connection and the next app/HA push-to-talk gets 851
         # "mic occupied".  Idempotent (harmless if the speaker was already closed).
+        self._talk_stops += 1
         if self.talk_supported and self._talk_holder.get("was_active"):
             try:
-                self._avio_cmd(IOTYPE_USER_IPCAM_SPEAKERSTOP, b"\x00" * 8)
-                if self._audio_sender is not None:
-                    self._audio_sender.replaceTrack(None)
-                self._talk_holder["provider"] = None
+                self._end_talk()
                 self._talk_holder["was_active"] = False
                 await asyncio.sleep(0.4)  # let the DataChannel deliver SPEAKERSTOP
             except Exception:

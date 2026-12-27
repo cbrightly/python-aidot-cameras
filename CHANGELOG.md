@@ -21,6 +21,27 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   there is a connection begins with it.
 - **A camera switched in the app within a minute of being switched here** was taken for
   what it was before, for the rest of that minute.
+**What you will notice:** a talk or an announcement that the camera does not play is
+reported as failed, and not as played.
+
+Changes on a default path: talk on all three models starts only on the camera's own word
+that its speaker is open. Read in the firmware of the A000088, A001064 and A001513 and
+tested without a camera; no talk has been played with it yet.
+
+### Fixed
+- **A refused or unanswered talk came back as a talk that ran.** The camera's answer to
+  `SPEAKERSTART` says whether its speaker opened, and until it did the camera drops the
+  sound. Every answer, and none, counted as success. Now `async_start_talk` and
+  `async_speak` return False when another viewer is talking (after asking once more), when
+  the camera could not start its speaker, when the command could not be sent, and when no
+  answer came within 5 s. What the camera answered is one INFO line a talk.
+- **A speaker command lost on the way to an A001064 or A001513 is sent again**, after each
+  second without an answer. It also held back every later command of that session.
+- **The first words of a talk with an A001064 or A001513 could go to a speaker that was
+  not open yet**: the sound now starts with the camera's answer, 0.01 to 0.9 s after the
+  command.
+- A talk stopped or cancelled while the camera's answer is awaited ends at once. A clip
+  that ends just as the next talk begins no longer ends that one as well.
 
 ## [1.9.1]
 

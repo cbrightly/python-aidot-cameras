@@ -28,7 +28,11 @@ from typing import Any, Callable, Optional, NamedTuple
 
 from .aac_track import AAC_CLOCK_RATE
 from .agc import AlawAgc
-from .constants import TALK_PCM_FRAME_BYTES, TALK_PCM_RATE
+from .constants import (
+    IOTYPE_USER_IPCAM_SPEAKERSTOP,
+    TALK_PCM_FRAME_BYTES,
+    TALK_PCM_RATE,
+)
 
 from .. import settings
 
@@ -3205,83 +3209,116 @@ def _avio_cmd_id(frame: bytes) -> "Optional[int]":
 AVIO_RESPONSE_TIMEOUT_S = 2.0
 
 
-#: How long to wait for the camera's SPEAKERSTART ack before opening the mic
-#: anyway.  Measured 0.01-0.86s across both transports; this is generous enough
-#: to cover a slow SDES open without making a press-to-talk feel stuck.
-SPEAKER_ACK_TIMEOUT_S = 2.0
+#: How long the camera's SPEAKERSTART answer is waited for, from when the
+#: command went out. It took 0.01-0.86 s, but an A001513 that is playing a sound
+#: file first waits for that to end, in steps of 0.2 s, and answers after.
+SPEAKER_ACK_TIMEOUT_S = 5.0
 
-#: Ack payloads observed for SPEAKERSTART, all of them on speakers that opened:
-#: 0x0064 (M3 Pro / DTLS, PTZ / SDES, and an L2) and 0x00c8 (the same L2, on the
-#: very next session). One camera returning both across consecutive successful
-#: opens is what settles it - the payload is not a verdict, so there is nothing
-#: here to read as a refusal.
-_SPEAKER_ACKS_SEEN = (b"\x00\x64", b"\x00\xc8")
+#: How long a control channel that is still coming up is waited for.
+SPEAKER_SEND_TIMEOUT_S = 2.0
 
-#: The official app reads payload[1] == 0x64 on an 851 as "talk failed, the
-#: camera's mic is occupied" (KVSWebRTCChannel.processRespData, case 0x353,
-#: publishing serviceOfStartSpeakFail; NewLivePresenter then toasts and stops).
-#: That contradicts the measurements above, where 0x0064 came back from
-#: speakers that opened on three models, so it is logged, not enforced, until a
-#: live session shows which reading is right.
-_SPEAKER_ACK_MIC_OCCUPIED = 0x64
+#: How often a wait for the answer looks whether the talk was stopped.
+_SPEAKER_POLL_S = 0.05
+
+#: What a SPEAKERSTART answer means for the talk.
+SPEAKER_OPENED = "speaker opened"
+SPEAKER_IN_USE = "speaker in use by another viewer"
+SPEAKER_NOT_STARTED = "the camera could not start its speaker"
+SPEAKER_NO_ANSWER = "no answer"
+
+
+def speaker_verdict(payload: "Optional[bytes]", held: bool) -> str:
+    """Whether the camera opened its speaker, by the payload of its 851. The
+    one place that decides it, for both transports.
+
+    Byte 1 is the result, in the firmware of all three models: 0xc8 opened,
+    0x64 another session has the speaker, 0x00 its player did not start. The
+    camera drops talk audio until it has given a session 0xc8, so nothing else
+    is a talk anybody hears. ``held``: this session has the speaker already.
+    An A000088 and an A001513 answer 0x64 to that too.
+    """
+    if payload is None:
+        return SPEAKER_NO_ANSWER
+    result = payload[1] if len(payload) > 1 else None
+    if result == 0xC8 or (result == 0x64 and held):
+        return SPEAKER_OPENED
+    return SPEAKER_IN_USE if result == 0x64 else SPEAKER_NOT_STARTED
+
+
+async def _speaker_answer(
+    waiter, timeout: float, given_up, remind=None, remind_every: float = 1.0
+) -> "Optional[bytes]":
+    """The payload of the camera's 851, or None: not within ``timeout``, or
+    ``given_up()`` came true. ``remind()`` is called for every
+    ``remind_every`` seconds without an answer."""
+    loop = asyncio.get_running_loop()
+    begun = loop.time()
+    due = begun + remind_every
+    while not given_up():
+        left = begun + timeout - loop.time()
+        if left <= 0:
+            break
+        reply = await waiter.result(min(left, _SPEAKER_POLL_S), keep=True)
+        if reply is not None:
+            return reply.payload
+        if remind is not None and loop.time() >= due:
+            due += remind_every
+            remind()
+    return None
+
+
+def _log_speaker_answers(device_id, answers: "list", verdict: str) -> None:
+    """One line a talk with what the camera answered, and why it failed."""
+    said = ", then ".join("nothing" if a is None else a.hex() or "-" for a in answers)
+    _LOGGER.info("camera %s: talk: SPEAKERSTART answered %s", device_id, said)
+    if verdict != SPEAKER_OPENED:
+        _LOGGER.warning("camera %s: talk not started: %s", device_id, verdict)
 
 
 async def _speaker_opened(session, cmd: int, resp_cmd: int, timeout: float) -> bool:
-    """Send SPEAKERSTART and decide whether the camera opened its speaker.
+    """Open the camera's speaker over DTLS; True once it says it is open.
 
-    Everything currently counts as success, and that is the honest position
-    rather than a placeholder. Silence does, because an A001064 answers 848 but
-    does not implement 802 at all - a firmware with no response for a command is
-    a real and common state, and failing on it would remove two-way audio from
-    every camera quieter than the one measured. And any ack does, because no
-    refusal has ever been observed: the payload varies across models AND across
-    consecutive sessions on one camera, so it carries no verdict to read.
-
-    An earlier version treated 0x0064 as "the" success value and any other
-    two-byte payload as a refusal. That was a discriminator invented from a
-    single sample, and it would have disabled talk outright on an L2, which
-    answers 0x00c8 about half the time. The payload is logged instead, so a
-    genuine refusal can be recognised from evidence when one appears.
+    A command is sent once: the data channel is reliable and ordered, so it
+    resends by itself, both ways. When the speaker is in use, STOP and START
+    are sent once more: STOP frees it if it was this session's, and is ignored
+    if it is another's.
     """
-    waiter = session._avio_responses.expect(resp_cmd)
-    try:
-        sent = session._avio_cmd(cmd, b"\x00" * 8)
-    except Exception:
-        sent = False
-    if not sent:
-        waiter.cancel()
-        return True  # no channel to refuse on; unchanged from before
-    return await _speaker_ack_accepted(waiter, timeout)
+    stops = session._talk_stops
 
+    def given_up() -> bool:
+        return session._talk_stops != stops
 
-async def _speaker_ack_accepted(waiter, timeout: float) -> bool:
-    """Read a SPEAKERSTART ack, defaulting to acceptance on anything unfamiliar.
-
-    Shared by both transports because the decision is the same, even though the
-    send is not: on SDES the command leaves from the bridge thread and this only
-    ever waits.
-    """
-    reply = await waiter.result(timeout)
-    if reply is None:
-        _LOGGER.debug("SPEAKERSTART: no ack within %.1fs - treating as opened", timeout)
-        return True
-    if len(reply.payload) > 1 and reply.payload[1] == _SPEAKER_ACK_MIC_OCCUPIED:
-        _LOGGER.warning(
-            "SPEAKERSTART acked with %s, which the official app reads as mic "
-            "occupied (another talk session still holds it). Treating the "
-            "speaker as open, because this payload has also been measured on "
-            "speakers that opened; if no audio plays, this is the likely cause",
-            reply.payload.hex(),
-        )
-    elif reply.payload not in _SPEAKER_ACKS_SEEN:
-        _LOGGER.info(
-            "SPEAKERSTART acked with an unrecorded payload %s - treating the "
-            "speaker as open. Please report this: the payloads seen so far all "
-            "belong to speakers that opened, so a genuine refusal has never "
-            "been identified and this may be the first",
-            reply.payload.hex() or "<empty>",
-        )
-    return True
+    held = bool(session._talk_holder.get("speaker_open"))
+    loop = asyncio.get_running_loop()
+    answers: "list" = []
+    verdict = SPEAKER_NO_ANSWER
+    for again in (False, True):
+        if again:
+            session._avio_cmd(IOTYPE_USER_IPCAM_SPEAKERSTOP, b"\x00" * 8)
+        waiter = session._avio_responses.expect(resp_cmd)
+        try:
+            send_by = loop.time() + SPEAKER_SEND_TIMEOUT_S
+            while not session._avio_cmd(cmd, b"\x00" * 8):
+                if loop.time() >= send_by:
+                    _LOGGER.warning(
+                        "camera %s: talk not started: the control channel is not up",
+                        session._device_id,
+                    )
+                    return False
+                await asyncio.sleep(_SPEAKER_POLL_S)
+                if given_up():
+                    return False
+            answer = await _speaker_answer(waiter, timeout, given_up)
+        finally:
+            waiter.cancel()
+        if given_up():
+            return False
+        answers.append(answer)
+        verdict = speaker_verdict(answer, held)
+        if verdict != SPEAKER_IN_USE:
+            break
+    _log_speaker_answers(session._device_id, answers, verdict)
+    return verdict == SPEAKER_OPENED
 
 
 class AvioRequestMixin:

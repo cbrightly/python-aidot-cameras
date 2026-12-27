@@ -14,6 +14,7 @@ Runs under pytest, or standalone:  python tests/test_sdes_talk.py
 
 import asyncio
 import os
+import struct
 import sys
 import threading
 import time
@@ -21,6 +22,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from aidot_cameras.device_client import SdesSession
+
+
+# The camera's answer to SPEAKERSTART: 851, result 0xc8.
+_SPEAKER_IS_OPEN = struct.pack("<IIqII4x", 1, 851, 0, 2, 0) + b"\x00\xc8"
 
 
 class _FakeProc:
@@ -112,8 +117,8 @@ def test_start_talk_sets_want_speaker_and_provider():
     # other end, which is how the SDES talk path came to report success for a
     # SPEAKERSTART it had never sent.  What the state machine owes the caller is
     # want_speaker + provider armed for the bridge to act on; whether the answer
-    # is True is decided by the bridge actually opening the speaker, and that
-    # contract lives in test_talk_reports_a_speaker_that_never_opened.py.
+    # is True is decided by the camera saying that its speaker is open, and
+    # that contract lives in test_talk_opens_on_the_cameras_answer.py.
     ts = _fresh_talk_state()
     s = _make_sdes(ts)
     prov = lambda: None
@@ -123,6 +128,7 @@ def test_start_talk_sets_want_speaker_and_provider():
             if ts.get("want_speaker"):
                 time.sleep(0.05)
                 ts["speaker_on"] = True
+                s.dispatch_avio_frame(_SPEAKER_IS_OPEN)
                 return
             time.sleep(0.005)
 

@@ -81,6 +81,7 @@ def pump(monkeypatch):
         "key": base64.b64encode(_KEY).decode(),
         "want_speaker": False,
         "speaker_on": True,
+        "speaker_open": True,
         "spk_eligible_ts": None,
         "stop": False,
     }
@@ -161,6 +162,7 @@ def test_switched_off_only_a_talks_audio_is_sent(monkeypatch):
         "key": base64.b64encode(_KEY).decode(),
         "want_speaker": False,
         "speaker_on": True,
+        "speaker_open": True,
         "spk_eligible_ts": None,
         "stop": False,
     }
@@ -191,6 +193,7 @@ def test_audio_waits_for_the_speaker_but_the_stream_does_not_stop(monkeypatch):
         "key": base64.b64encode(_KEY).decode(),
         "want_speaker": False,
         "speaker_on": True,
+        "speaker_open": True,
         "spk_eligible_ts": None,
         "stop": False,
     }
@@ -201,16 +204,16 @@ def test_audio_waits_for_the_speaker_but_the_stream_does_not_stop(monkeypatch):
         state["provider"] = first
         assert first.done.wait(5.0)
         time.sleep(0.1)
-        # A second talk whose SPEAKERSTART has not gone out yet: its audio is
+        # A second talk whose SPEAKERSTART is not answered yet: its audio is
         # held, silence goes on.
-        state["speaker_on"] = False
+        state["speaker_open"] = False
         second = _Script([_FRAME] * 3)
         state["provider"] = second
         time.sleep(0.3)
         assert not second.done.is_set()
         held = wire.kinds()
         assert held.count("v") == 3 and held.endswith("sssss")
-        state["speaker_on"] = True
+        state["speaker_open"] = True
         assert second.done.wait(5.0)
         time.sleep(0.1)
         assert wire.kinds().count("v") == 6

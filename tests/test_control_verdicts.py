@@ -8,23 +8,20 @@ control, because the report is what everyone reasons from afterwards.
 
 The camera does answer. Measured 2026-08-07 on both transports:
 
-    848 SPEAKERSTART -> 851, payload 0x0064   DTLS 0.01-0.38s, SDES 0.17-0.86s
-    800 SETSTREAMCTRL -> 801                  DTLS 0.01-0.03s
+    848 SPEAKERSTART -> 851       DTLS 0.01-0.38s, SDES 0.17-0.86s
+    800 SETSTREAMCTRL -> 801      DTLS 0.01-0.03s
 
-**Silence still counts as success, and that is deliberate.** An A001064 answers
-848 but does not implement 802 at all, so "this firmware has no response for
-this command" is a real and common state. Failing on it would break talk on
-every camera whose firmware is quieter than the one we measured. What changes is
-that a camera which answers with a *refusal* is no longer reported as success -
-that is the case we were blind to.
+For the speaker the answer is the verdict: the firmware of all three models
+always gives one, and drops talk audio until it was 0xc8
+(test_talk_opens_on_the_cameras_answer.py has the cases). For the quality
+silence still counts as success: an A001064 does not implement 802 at all, so
+"this firmware has no response for this command" is a real state there.
 """
 
 import asyncio
 import struct
 from types import SimpleNamespace
 from unittest.mock import MagicMock
-
-import pytest
 
 from aidot_cameras.camera.webrtc import WebRTCSession
 
@@ -34,7 +31,7 @@ SPEAKERSTART_RESP = 851
 SETSTREAMCTRL_RESP = 801
 
 
-def _reply(cmd, payload=b"\x00\x64"):
+def _reply(cmd, payload=b"\x00\xc8"):
     return struct.pack(_HDR, 1, cmd, 0, len(payload), 0) + payload
 
 
@@ -68,27 +65,10 @@ async def test_talk_reports_the_speaker_ack_when_the_camera_sends_one():
     assert session._talk_holder["was_active"] is True
 
 
-async def test_talk_still_succeeds_when_the_camera_says_nothing(monkeypatch):
-    """A quieter firmware must not lose two-way audio.
-
-    An A001064 answers 848 but does not implement 802 at all - a camera that
-    answers nothing is a real state, not a failure.
-    """
-    from aidot_cameras.camera import protocol as proto
-
-    monkeypatch.setattr(proto, "SPEAKER_ACK_TIMEOUT_S", 0.05)
-    session = _session()
-    assert await session.async_start_talk(lambda: b"") is True
-
-
 async def test_a_refused_speaker_would_not_leave_the_pump_running(monkeypatch):
-    """No refusal payload is currently identifiable, so this drives the verdict
-    directly rather than inventing one.
-
-    The property is still worth holding: if a refusal is ever recognised, the
-    caller stops and the microphone must stop with it. Reporting failure while
-    still streaming viewer audio at a closed speaker would be worse than the
-    original bug.
+    """The caller stops and the microphone must stop with it. Reporting failure
+    while still streaming viewer audio at a closed speaker would be worse than
+    the original bug.
     """
     from aidot_cameras.camera import protocol as proto
 
@@ -113,8 +93,7 @@ async def test_the_microphone_is_not_opened_before_the_speaker_answers():
     """Order matters: nothing may go out before the camera has answered.
 
     replaceTrack used to happen first, so the microphone was live and encoding
-    for the whole round trip. Checked at the moment the ack lands rather than
-    via a refusal, because there is no refusal payload to use.
+    for the whole round trip. Checked at the moment the ack lands.
     """
     session = _session()
     task = asyncio.create_task(session.async_start_talk(lambda: b""))
@@ -183,18 +162,6 @@ async def test_sdes_talk_waits_for_the_ack_without_sending_it_itself(monkeypatch
 
     assert await task is True
     assert session._talk_state["want_speaker"] is True
-
-
-@pytest.mark.parametrize("payload", [b"", b"\x00", b"\x00\x64\x00\x00", b"\xff\xff"])
-async def test_an_unfamiliar_ack_is_treated_as_acceptance(payload):
-    """An ack is an ack. No payload has ever meant refusal.
-
-    Every value observed - 0x0064 and 0x00c8, including both from one camera on
-    consecutive sessions - came back from a speaker that opened. Reading an
-    unfamiliar payload as refusal is what would have disabled talk on the L2.
-    """
-    session = _session()
-    assert await _start_talk(session, _reply(SPEAKERSTART_RESP, payload)) is True
 
 
 async def test_resolution_asks_for_the_verdict_and_records_it():
@@ -280,58 +247,3 @@ async def test_the_sdes_budget_covers_the_bridge_delay():
     from aidot_cameras.camera.protocol import SPEAKER_ACK_TIMEOUT_S
 
     assert SDES_SPEAKER_ACK_TIMEOUT_S >= SDES_SPEAKERSTART_DELAY + SPEAKER_ACK_TIMEOUT_S
-
-
-@pytest.mark.parametrize(
-    "payload,camera",
-    [
-        (b"\x00\x64", "A000088 DTLS and A001064 SDES"),
-        (b"\x00\xc8", "A001513 SDES"),
-    ],
-)
-async def test_every_observed_speaker_ack_is_an_acceptance(payload, camera):
-    """The ack payload differs per model, and both observed values are successes.
-
-    Measured 2026-08-07 on live cameras: an M3 Pro and the PTZ answer 0x0064,
-    an L2 answers 0x00c8. Both opened their speakers.
-
-    The first cut of this check treated 0x0064 as "the" success value and any
-    other two-byte payload as a refusal - a discriminator invented from one
-    sample, which would have disabled two-way audio on the L2 entirely. No
-    refusal payload has ever been observed, so there is nothing to discriminate
-    against yet; an ack is an ack, and the payload is logged so that a real
-    refusal can be recognised when one turns up.
-    """
-    session = _session()
-    assert await _start_talk(session, _reply(SPEAKERSTART_RESP, payload)) is True, (
-        camera
-    )
-
-
-@pytest.mark.parametrize(
-    "payload,warned",
-    [
-        (b"\x00\x64", True),
-        (b"\x01\x64\x00\x00", True),
-        (b"\x00\xc8", False),
-        (b"\x64", False),
-    ],
-)
-async def test_the_app_mic_occupied_ack_is_logged_not_enforced(payload, warned, caplog):
-    """The official app reads 851 payload[1] == 0x64 as "mic occupied" and stops.
-
-    Our own measurements contradict that - 0x0064 is the only ack an M3 Pro and
-    the PTZ have ever sent, on speakers that opened - so the start still
-    succeeds. What changes is that the app's reading is surfaced as a warning,
-    so a live session can line it up against talk that plays nothing.
-    """
-    session = _session()
-    with caplog.at_level("WARNING", logger="aidot_cameras.camera.protocol"):
-        assert await _start_talk(session, _reply(SPEAKERSTART_RESP, payload)) is True
-    hits = [
-        r
-        for r in caplog.records
-        if r.levelname == "WARNING"
-        and "mic occupied (another talk session still holds it)" in r.getMessage()
-    ]
-    assert bool(hits) is warned

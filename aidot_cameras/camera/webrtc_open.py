@@ -4951,6 +4951,7 @@ async def _dtls_open_ice_candidates_and_connect(
             playback_end_waiter=ps._sd_end_waiter,
             playback=ps._sd_playback,
             next_seq=self._next_dseq,
+            device_id=self.device_id,
         )
     )
 

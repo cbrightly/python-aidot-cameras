@@ -454,6 +454,31 @@ def _sctp_take_in_order(state: dict, tsn: int, chunk: Any, now: float) -> list:
     return out
 
 
+#: Commands kept until the camera acknowledges them. It does so within 0.2 s,
+#: so more than this are commands to a camera that is gone.
+_SCTP_UNACKED_CAP = 32
+
+
+def _sctp_keep_unacked(state: dict, tsn: int, wire: bytes) -> None:
+    """Keep a DATA chunk that was sent, as (TSN, the datagram)."""
+    kept = state.setdefault("unacked", [])
+    kept.append((tsn, wire))
+    del kept[:-_SCTP_UNACKED_CAP]
+
+
+def _sctp_drop_acked(state: dict, pkt: bytes) -> None:
+    """Forget the chunks a SACK, first in ``pkt``, says the camera has: all up
+    to its cumulative TSN, in serial number order (RFC 1982)."""
+    if len(pkt) < 20:
+        return
+    cum = int.from_bytes(pkt[16:20], "big")
+    state["unacked"] = [
+        kept
+        for kept in state.get("unacked", ())
+        if 0 < (kept[0] - cum) & 0xFFFFFFFF < 0x80000000
+    ]
+
+
 def _sctp_abort_chunk() -> bytes:
     """An SCTP ABORT chunk (RFC 4960 s3.3.7): type 6, T=0, no parameters.
 
@@ -4027,6 +4052,8 @@ def _send_talk_speaker_command(talk_state, send, cmd, status) -> bool:
     """
     if send(cmd, b"\x00" * 8) is False:
         return False
+    # Set by async_start_talk on the camera's answer, and over with either.
+    talk_state.pop("speaker_open", None)
     if cmd == IOTYPE_USER_IPCAM_SPEAKERSTART:
         talk_state["speaker_on"] = True
         status("SDES talk: sent SPEAKERSTART(848) (bridge thread)")
@@ -4232,17 +4259,19 @@ def make_sdes_bridge(
             that was our relay, since ``dcep_src`` is then the TURN server.
 
             A chunk that did not go out gives its numbers back.  The chunks
-            are ordered and nothing here retransmits, so a number that is
-            never sent leaves the camera waiting for it, and holding back
-            every later command of the session.
+            are ordered, so a number that is never sent leaves the camera
+            waiting for it, and holding back every later command of the
+            session.  One that was lost on the way does the same: each is kept
+            until the camera acknowledges it, for ``_dcep_resend``.
             """
             _before = _sctp["local_tsn"], _sctp["stream_seq"]
             _chunk = _sctp_data(53, _payload)
             _after = _sctp["local_tsn"], _sctp["stream_seq"]
             try:
+                _wire = _enc_c8_sctp(_sctp_pkt(_sctp["peer_tag"], _chunk))
                 _br_send_to_cam(
                     _sctp["dcep_sock"],
-                    _enc_c8_sctp(_sctp_pkt(_sctp["peer_tag"], _chunk)),
+                    _wire,
                     _sctp["dcep_src"],
                     _sctp.get("dcep_peer"),
                 )
@@ -4250,6 +4279,18 @@ def make_sdes_bridge(
                 if (_sctp["local_tsn"], _sctp["stream_seq"]) == _after:
                     _sctp["local_tsn"], _sctp["stream_seq"] = _before
                 raise
+            _sctp_keep_unacked(_sctp, _before[0], _wire)
+
+        def _dcep_resend() -> int:
+            """Send every chunk the camera has not acknowledged once more, as
+            it was: the same numbers, so one it does have is dropped as a
+            duplicate.  Returns how many."""
+            _wires = [_w for _t, _w in _sctp.get("unacked", ())]
+            for _w in _wires:
+                _br_send_to_cam(
+                    _sctp["dcep_sock"], _w, _sctp["dcep_src"], _sctp.get("dcep_peer")
+                )
+            return len(_wires)
 
         def _sdes_send_avio(_seq, _cmd, _extra=b""):
             """The one AVIO sender on SDES: an encrypted SCTP DATA chunk (PPID 53).
@@ -4408,6 +4449,22 @@ def make_sdes_bridge(
                     try:
                         _send_talk_speaker_command(
                             _talk_state, _cmd_chan[0], _spk_cmd, _status
+                        )
+                    except Exception:
+                        _LOGGER.debug(
+                            "camera %s: swallowed exception in %s",
+                            self.device_id,
+                            "_bridge_fn",
+                            exc_info=True,
+                        )
+
+                # No answer to SPEAKERSTART yet: it, or a command before it,
+                # may be lost, and the camera handles them in order.
+                if _talk_state is not None and _talk_state.pop("resend", False):
+                    try:
+                        _status(
+                            "SDES talk: no answer to SPEAKERSTART(848) yet,"
+                            f" sent {_dcep_resend()} unacknowledged command(s) again"
                         )
                     except Exception:
                         _LOGGER.debug(
@@ -5377,6 +5434,8 @@ def make_sdes_bridge(
                                     )
 
                                 _sct = _sctp["state"]
+                                if _pd_ct8 == 0x03:
+                                    _sctp_drop_acked(_sctp, _pd_plain)
                                 if _pd_ct8 == 0x01 and _sct in (
                                     "CLOSED",
                                     "INIT_SENT",
@@ -6834,6 +6893,7 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
             "key": ps.srtp_key_audio,  # our offer key (immutable str; safe to hold)
             "want_speaker": False,  # async_start/stop_talk flips this
             "speaker_on": False,  # bridge sets after it sends SPEAKERSTART
+            "speaker_open": False,  # async_start_talk, on the camera's c8 answer
             "spk_eligible_ts": None,  # bridge: first time SPEAKERSTART is eligible
             "stop": False,
         }

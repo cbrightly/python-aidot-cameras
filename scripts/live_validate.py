@@ -148,7 +148,7 @@ ATTEMPTS_SDES = 2
 # as three SDES cameras failing two-way audio; the run log has no SPEAKERSTART
 # line in it at all, because there was nothing left to send one.
 #
-# 14 s covers the talk probe's worst case (2.6 s ack budget + a 6 s hold + stop)
+# 14 s covers the talk probe's worst case (5.6 s ack budget + a 6 s hold + stop)
 # and the PTZ nudge, with margin. It buys a longer recording, which costs disk
 # and nothing else.
 LIVE_PROBE_BUDGET_S = 14

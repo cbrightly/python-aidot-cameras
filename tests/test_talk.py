@@ -17,11 +17,19 @@ from aidot_cameras.device_client import WebRTCSession, _make_talk_audio_track
 
 
 class _MockDC:
+    """The camera behind it answers SPEAKERSTART: its speaker is open."""
+
+    session = None
+
     def __init__(self):
         self.sent = []
 
     def send(self, data):
         self.sent.append(data)
+        if _cmd_of(data) == 848 and self.session is not None:
+            self.session.dispatch_avio_frame(
+                struct.pack("<IIqII4x", 1, 851, 0, 2, 0) + b"\x00\xc8"
+            )
 
 
 class _MockSender:
@@ -46,6 +54,7 @@ def _make_session(track="TALK_TRACK", sender=None):
         talk_track=track,
         talk_holder={"provider": None},
     )
+    dc.session = s
     return s, dc, sender
 
 

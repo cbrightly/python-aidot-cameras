@@ -190,6 +190,11 @@ class _Camera:
             packet = _data_indication(_CAMERA_PEER, packet)
         self.far.sendto(packet, self._real.getsockname())
 
+    def sack(self, tsn: int) -> None:
+        """The camera acknowledges everything up to ``tsn``."""
+        chunk = sdes_open._sctp_sack_chunk(tsn)
+        self._send(self._enc(self._ps._sctp_pkt(_OUR_TAG, chunk)))
+
     def until(self, condition, timeout: float = 5.0) -> bool:
         """Media keeps arriving until ``condition`` holds."""
         end = time.monotonic() + timeout
@@ -278,3 +283,65 @@ def test_a_command_that_did_not_go_out_gives_its_numbers_back(camera):
     assert data[-1][2] == IOTYPE_USER_IPCAM_SPEAKERSTART
     assert [ssn for ssn, _t, _c in data] == list(range(len(data)))
     assert [tsn for _s, tsn, _c in data] == list(range(100, 100 + len(data)))
+
+
+@pytest.mark.parametrize("relayed", [True, False], ids=["relayed", "direct"])
+def test_an_unanswered_command_is_sent_again_under_its_own_numbers(camera, relayed):
+    cam = camera(relayed=relayed)
+    cam.talk["want_speaker"] = True
+    assert cam.until(lambda: cam.talk["speaker_on"])
+    first = [r for r in cam.received() if r[1] == 0]
+    assert first[-1][4] == IOTYPE_USER_IPCAM_SPEAKERSTART
+
+    cam.talk["resend"] = True  # async_start_talk, a second without an answer
+    assert cam.until(lambda: "resend" not in cam.talk)
+    # LIVING too: the camera has acknowledged neither, and it takes them in
+    # order. Neither has new numbers, and the next command follows on.
+    assert [r for r in cam.received() if r[1] == 0] == first[-2:]
+    numbers = cam.sctp["local_tsn"], cam.sctp["stream_seq"]
+    assert numbers == (first[-1][3] + 1, first[-1][2] + 1)
+
+
+def test_a_command_the_camera_acknowledged_is_not_sent_again(camera):
+    cam = camera(relayed=False)
+    cam.talk["want_speaker"] = True
+    assert cam.until(lambda: cam.talk["speaker_on"])
+    first = [r for r in cam.received() if r[1] == 0]
+    living = first[-2][3]
+    assert [tsn for tsn, _wire in cam.sctp["unacked"]] == [living, living + 1]
+
+    cam.sack(living)
+    assert cam.until(lambda: len(cam.sctp["unacked"]) == 1)
+    cam.talk["resend"] = True
+    assert cam.until(lambda: "resend" not in cam.talk)
+    assert [r for r in cam.received() if r[1] == 0] == first[-1:]
+
+    cam.sack(living + 1)
+    assert cam.until(lambda: not cam.sctp["unacked"])
+    cam.talk["resend"] = True
+    assert cam.until(lambda: "resend" not in cam.talk)
+    assert [r for r in cam.received() if r[1] == 0] == []
+
+
+def test_what_is_kept_for_a_resend_is_bounded_and_survives_the_wrap():
+    state: dict = {}
+    top = 0xFFFFFFFF
+    for n in range(40):
+        sdes_open._sctp_keep_unacked(state, (top - 9 + n) & top, b"%d" % n)
+    assert len(state["unacked"]) == sdes_open._SCTP_UNACKED_CAP
+    assert state["unacked"][-1] == (29, b"39")
+
+    def sack(tsn):
+        sdes_open._sctp_drop_acked(
+            state, b"\x00" * 12 + sdes_open._sctp_sack_chunk(tsn & top)
+        )
+
+    sack(top)
+    assert [tsn for tsn, _w in state["unacked"]] == list(range(30))
+    sack(top - 5)  # an old one, come late
+    assert len(state["unacked"]) == 30
+    sdes_open._sctp_drop_acked(state, b"\x00" * 15)  # cut short
+    assert len(state["unacked"]) == 30
+    sack(29)
+    assert state["unacked"] == []
+    sdes_open._sctp_drop_acked({}, b"\x00" * 12 + sdes_open._sctp_sack_chunk(1))

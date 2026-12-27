@@ -7,13 +7,9 @@ times in it, while ``camera media addr captured`` appears once per camera. The
 command was never dispatched, so the bridge never set ``speaker_on``, so the
 pump - which requires it - correctly stayed silent.
 
-The reason the caller was told otherwise is ``_speaker_ack_accepted``: it treats
-"no ack arrived" as acceptance. That fail-open is right for what it was written
-for, which is INTERPRETING an ack whose payloads we have not catalogued. It is
-wrong for the case where nothing was ever SENT - there is no camera behaviour to
-be generous about, only our own bridge that is gone. Those are separable
-propositions and only the second one is decided here, so the DTLS path (which
-shares ``_speaker_ack_accepted``) is untouched.
+The caller was told otherwise because "no ack arrived" counted as acceptance.
+It does not any more, whatever the reason (test_talk_opens_on_the_cameras_answer.py);
+here the command never left, because our own bridge was gone.
 
 Reachable in production, not only in the harness: ``async_speak`` reuses
 ``self._stream_session`` whenever ``talk_supported`` is true, and that property
@@ -25,6 +21,7 @@ service. The user got silence and a success.
 
 import asyncio
 import os
+import struct
 import sys
 import threading
 import time
@@ -105,19 +102,25 @@ def _stop_pump(s):
         t.join(timeout=2.0)
 
 
-def _fake_bridge(ts, delay: float = 0.05):
-    """The bridge thread's half of the handshake: open the speaker on request.
+def _fake_bridge(s, delay: float = 0.05):
+    """The bridge thread's half of the handshake: open the speaker on request,
+    and hand on the camera's answer (851, result 0xc8).
 
     Production does this in ``_bridge_fn`` - it sees ``want_speaker``, waits
     SDES_SPEAKERSTART_DELAY, sends 848 and sets ``speaker_on``. Only the
     observable effect matters here.
     """
 
+    ts = s._talk_state
+
     def _run():
         for _ in range(400):
             if ts.get("want_speaker"):
                 time.sleep(delay)
                 ts["speaker_on"] = True
+                s.dispatch_avio_frame(
+                    struct.pack("<IIqII4x", 1, 851, 0, 2, 0) + b"\x00\xc8"
+                )
                 return
             time.sleep(0.005)
 
@@ -146,7 +149,7 @@ def test_start_talk_is_true_once_the_bridge_opens_the_speaker():
     # returning False unconditionally.
     ts = _fresh_talk_state()
     s = _make_sdes(ts)
-    _fake_bridge(ts)
+    _fake_bridge(s)
     try:
         assert asyncio.run(s.async_start_talk(lambda: None)) is True
         assert ts["want_speaker"] is True

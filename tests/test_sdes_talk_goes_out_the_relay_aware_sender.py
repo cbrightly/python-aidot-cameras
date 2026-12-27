@@ -97,6 +97,7 @@ def _talk_state(**over):
         "key": base64.b64encode(_KEY).decode(),
         "want_speaker": True,
         "speaker_on": True,
+        "speaker_open": True,
         "spk_eligible_ts": None,
         "stop": False,
     }
@@ -357,7 +358,7 @@ def test_a_relayed_camera_gets_its_talk_audio_in_a_send_indication(session):
 def test_the_pump_reaches_a_relayed_camera_end_to_end(session):
     s = session()
     s.first_video(relayed=True)
-    s.talk["speaker_on"] = True
+    s.talk["speaker_open"] = True
     s.talk["provider"] = lambda: b"\x00\x10" * 160
     thread = _pump(s.talk)
     try:
