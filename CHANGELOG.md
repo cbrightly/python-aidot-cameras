@@ -6,6 +6,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.9.2]
+
+**What you will notice:** a light turned on by hand no longer ends its automation, a talk
+the camera does not play is reported as failed, and the PTZ (A001064) should play one
+without breaks. What a camera reports keeps coming after a login elsewhere.
+
+Changes on a default path: talk on all three models starts only on the camera's own word
+that its speaker is open (read in the firmware of the A000088, A001064 and A001513).
+
 ### Fixed
 - **A light turned on by hand switched "light up when someone appears" off for good.**
   `async_set_floodlight` set that automation to off first and nothing set it back. The
@@ -21,15 +30,6 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   there is a connection begins with it.
 - **A camera switched in the app within a minute of being switched here** was taken for
   what it was before, for the rest of that minute.
-**What you will notice:** a talk or an announcement that the camera does not play is
-reported as failed, and not as played. The PTZ (A001064) should play one without breaks, a
-quarter of a second later.
-
-Changes on a default path: talk on all three models starts only on the camera's own word
-that its speaker is open. Read in the firmware of the A000088, A001064 and A001513 and
-tested without a camera; no talk has been played with it yet.
-
-### Fixed
 - **A refused or unanswered talk came back as a talk that ran.** The camera's answer to
   `SPEAKERSTART` says whether its speaker opened, and until it did the camera drops the
   sound. Every answer, and none, counted as success. Now `async_start_talk` and
@@ -47,14 +47,6 @@ tested without a camera; no talk has been played with it yet.
   whenever its buffer runs empty, and it was given nothing in reserve. It now gets 250 ms of
   silence at once before the first word, and as much after the last one before the speaker
   is closed. The other models are talked to as before.
-
-### Changed
-- An A001064 or A001513 is sent no silence between talks any more: the camera drops it, and
-  the vendor's app sends none. Inside a talk it is sent as before, and for half a second
-  after it.
-
-### Deprecated
-- `AIDOT_SDES_TALK_FILL` is accepted and ignored, with one warning.
 - **The first view after another login of the account could fail**: the wake of a battery
   camera, the ICE servers and the device user info are now asked for once more with a
   renewed sign-in, like every other cloud request. A view that opens waits at most 8 s
@@ -62,19 +54,25 @@ tested without a camera; no talk has been played with it yet.
 - **A setting changed as a battery camera's view closes could be lost**: the camera goes
   to sleep within seconds of the close, before the setting reaches it. A setting it does
   not answer is now sent once more after another wake, unless it has been changed again
-  meanwhile; the light is not. Such a call can take about 30 s; still without an answer it is reported as
-  sent, as before.
+  meanwhile; the light is not. Such a call can take about 30 s; still without an answer
+  it is reported as sent, as before.
 - The first seconds of an H.264 card recording could be missing on an M3 Pro (A000088):
   a playback no longer asks the camera for a keyframe.
 - `async_get_sd_thumbnails` with more than 20 recordings got no picture at all: a camera
   does not answer a request for more. The library now asks for 20 at a time.
 
 ### Changed
+- An A001064 or A001513 is sent no silence between talks any more: the camera drops it, and
+  the vendor's app sends none. Inside a talk it is sent as before, and for half a second
+  after it.
 - `AidotNoWebrtcAnswer` on an M3 Pro (A000088) names the reasons for which that camera
   does not answer at all: switched off, set to H.265 only, or this host's clock went back.
 - `livePlayResp -50019` is no longer called "not ready" or "waking" in logs and docs: it
   says that the camera is awake and has no offer yet. Nothing else changes.
 - The docs say that a paused card recording makes up for the pause in a rush.
+
+### Deprecated
+- `AIDOT_SDES_TALK_FILL` is accepted and ignored, with one warning.
 
 ## [1.9.1]
 
