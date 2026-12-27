@@ -39,14 +39,14 @@ TABLE_MODULE = os.path.join("aidot_cameras", "camera", "model_profiles.py")
 # they were written before the table - except that all four now match the
 # family by substring. The last two used to match the whole id
 # "LK.IPC.A001064", which left a revision suffix without them. (The last
-# five came with the table; no list was ever kept for them.)
+# six came with the table; no list was ever kept for them.)
 _WAS_BATTERY = ("A001513", "A001108", "A001360")
 _WAS_PLAIN_RTP = ("A001064", "A001513")
 _WAS_NO_DATACHANNEL = ("A001064",)
 _WAS_NO_FAST_LIVEPLAY = ("A001064",)
 
 
-def _as_it_was(model_id) -> dict[str, bool]:
+def _as_it_was(model_id) -> dict[str, object]:
     model = model_id or ""
     return {
         "battery": any(m in model for m in _WAS_BATTERY),
@@ -58,10 +58,11 @@ def _as_it_was(model_id) -> dict[str, bool]:
         "color_night_vision": "A001064" in model,
         "package_detection": "A000088" not in model,
         "quality_on_sub_stream": "A001513" not in model,
+        "talk_lead_ms": 250 if "A001064" in model else 0,
     }
 
 
-def _decisions(profile: ModelProfile) -> dict[str, bool]:
+def _decisions(profile: ModelProfile) -> dict[str, object]:
     return {
         "battery": profile.battery,
         "plain_rtp": profile.plain_rtp,
@@ -72,6 +73,7 @@ def _decisions(profile: ModelProfile) -> dict[str, bool]:
         "color_night_vision": profile.color_night_vision,
         "package_detection": profile.package_detection,
         "quality_on_sub_stream": profile.quality_on_sub_stream,
+        "talk_lead_ms": profile.talk_lead_ms,
     }
 
 
@@ -85,6 +87,7 @@ def _d(
     color_night_vision=False,
     package_detection=True,
     quality_on_sub_stream=True,
+    talk_lead_ms=0,
 ):
     return {
         "battery": battery,
@@ -96,6 +99,7 @@ def _d(
         "color_night_vision": color_night_vision,
         "package_detection": package_detection,
         "quality_on_sub_stream": quality_on_sub_stream,
+        "talk_lead_ms": talk_lead_ms,
     }
 
 
@@ -113,6 +117,7 @@ _A001064 = _d(
     offer_datachannel=False,
     sdes_fast_liveplay=False,
     color_night_vision=True,
+    talk_lead_ms=250,
 )
 PINNED = {
     "LK.IPC.A000088": _d(package_detection=False),
@@ -237,6 +242,7 @@ def test_a_revision_of_the_ptz_gets_every_ptz_rule(suffix):
         offer_datachannel=False,
         sdes_fast_liveplay=False,
         color_night_vision=True,
+        talk_lead_ms=250,
     )
 
 
@@ -255,12 +261,13 @@ def test_profiles_are_frozen():
     assert isinstance(MODEL_PROFILES, tuple)
 
 
-def test_every_field_is_a_bool_decision_or_part_of_the_match():
+def test_every_field_is_a_decision_or_part_of_the_match():
     names = {f.name for f in dataclasses.fields(ModelProfile)}
     assert names == {"family", *_d()}
     for row in MODEL_PROFILES:
         for name in _d():
-            assert isinstance(getattr(row, name), bool), (row.family, name)
+            kind = int if name == "talk_lead_ms" else bool  # the one length
+            assert type(getattr(row, name)) is kind, (row.family, name)
 
 
 def test_rows_are_well_formed():

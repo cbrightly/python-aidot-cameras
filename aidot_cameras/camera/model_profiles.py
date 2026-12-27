@@ -101,6 +101,12 @@ class ModelProfile:
     #: after it was switched on (2026-12-27).
     package_detection: bool = True
 
+    #: Silence sent ahead of a talk's first word, in milliseconds, and once more
+    #: before the speaker is closed. The A001064's player takes sound in blocks
+    #: of 62.5 ms and sleeps 100 ms whenever its buffer runs empty inside one
+    #: (V3.05.25), so sound that arrives just in time plays with breaks.
+    talk_lead_ms: int = 0
+
 
 #: One row per model family. A family not listed gets :data:`GENERIC_PROFILE`.
 MODEL_PROFILES: tuple[ModelProfile, ...] = (
@@ -132,6 +138,7 @@ MODEL_PROFILES: tuple[ModelProfile, ...] = (
         offer_datachannel=False,
         sdes_fast_liveplay=False,
         color_night_vision=True,
+        talk_lead_ms=250,
     ),
     # Battery cameras known from their cloud profile only; no unit measured.
     ModelProfile(family="A001108", battery=True),

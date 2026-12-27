@@ -22,7 +22,8 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 - **A camera switched in the app within a minute of being switched here** was taken for
   what it was before, for the rest of that minute.
 **What you will notice:** a talk or an announcement that the camera does not play is
-reported as failed, and not as played.
+reported as failed, and not as played. The PTZ (A001064) should play one without breaks, a
+quarter of a second later.
 
 Changes on a default path: talk on all three models starts only on the camera's own word
 that its speaker is open. Read in the firmware of the A000088, A001064 and A001513 and
@@ -42,6 +43,10 @@ tested without a camera; no talk has been played with it yet.
   command.
 - A talk stopped or cancelled while the camera's answer is awaited ends at once. A clip
   that ends just as the next talk begins no longer ends that one as well.
+- **Breaks of about 0.1 s in a talk through an A001064**: its player sleeps that long
+  whenever its buffer runs empty, and it was given nothing in reserve. It now gets 250 ms of
+  silence at once before the first word, and as much after the last one before the speaker
+  is closed. The other models are talked to as before.
 
 ## [1.9.1]
 

@@ -4011,7 +4011,8 @@ def _talk_speaker_command_due(talk_state, cmd_chan, clock) -> "Optional[int]":
     is set - so a send that failed is tried again.  ``async_stop_talk``, the
     pump at a clip's end and ``stop()`` clear ``spk_eligible_ts``, which is
     what makes the next talk wait again; left set, it makes the next start
-    due at once.  A stop is due as soon as it is wanted.
+    due at once.  A stop is due as soon as it is wanted, or at
+    ``speaker_stop_ts`` when the talk's end set one.
     """
     if talk_state is None or cmd_chan[0] is None:
         return None
@@ -4031,6 +4032,10 @@ def _talk_speaker_command_due(talk_state, cmd_chan, clock) -> "Optional[int]":
         elif now - eligible >= SDES_SPEAKERSTART_DELAY:
             return IOTYPE_USER_IPCAM_SPEAKERSTART
     elif talk_state.get("speaker_on") and not talk_state.get("want_speaker"):
+        stop_at = talk_state.get("speaker_stop_ts")
+        # Never held for long, whatever becomes of the clock meanwhile.
+        if stop_at is not None and 0 < stop_at - clock() < 1.0:
+            return None
         return IOTYPE_USER_IPCAM_SPEAKERSTOP
     return None
 
@@ -6894,6 +6899,7 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
             "want_speaker": False,  # async_start/stop_talk flips this
             "speaker_on": False,  # bridge sets after it sends SPEAKERSTART
             "speaker_open": False,  # async_start_talk, on the camera's c8 answer
+            "lead_ms": model_profile_of(self).talk_lead_ms,
             "spk_eligible_ts": None,  # bridge: first time SPEAKERSTART is eligible
             "stop": False,
         }

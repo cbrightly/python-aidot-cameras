@@ -8,6 +8,7 @@ preserving extraction; re-exported from client.py.
 import asyncio
 import logging
 import threading
+import time
 from typing import Callable, Optional
 
 from .constants import (
@@ -60,10 +61,16 @@ def _end_talk(state: dict, provider=None) -> None:
     The SPEAKERSTART delay is re-armed: left set, the next talk's command
     would be due at once, and the camera ignores one sent before its audio
     path is ready.
+
+    A camera that was sent silence ahead (``lead_ms``) has as much sound still
+    to play, and closing the speaker switches its echo canceller off at once.
+    So it is closed that much later, with silence until then.
     """
     with _TALK_STATE_LOCK:
         if provider is not None and state.get("provider") is not provider:
             return
+        if state.get("want_speaker") and state.get("speaker_open"):
+            state["speaker_stop_ts"] = time.time() + state.get("lead_ms", 0) / 1000
         state["provider"] = None
         state["want_speaker"] = False
         state["spk_eligible_ts"] = None
@@ -355,6 +362,7 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
                 state["stop"] = False
                 state["spk_eligible_ts"] = 0.0 if at_once else None
                 state.pop("resend", None)
+                state.pop("speaker_stop_ts", None)
                 state["want_speaker"] = True
             if self._talk_thread is None or not self._talk_thread.is_alive():
                 self._talk_thread = threading.Thread(
@@ -721,7 +729,9 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             self._talk_state["want_speaker"] = False
             self._talk_state["spk_eligible_ts"] = None
             if self._talk_state.get("speaker_on"):
-                for _ in range(40):  # up to ~0.8s (> bridge select tick)
+                # Up to ~0.8s (> bridge select tick), and the silence a talk
+                # that has just ended still sends.
+                for _ in range(40 + self._talk_state.get("lead_ms", 0) // 20):
                     if not self._talk_state.get("speaker_on"):
                         break
                     await asyncio.sleep(0.02)
@@ -886,6 +896,10 @@ def _run_sdes_talk_pump(state: dict) -> None:
     their player.  Between talks they drop whatever arrives (the firmware of all
     three models), and the vendor's app sends nothing then.
     A session nobody talks through sends nothing, as before.
+    A camera whose profile has a ``talk_lead_ms`` (``state['lead_ms']``) gets
+    that much silence at once when its speaker has opened, so that its player
+    has it in reserve; a tick that comes late is then made up for, or the
+    reserve would shrink by each.
     ``AIDOT_SDES_TALK_FILL=0`` restores the old stream: packets only while a
     talk has audio.
     """
@@ -907,7 +921,27 @@ def _run_sdes_talk_pump(state: dict) -> None:
     _silence = pcm_to_alaw(b"\x00" * TALK_PCM_FRAME_BYTES)
     # True once a packet has gone out: from then on every tick sends one.
     _flowing = False
-    _next = _t.time()
+    _lead = state.get("lead_ms", 0)
+    _ahead = 0  # silent packets still to be sent ahead of this talk
+    _was_open = False
+
+    def _emit(_alaw):
+        nonlocal _seq, _ts
+        _hdr = _st.pack("!BBHII", 0x80, 8, _seq, _ts, int(state["ssrc"]))
+        try:
+            _wire = _tx.protect(_hdr + _alaw)
+            if _send is not None:
+                _send(_wire)
+            else:
+                _sock.sendto(_wire, _src)
+        except Exception:
+            _LOGGER.debug(
+                "swallowed exception in %s", "_run_sdes_talk_pump", exc_info=True
+            )
+        _seq = (_seq + 1) & 0xFFFF
+        _ts = (_ts + len(_alaw)) & 0xFFFFFFFF
+
+    _next = _t.monotonic()
     while not state.get("stop"):
         _provider = state.get("provider")
         _src = state.get("src")
@@ -915,11 +949,15 @@ def _run_sdes_talk_pump(state: dict) -> None:
         # Read after src: the bridge stores the sender first.
         _send = state.get("send")
         # A talk's audio goes out only once the camera has answered that its
-        # speaker is open: it drops what comes before.  SPEAKERSTART/STOP are sent on the
-        # bridge thread to keep all SCTP DATA on one thread; audio is plain
-        # SRTP on the media socket (no shared SCTP state) so it is safe to
-        # send from here.
-        _talking = _provider is not None and bool(state.get("speaker_open"))
+        # speaker is open: it drops what comes before.  SPEAKERSTART/STOP are
+        # sent on the bridge thread to keep all SCTP DATA on one thread; audio
+        # is plain SRTP on the media socket (no shared SCTP state) so it is
+        # safe to send from here.
+        _open = bool(state.get("speaker_open"))
+        if _open and not _was_open:
+            _ahead = -(-_lead // 20)
+        _was_open = _open
+        _talking = _provider is not None and _open
         if _src is not None and _sock is not None and (_talking or _flowing):
             if _tx is None:
                 try:
@@ -933,6 +971,11 @@ def _run_sdes_talk_pump(state: dict) -> None:
                     _tx = _pls.Session(policy=_pol)
                 except Exception:
                     return
+            if _ahead:
+                for _ in range(_ahead):
+                    _emit(_silence)
+                _ahead = 0
+                _next = _t.monotonic()
             _alaw = _silence if _fill else b""
             if _talking:
                 try:
@@ -944,39 +987,18 @@ def _run_sdes_talk_pump(state: dict) -> None:
                 else:
                     _alaw = pcm_to_alaw(_pcm) or _alaw
             if _alaw:
-                _hdr = _st.pack(
-                    "!BBHII",
-                    0x80,
-                    8,
-                    _seq & 0xFFFF,
-                    _ts & 0xFFFFFFFF,
-                    int(state["ssrc"]),
-                )
-                try:
-                    _wire = _tx.protect(_hdr + _alaw)
-                    if _send is not None:
-                        _send(_wire)
-                    else:
-                        _sock.sendto(_wire, _src)
-                except Exception:
-                    _LOGGER.debug(
-                        "swallowed exception in %s",
-                        "_run_sdes_talk_pump",
-                        exc_info=True,
-                    )
+                _emit(_alaw)
                 _flowing = _fill
-                _seq = (_seq + 1) & 0xFFFF
-                _ts = (_ts + len(_alaw)) & 0xFFFFFFFF
             # Hold 20 ms pacing for the audio cadence.
             _next += 0.02
-            _d = _next - _t.time()
+            _d = _next - _t.monotonic()
             if _d > 0:
                 _t.sleep(_d)
-            else:
-                _next = _t.time()
+            elif -_d * 1000 >= _lead:
+                _next = _t.monotonic()
         else:
             # Idle (no talk yet on this session, or no address to send to):
             # tick slowly so the thread does not busy-spin for the whole
-            # session lifetime.
-            _t.sleep(SDES_TALK_PUMP_IDLE_TICK)
-            _next = _t.time()
+            # session lifetime.  A talk that is opening is about to be heard.
+            _t.sleep(0.02 if state.get("want_speaker") else SDES_TALK_PUMP_IDLE_TICK)
+            _next = _t.monotonic()
