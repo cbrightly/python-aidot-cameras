@@ -7106,8 +7106,8 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
             _lp_code_sdes = int(_lp_resp_sdes.get("code", 200))
             _lp_on_sdes = int(_lp_resp_sdes.get("livePlay", 1))
             # Only an explicit livePlay=0 is an unambiguous refusal (fast-fail).
-            # Numeric codes (e.g. -50019 "not ready" on a waking battery cam)
-            # are transient - the camera recovers and streams - so log and
+            # Numeric codes are not: -50019 only says that no offer has come
+            # yet (_LIVE_PLAY_NOT_READY), and the camera streams - so log and
             # proceed rather than abort on a code we can't classify as terminal
             # (genuine terminal rejects are still caught on the webrtcResp ack).
             if _lp_on_sdes == 0:
@@ -7119,7 +7119,7 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
             elif _lp_code_sdes not in (0, 200):
                 ps._status(
                     f"livePlayResp: non-OK code {_lp_code_sdes}"
-                    f"{' (not ready, transient)' if _lp_code_sdes == _LIVE_PLAY_NOT_READY else ''}"
+                    f"{' (no offer yet, as expected)' if _lp_code_sdes == _LIVE_PLAY_NOT_READY else ''}"
                     " - proceeding"
                 )
         except TimeoutError:

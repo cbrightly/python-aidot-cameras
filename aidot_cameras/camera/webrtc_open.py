@@ -1429,11 +1429,8 @@ def dtls_on_dc_open(
         # Periodic keepalive loop:
         # - HEARTBEAT (5156) every 10 s: prevents camera's ~22 s
         #   DTLS watchdog (the app's 10 s Timer, KVSWebRTCChannel$9.smali:456-459).
-        # - AUDIOSTART (768) every 10 s: prevents camera's ~25 s
-        #   audio watchdog.  Camera negotiates audio as sendrecv;
-        #   aiortc's sender emits RTCP SR with packet_count=0, which
-        #   the camera reads as "viewer not sending audio -> stop
-        #   sending audio".  Periodic AUDIOSTART keeps audio alive.
+        # - AUDIOSTART (768) every 10 s: does nothing on an A000088, see
+        #   send_avio_audiostart. Harmless, and left as it is.
         async def _heartbeat_loop() -> None:
             try:
                 while True:
@@ -1472,6 +1469,16 @@ def _verified_dtls_fingerprint(cam_cert, pinned_fp: str, cert_fp_fn) -> Optional
             f"DTLS fingerprint mismatch: camera presented {real_fp}, pinned {pinned_fp}"
         )
     return real_fp
+
+
+#: Added to "no answer" on a DTLS open. rtc_offer_handle of the A000088
+#: (V1.05.09 0x70260b8a, V2.00.01 the same) returns without an answer or an
+#: error in these cases, so the silence has a reason that can be looked at. The
+#: clock: an offer stamped earlier than the one of our session still running.
+_SILENT_REFUSALS = (
+    " (a camera that is switched off, that is set to H.265 only, or that has"
+    " seen a later time from this host does not answer at all)"
+)
 
 
 async def _keyframe_prompter(
@@ -2296,8 +2303,8 @@ async def _dtls_open_mqtt_asyncio_bridge(self, ps: _DtlsOpenState) -> None:
     ps.liveplay_resp_fut = ps.loop.create_future()  # set on livePlayResp
     # Per-open record of the camera's livePlayResp code, kept even when nobody
     # waits for the future.  sdes_fast_liveplay is ON by default, so the SDES
-    # path skips the livePlayResp wait entirely - which meant the one signal a
-    # waking battery camera sends about its own readiness (-50019) was
+    # path skips the livePlayResp wait entirely - which meant the one signal by
+    # which a battery camera shows that it is awake (-50019) was
     # discarded on exactly the cameras that emit it.  Recorded here, read after
     # the fact by _live_play_not_ready to classify a session that delivered no
     # media.  Cleared per open so a stale code can't misclassify a later one.
@@ -2632,7 +2639,7 @@ async def _dtls_open_wake_and_liveplay(self, ps: _DtlsOpenState) -> None:
                 elif _lp_code2 not in (0, 200):
                     ps._status(
                         f"livePlayResp: non-OK code {_lp_code2}"
-                        f"{' (not ready, transient)' if _lp_code2 == _LIVE_PLAY_NOT_READY else ''}"
+                        f"{' (no offer yet, as expected)' if _lp_code2 == _LIVE_PLAY_NOT_READY else ''}"
                         " - proceeding"
                     )
             except RuntimeError:
@@ -3143,15 +3150,14 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
             )
 
     def _send_avio_audiostart(_dc_ref) -> None:
-        # IOTYPE_USER_IPCAM_AUDIOSTART (768).
-        # The camera negotiates audio as sendrecv.  aiortc's RTCRtpSender
-        # sends RTCP SR with packet_count=0 (no track), which tells the
-        # camera we said sendrecv but are sending nothing.  After ~25 s
-        # the camera interprets this as "viewer not receiving audio" and
-        # stops its own audio RTP stream, even though DTLS/video continue.
-        # Sending AUDIOSTART explicitly tells the camera to keep audio
-        # streaming regardless of our send state.  8-byte payload of zeros
-        # matches the TUTK IOTC path usage in a.java:1126.
+        # IOTYPE_USER_IPCAM_AUDIOSTART (768), a command of the older TUTK
+        # path (a.java:1126, 8 zero bytes). It was added to keep the camera's
+        # audio from stopping after ~25 s. The A000088, the one DTLS model,
+        # has no case for it: its data channel handler
+        # (lds_process_dataChannel, V1.05.09 0x7025e904) drops every command
+        # below 0x318 unread. Whatever keeps the audio running, it is not
+        # this. It is still sent, since it does no harm and leaving it out
+        # has not been tried on a camera.
         try:
             # The app numbers control commands from the dSeq counter.
             dtls_send_avio(
@@ -3861,6 +3867,7 @@ async def _dtls_open_offer_and_answer(self, ps: _DtlsOpenState) -> None:
         await ps._abort_open()
         raise AidotNoWebrtcAnswer(
             f"async_open_webrtc_stream: no webrtcResp received within {ps.timeout}s"
+            + _SILENT_REFUSALS
         )
 
     # Stored webrtcResp + ICE candidate payloads for reconnect re-send.

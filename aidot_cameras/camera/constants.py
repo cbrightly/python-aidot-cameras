@@ -220,11 +220,15 @@ _PTZ_DIR_CODES: dict = {
 _STREAM_QUALITY: dict = {"hd": 1, "sd": 5, "auto": 16}  # MAX / MIDDLE / the app's Auto
 
 
-# livePlayResp code for "not ready": the camera accepted the request but cannot
-# stream yet (a battery camera still waking).  Explicitly NOT a refusal - mains
-# cameras emit it too and recover via ICE - so no path aborts an open on it.  It
-# is only read after the fact, to tell a waking camera apart from a generically
-# failed session when choosing a retry delay (see _live_play_not_ready).
+# livePlayResp code for "no session under that peer id" (A001513 V3.01.03,
+# webrtc_event_handle_liveplay 0x7ad6ac; the A001064 has the same function).
+# We send livePlayReq ahead of the offer, under a new peer id, so every SDES
+# camera that is awake answers it this way, on every open. It is NOT a refusal,
+# and not "still waking", which it was long taken for and which gave the name:
+# it proves that the camera is awake and hears us. A sleeping one is silent. The
+# A000088 sends nothing in this case. No path aborts an open on it. It is only
+# read after the fact: a battery camera that gave it and then sent no media is
+# there, so the next open need not wait long (see _live_play_not_ready).
 _LIVE_PLAY_NOT_READY = -50019
 
 

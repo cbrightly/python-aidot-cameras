@@ -69,6 +69,13 @@ tested without a camera; no talk has been played with it yet.
 - `async_get_sd_thumbnails` with more than 20 recordings got no picture at all: a camera
   does not answer a request for more. The library now asks for 20 at a time.
 
+### Changed
+- `AidotNoWebrtcAnswer` on an M3 Pro (A000088) names the reasons for which that camera
+  does not answer at all: switched off, set to H.265 only, or this host's clock went back.
+- `livePlayResp -50019` is no longer called "not ready" or "waking" in logs and docs: it
+  says that the camera is awake and has no offer yet. Nothing else changes.
+- The docs say that a paused card recording makes up for the pause in a rush.
+
 ## [1.9.1]
 
 **What you will notice:** a stop ends a held pan at once, and an M3 Pro (A000088) no longer

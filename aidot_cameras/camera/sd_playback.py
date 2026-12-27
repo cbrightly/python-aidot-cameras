@@ -1366,7 +1366,15 @@ class _PlaybackControls:
         return await self._sd_control(PLAY_PAUSE)
 
     async def async_sd_resume(self):
-        """Resume a paused recording (PLAY_RESUME)."""
+        """Resume a paused recording (PLAY_RESUME).
+
+        The camera makes up for the pause: it sends as many seconds of the
+        recording as the pause lasted without pacing them, then goes on at
+        normal speed. Whoever shows the media live gets that rush. A seek to
+        the second it paused at resumes without it, but starts at the keyframe
+        before that second. Read in the A001513's firmware (V3.01.03); the
+        other two models have the same code or text.
+        """
         return await self._sd_control(PLAY_RESUME)
 
     async def async_sd_seek(self, offset_s: float):

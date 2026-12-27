@@ -97,7 +97,8 @@ END_NO_MEDIA = "no_media"
 END_WRONG_CODEC = "wrong_codec"
 #: The camera refused the stream: it has no free session.
 END_BUSY = "busy"
-#: The camera answered that it is not ready yet (waking, encoder cold).
+#: The camera answered but sent no media, and is tried again soon: a battery
+#: camera that was there (livePlayResp -50019), or an answer without media.
 END_NOT_READY = "not_ready"
 #: The camera's DTLS certificate did not match its pin; the handshake was
 #: refused (see ``CameraDeviceClient.forget_dtls_pin``).

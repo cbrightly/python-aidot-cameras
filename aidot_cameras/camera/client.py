@@ -3493,14 +3493,14 @@ async def _sdes_keepalive_after_session(
         # that streamed fine and then ended (battery teardown, consumer
         # gone) is a normal lifecycle event and resets to the base interval.
         # Exception: a battery camera that answered -50019 and then sent
-        # nothing was still waking, not degraded - retry it fast instead.
+        # nothing is awake and hears us - retry it fast, before it sleeps.
         ps._not_ready_burst = self._next_not_ready_burst(_healthy, ps._not_ready_burst)
         _delay, _fast_retry = self._not_ready_retry_delay(
             ps._not_ready_burst, burst_max=_SDES_RETRY_BURST_MAX
         )
         if _fast_retry:
             _LOGGER.info(
-                "SDES %s: camera not ready (waking, livePlayResp %d) and "
+                "SDES %s: camera is awake (livePlayResp %d) but "
                 "sent no media - fast retry in %.0fs [%d/%d]",
                 self.device_id,
                 _LIVE_PLAY_NOT_READY,
@@ -3929,15 +3929,15 @@ class CameraMixin(
             )
 
     def _live_play_not_ready(self) -> bool:
-        """Did this open's livePlayResp say the camera is not ready to stream?
+        """Did this open's livePlayResp carry ``-50019``?
 
-        ``-50019`` is NOT a refusal on its own - a camera emits it and then
-        recovers via ICE, which is why 0.12.15 stopped treating it as fatal and
-        why nothing here aborts an open on it.  Its value is post-hoc: pair it
-        with "the session then delivered no media" and you have a waking battery
-        camera that was not ready yet, as distinct from a generic failure.  Only
-        the retry delay keys on it (see the SDES keepalive loop) - never the
-        decision to proceed.
+        It means "no session under that peer id", which is so whenever the
+        request goes ahead of the offer, as ours does (``_LIVE_PLAY_NOT_READY``).
+        It is no refusal, and nothing here aborts an open on it. What it says is
+        that the camera is awake and hears us. With "the session then delivered
+        no media" that makes an open worth repeating soon, as distinct from one
+        nobody answered. Only the retry delay keys on it (see the SDES keepalive
+        loop) - never the decision to proceed.
         """
         return getattr(self, "_last_live_play_code", None) == _LIVE_PLAY_NOT_READY
 
@@ -7993,11 +7993,11 @@ class CameraMixin(
         ps._no_media_streak = 0
         ps._pacer = ReconnectPacer(_MIN_DELAY, _MAX_DELAY)
 
-        # Wake-readiness retries.  A battery camera that answers livePlayResp with
-        # -50019 and then sends no media was not refusing - it had not finished
-        # waking.  The pacer cannot tell that apart from a degraded camera, so it
-        # escalated the backoff (10s -> 300s) on a camera that would have been
-        # ready seconds later; under a consumer that re-opens per view, that is the
+        # Quick retries.  A battery camera that answers livePlayResp with
+        # -50019 and then sends no media was not refusing: it is awake and has
+        # heard us (_LIVE_PLAY_NOT_READY).  The pacer cannot tell that apart from a
+        # degraded camera, so it escalated the backoff (10s -> 300s) on a camera
+        # that a second open seconds later would have reached; under a consumer that re-opens per view, that is the
         # difference between a slow first frame and a live view that never fills
         # in.  Give it a bounded fast burst (_not_ready_retry_delay), then fall
         # back to the pacer so a persistently-cold camera is still not hammered.  Bounded to
@@ -8455,8 +8455,8 @@ class CameraMixin(
         session negotiates, the bridge binds, and no video RTP ever arrives.  It
         is also made for battery cameras ONLY, so the set of cameras it can
         affect is exactly the set it is known to break.  It was added to cure a
-        ``-50019`` ("not ready") livePlayResp, which 0.12.15 established is
-        benign - mains cameras emit it too and recover via ICE.
+        ``-50019`` livePlayResp, which is what every awake SDES camera
+        answers to a request ahead of the offer and needs no cure.
 
         0.12.15 turned it off by default but left the option/env able to turn it
         back on, which is a foot-gun aimed at one foot: a consumer that surfaces
@@ -8658,9 +8658,9 @@ class CameraMixin(
 
         Counts up only while a BATTERY camera keeps answering ``-50019`` and then
         delivering no media; any other outcome resets it to 0.  Scoped to battery
-        cameras because they are the only ones with a wake-readiness state - on a
-        mains camera ``-50019`` is transient noise and the pacer's judgement
-        (something is degraded) is the right one.
+        cameras, which go back to sleep if the next open waits. A mains camera
+        answers ``-50019`` on every open, so there it says nothing, and the
+        pacer's judgement (something is degraded) is the right one.
         """
         if healthy or not self.is_battery_camera:
             return 0

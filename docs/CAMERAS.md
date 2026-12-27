@@ -54,8 +54,8 @@ never loses its LAN-direct optimizations.
 
 The official app's `KVSPreConnectStrategy.fetchKvsParams` POSTs to
 `/api/ipc/liveStream/liveStreamParam` before signaling. It was added here to cure
-a `-50019` ("not ready") `livePlayResp` from waking battery cameras - but `-50019`
-is benign (mains cameras emit it too and recover via ICE), and the call's real
+a `-50019` `livePlayResp` from battery cameras - but `-50019` is what every awake
+SDES camera answers to a request ahead of the offer (see below), and the call's real
 effect is to provision the camera's session toward **AWS KVS**, which is not the
 transport this library uses. The camera then sends its media to KVS: the session
 negotiates, the SDES bridge binds, and no video RTP ever arrives. Validated live
@@ -139,9 +139,12 @@ don't have to be re-discovered):
   only. In two days of one installation's log (189 opens on the three models)
   no `webrtcResp` was taken with a peer id other than the open's own.
 - **Reject codes:** `livePlay=0` is an unambiguous refusal - fast-fail on it.
-  Other non-OK `code` values are **transient and recoverable**, most importantly
-  `-50019` ("not ready"), which battery cameras emit routinely and recover from
-  via ICE; treat these as transient and proceed rather than aborting. A camera
+  Go on after any other non-OK `code`, most importantly `-50019`. It means "no
+  session under that peer id", and not, as this file used to say, that the camera
+  is still waking. The library sends `livePlayReq` ahead of the offer, as the app
+  does, so an SDES camera answers it with `-50019` on every open. It proves the
+  camera awake and listening; no `livePlayResp` at all is the sign of one asleep.
+  An A000088 sends nothing in this case. A camera
   already at its viewer limit returns a terminal ack (`-50002` / `-50015`) -
   see the busy handling below.
 - **A001064 PTZ keeps the livePlay waits:** it must be armed before our
@@ -326,9 +329,17 @@ what can wedge its DTLS stack.
 
 If a camera is already serving its maximum number of viewers it returns a
 terminal ack (`-50002` / `-50015`); the open raises `AidotCameraBusy` rather
-than retrying at once. The DTLS serve loop then retries after a flat
+than retrying at once. An A000088 also gives `-50002` when it has no memory left
+for a session, which only time or a restart cures; `-50010` means that it was given
+no ICE server. The DTLS serve loop then retries after a flat
 `AIDOT_BUSY_RETRY_S` (45 s) that leaves its backoff alone, and the SDES keepalive after
 `AIDOT_BUSY_BACKOFF_S` (20 s), so the camera can release the sessions it holds.
+
+**No answer at all** is a refusal too, on an A000088 (V1.05.09 and V2.00.01). It drops
+an offer without a word when it is switched off (`TurnOnOff`), when it is set to encode
+H.265 only, when the offer carries an earlier time than that of a session of ours still
+running (this host's clock went back), and when it is a repeat under the peer id of a
+running session. `AidotNoWebrtcAnswer` names the first three.
 
 A busy keepalive that nobody here is watching stops instead of retrying. The
 camera's viewers are all taken by something else (the AiDot app, an Alexa
@@ -1108,6 +1119,12 @@ four of five tries; in the fifth the camera answered it and sent nothing
 until the next seek. A reply is not proof the media moved: a caller that can
 see the media (``media_stats()`` on SDES) and finds it still idle can seek to
 where it paused.
+
+A resumed recording comes in a rush at first. The camera counts the pause as time it
+owes, and sends that many seconds of the clip without pacing them: after a pause of
+20 s, 20 s of recording within a few. Only a start or a seek clears the debt. For a
+live view of a playback, seek to the second it paused at instead of resuming; it goes
+on from the keyframe before that. Read in the A001513's firmware and not yet measured.
 
 **The whole clip is served, from its first frame.** Two things had cut the
 opening seconds, both now off for playback only: the serve is launched on the

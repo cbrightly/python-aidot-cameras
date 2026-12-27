@@ -22,7 +22,7 @@ Messages the app's IPC service sends or handles, by method name.
 
 | Method | Direction | Purpose | Status |
 |---|---|---|---|
-| `livePlayReq` / `livePlayResp` | app -> camera | arm the camera's WebRTC subsystem before the offer; `-50019` = not ready (waking) | yes |
+| `livePlayReq` / `livePlayResp` | app -> camera | sent ahead of the offer; `-50019` = no session under that peer id yet, the usual answer of an awake SDES camera | yes |
 | `webrtcReq` / `webrtcResp` | app <-> camera | SDP offer and answer | yes |
 | `iceCandidateReq` | both | trickled ICE candidates | yes |
 | `getIceConfigReq` / `Resp` | app -> cloud | STUN/TURN servers | yes |
@@ -52,7 +52,7 @@ Hex is the TUTK IOTYPE; the struct is TUTK's unless noted.
 | Command | Hex | Purpose | Status |
 |---|---|---|---|
 | `SESSION_MODE` (LIVING / SD / IDLE) | `0x1500` | select live vs card playback vs idle on the session | yes (live and SD playback) |
-| `START` / `AUDIOSTART` / `AUDIOSTOP` | `0x1ff`, `0x300`, `0x301` | start video / audio on TUTK; the WebRTC path negotiates these in SDP | yes where needed (SDES path) |
+| `START` / `AUDIOSTART` / `AUDIOSTOP` | `0x1ff`, `0x300`, `0x301` | start video / audio on TUTK; the WebRTC path negotiates these in SDP; an A000088 ignores all three on its data channel | `AUDIOSTART` only, on DTLS, without effect |
 | `SETSTREAMCTRL` | `0x320` | quality: 1 = HD, 5 = SD, 16 = Auto | yes (`hd`, `sd`, `auto`); the camera records it as `StreamType`, the encode does not change (APP-PARITY-STATUS.md) |
 | `GETSTREAMCTRL` | `0x322` | read the quality back | yes (instrument only) |
 | `SPEAKERSTART` / `SPEAKERSTOP` | `0x350`, `0x351` | two-way audio | yes |
