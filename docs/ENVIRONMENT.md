@@ -56,7 +56,7 @@ its full reason beside the variable in `settings.py`.
 | `AIDOT_SDES_PLI_GAPS` | 0.10.0 | deprecated | Deprecated in 1.6.0: accepted and ignored. `0,1.5,2,3` used to restore the start-up burst. |
 | `AIDOT_SDES_PLI_S` | 1.5.9 | deprecated | Deprecated in 1.6.0: accepted and ignored. `30` used to restore the periodic request. |
 | `AIDOT_SDES_STALL_PLI` | 1.5.9 | deprecated | Deprecated in 1.6.0: accepted and ignored. `1` used to restore the request as media resumes. |
-| `AIDOT_SDES_STALL_NUDGE` | 1.0.0b32 | deprecated | Deprecated in 1.6.0: accepted and ignored. `0` used to stop the mid-session nudge; `AIDOT_SDES_STALL_NUDGE_AFTER_S` stays. |
+| `AIDOT_SDES_STALL_NUDGE` | 1.0.0b32 | deprecated | Deprecated in 1.6.0: accepted and ignored. `0` used to stop the mid-session nudge, which is gone. |
 | `AIDOT_SERVE_ARRIVAL_TS` | 1.0.0rc19 | deprecated | Deprecated in 1.6.0: accepted and ignored. `0` used to trust the camera's RTP clock. |
 
 ## Settings given to the client
@@ -146,8 +146,8 @@ out of the box.
 | `AIDOT_SDES_STALL_PLI` | escape hatch | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. As `AIDOT_GOP_PLI_S`. | - |
 | `AIDOT_SDES_LOSS_PLI` | experiment | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. As `AIDOT_GOP_PLI_S`. | - |
 | `AIDOT_PUBLISH_DROP_DAMAGED` | experiment | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. Damaged video is forwarded. Held back until the next keyframe (compared 2026-12-05 on an A001513 with a bad link), it left almost nothing to see: 9 to 37 frames of a 30-45 s view in four of the runs, where the same camera otherwise showed 390 to 490. | - |
-| `AIDOT_SDES_STALL_NUDGE` | escape hatch | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. The mid-session nudge is always on: when an SDES camera's media stops with no teardown signal, the message that starts media is sent again a few times before the session is given up. `AIDOT_SDES_STALL_NUDGE_AFTER_S` moves it. | - |
-| `AIDOT_SDES_STALL_NUDGE_AFTER_S` | tuning | Seconds without media before the nudge fires. | `2.5` |
+| `AIDOT_SDES_STALL_NUDGE` | escape hatch | Deprecated in 1.6.0, ignored; a warning is logged once when it is set. There is no mid-session nudge any more: when an SDES camera's media stopped, the message that starts media used to be sent again up to three times, but a camera ignores it once it is playing. A stop of more than 2.5 s in a live view is logged, and so is the media coming back. | - |
+| `AIDOT_SDES_STALL_NUDGE_AFTER_S` | tuning | Deprecated, ignored; a warning is logged once when it is set. As `AIDOT_SDES_STALL_NUDGE`. | - |
 | `AIDOT_SDES_AUDIO_GAIN_DB` | tuning | Trim (dB) on an SDES camera's served audio. On the direct publish (the default since 1.0.0rc44) it is an offset applied after the level normalizer below, so `0` serves the camera at the same loudness as an A000088; the per-camera `sdes_audio_gain_db` option sets it the same way. On the ffmpeg serve it is applied to the camera's raw A-law with no normalizer and defaults to `-8`. | `0` direct publish, `-8` ffmpeg serve |
 | `AIDOT_AUDIO_TARGET_DBFS` | tuning | Target loudness (dBFS) of the level normalizer every served path runs on the camera's audio: both direct publishers (DTLS always; SDES since the release after 1.0.0rc51) and, since the release after 1.0.0rc54, the PyAV mux behind the ffmpeg serve, which used to run its own copy of the same algorithm. | `-15` |
 | `AIDOT_AUDIO_MAXGAIN_DB` | tuning | Most the normalizer may lift the camera's audio (dB). | `30` |

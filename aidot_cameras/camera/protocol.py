@@ -429,9 +429,9 @@ def sdes_ice_teardown(
     indications and the media all stop in the same instant.  A session that
     survives the cliff keeps all three going.
 
-    Media stopping ALONE can be a pause the camera recovers from - that is what
-    the LIVING nudges are for.  Media stopping AND the STUN answers stopping is
-    the transport being gone, and only a reopen can help.  Acting on that
+    Media stopping ALONE can be a pause the camera recovers from.  Media
+    stopping AND the STUN answers stopping is the transport being gone, and
+    only a reopen can help.  Acting on that
     directly saves the ~30 s the media watchdog otherwise spends finding out.
 
     Fails safe: either clock unstarted (0.0) returns False, so a session that

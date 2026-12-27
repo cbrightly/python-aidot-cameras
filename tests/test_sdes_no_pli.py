@@ -90,9 +90,10 @@ def _feedback(rtcp_rx, datagrams):
     return out
 
 
-def _run(monkeypatch, env, *, seconds=1.2, session_mode=1, gap_at=None):
+def _run(monkeypatch, env, *, seconds=1.2, session_mode=1, gap_at=None, pause=None):
     """Feed the real bridge ``seconds`` of video, one packet every 20 ms, and
-    return (bridge, feedback the camera received, status lines)."""
+    return (bridge, feedback the camera received, status lines). ``pause`` is
+    (packet number, seconds): the camera is silent that long before it."""
     for name in _RETIRED:
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
@@ -158,6 +159,8 @@ def _run(monkeypatch, env, *, seconds=1.2, session_mode=1, gap_at=None):
         for i in range(n):
             if gap_at is not None and i == gap_at:
                 seq += 1  # one packet lost on the air
+            if pause is not None and i == pause[0]:
+                time.sleep(pause[1])
             camera.sendto(
                 tx.protect(_rtp(seq, ts=90_000 + i * 1800, ssrc=_VIDEO_SSRC)), dest
             )

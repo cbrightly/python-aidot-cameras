@@ -10,9 +10,8 @@ indications, and stops media all in the same instant. A session that survives
 the cliff keeps all three running.
 
 That distinction is worth acting on. Media stopping ALONE can be a pause the
-camera recovers from, which is what the LIVING nudges are for. Media stopping
-AND the STUN answers stopping is the transport being gone, and no nudge can
-bring it back - only a reopen. Today the watchdog waits 30 s to find that out;
+camera recovers from. Media stopping AND the STUN answers stopping is the
+transport being gone, and only a reopen can bring it back. Today the watchdog waits 30 s to find that out;
 the outage per cliff is about 38 s, every ~2 minutes, all day.
 
 Both clocks must be live or this must say nothing: a session that never carried
@@ -34,7 +33,7 @@ class TestQuiet:
         )
 
     def test_media_gap_alone_is_not_a_teardown(self):
-        """A media pause with STUN still answered is what the nudges are for."""
+        """A camera can recover from a media pause with STUN still answered."""
         assert (
             sdes_ice_teardown(last_media=100.0, last_ice_answer=109.0, now=110.0)
             is False

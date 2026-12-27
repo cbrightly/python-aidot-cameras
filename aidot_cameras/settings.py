@@ -732,13 +732,22 @@ KNOBS: "dict[str, Knob]" = _registry(
         None,
         "str",
         deprecated=(
-            "the nudge is always on; a large AIDOT_SDES_STALL_NUDGE_AFTER_S puts it"
-            " out of reach"
+            "nothing is sent into a stall any more: a camera ignores it once it"
+            " is playing"
         ),
         tier=ESCAPE_HATCH,
         since="1.0.0b32",
     ),
-    Knob("AIDOT_SDES_STALL_NUDGE_AFTER_S", 2.5, "float", tier=TUNING),
+    Knob(
+        "AIDOT_SDES_STALL_NUDGE_AFTER_S",
+        None,
+        "str",
+        deprecated=(
+            "nothing is sent into a stall any more: a camera ignores it once it"
+            " is playing"
+        ),
+        tier=TUNING,
+    ),
     Knob("AIDOT_SDES_AUDIO_GAIN_DB", -8.0, "float", tier=TUNING),
     Knob("AIDOT_AUDIO_TARGET_DBFS", -15.0, "float", tier=TUNING),
     Knob("AIDOT_AUDIO_MAXGAIN_DB", 30.0, "float", tier=TUNING),

@@ -10,7 +10,6 @@ breaks the client<->sdes_open cycle).  CameraMixin inherits this mixin, so
 import asyncio
 import collections
 import functools
-import itertools
 import hashlib as _hashlib_mod
 import logging
 import os
@@ -3432,103 +3431,8 @@ def _classify_ffmpeg_exit(rc: int, teardown_requested: bool) -> int:
     return logging.WARNING
 
 
-#: How long media must be silent before the mid-session stall nudge
-#: (_stall_nudge_due).
-_STALL_NUDGE_AFTER_S = settings.read("AIDOT_SDES_STALL_NUDGE_AFTER_S")
-
-
-def _stall_nudge_due(
-    *,
-    silence_s: float,
-    nudges_sent: int,
-    since_last_nudge_s: float,
-    stall_after_s: float = 2.5,
-    max_nudges: int = 3,
-    interval_s: float = 2.0,
-) -> bool:
-    """Whether the bridge should re-send AVIO LIVING for a mid-session stall.
-
-    The A001064 episodically stops transmitting mid-session with no teardown
-    signal; every reopen afterwards succeeds immediately, so the camera is
-    awake and answering handshakes seconds after it stopped (measured
-    2026-08-24/25).  LIVING is the message that starts media on a fresh
-    session, so re-sending it on the live session is the cheapest possible
-    revive attempt.  Bounded (a few sends, spaced out) so a camera that is
-    truly asleep or out of range is not spammed - the serve's input timeout
-    and the keepalive reopen remain the unchanged fallback.  Pure function so
-    the policy is unit-testable without a live bridge.
-    """
-    if silence_s <= stall_after_s:
-        return False
-    if nudges_sent >= max_nudges:
-        return False
-    return since_last_nudge_s >= interval_s
-
-
-#: Every SDES bridge running, per camera, as ``(open number, media progress)``;
-#: see _superseded_by_newer_open. A bridge registers when it starts and is
-#: removed when it ends, so the lists only ever hold sessions still open.
-_OPEN_SESSIONS: "dict[str, list[tuple[int, list]]]" = {}
-_OPEN_SESSIONS_LOCK = threading.Lock()
-_OPEN_NUMBERS = itertools.count(1)
-
-
-def _register_open(device_id: str, media_progress: list) -> int:
-    """Record a starting SDES bridge for ``device_id``; its open number."""
-    number = next(_OPEN_NUMBERS)
-    with _OPEN_SESSIONS_LOCK:
-        _OPEN_SESSIONS.setdefault(str(device_id), []).append((number, media_progress))
-    return number
-
-
-def _unregister_open(device_id: str, number: int) -> None:
-    """Forget a bridge that has ended."""
-    with _OPEN_SESSIONS_LOCK:
-        opens = _OPEN_SESSIONS.get(str(device_id))
-        if opens is None:
-            return
-        opens[:] = [o for o in opens if o[0] != number]
-        if not opens:
-            del _OPEN_SESSIONS[str(device_id)]
-
-
-def _superseded_by_newer_open(
-    device_id: str, number: int, media_progress: list
-) -> bool:
-    """Whether a newer open on the same camera has had media more recently
-    than this session: the camera has moved its stream there.
-
-    Measured in a live validation run (2026-12-03): the feature probe's
-    snapshot opened a second SDES session on a camera whose stream session
-    was still open, the camera sent its media to the new one, and the stream's
-    bridge took the silence for a stall and sent three LIVING nudges - pulling
-    against the snapshot - on all three SDES cameras. A newer open that has
-    had no media yet does not count: then nothing has taken the stream, and a
-    stall is a stall.
-    """
-    with _OPEN_SESSIONS_LOCK:
-        opens = list(_OPEN_SESSIONS.get(str(device_id), ()))
-    mine = media_progress[0]
-    return any(n > number and progress[0] > mine for n, progress in opens)
-
-
-def _stays_superseded(
-    was_superseded: bool, device_id: str, number: int, media_progress: list
-) -> bool:
-    """Whether a session is superseded now: once superseded, always.
-
-    _superseded_by_newer_open only sees opens that are still registered, so
-    the moment the newer open ended, the older session stopped counting as
-    superseded and went back to nudging. Seen in live runs after 1.5.1: the
-    stream session sent about three LIVING nudges after the snapshot that had
-    taken its media closed. The camera had already moved on; those nudges
-    could only pull against whatever came next. So a session that has been
-    superseded once stays so for the rest of its life, and the serve's input
-    timeout and the keepalive reopen handle it as before.
-    """
-    if was_superseded:
-        return True
-    return _superseded_by_newer_open(device_id, number, media_progress)
+#: Seconds without media before a live session's bridge says so in the log.
+_MEDIA_SILENT_AFTER_S = 2.5
 
 
 def _abort_failed_open(
@@ -4327,9 +4231,7 @@ def make_sdes_bridge(
         _trigger_peer = None  # camera's real addr when relayed
         _sdes_probe_received = False  # True after first 0xC8 probe from camera
         _last_hb_ts = 0.0  # time of last AVIO HEARTBEAT send
-        _stall_nudges_sent = 0  # LIVING re-sends for the CURRENT stall
-        _stall_last_nudge = 0.0  # wall time of the last stall nudge
-        _stall_active = False  # media had started, then went silent
+        _media_silent = False  # a live session's media stopped, and was logged
         # One-shot guard for the "ffmpeg exited" log below: while the held
         # proc keeps reporting the same stale exit code across a
         # teardown-window skip (see _bridge_should_break), only the first
@@ -4387,9 +4289,6 @@ def make_sdes_bridge(
             _dcep_send_data(avio_frame(_seq, _cmd, _extra))
             return True
 
-        _open_number = _register_open(self.device_id, _media_progress)
-        # Sticky: see _stays_superseded.
-        _superseded = False
         try:
             while True:
                 if _media_hold is not None and _media_hold.pending_flush():
@@ -4678,16 +4577,15 @@ def make_sdes_bridge(
                         except Exception as _dw_e:
                             _status(f"SDES DC: DCEP_WAIT LIVING err: {_dw_e}")
 
-                # One LIVING wire-build, shared by the pre-probe retrigger
-                # below and the mid-session stall nudge: resend the AVIO
-                # LIVING(5376) that starts media, encrypted then plaintext
-                # exactly like the original trigger.
-                # Default-arg binding (not closure capture): re-defined each
-                # tick, so the CURRENT trigger socket/addrs are bound at
-                # definition time and B023 cannot bite.
-                def _resend_avio_living(
-                    _tb=_trigger_bs, _tsrc=_trigger_bsrc, _tpeer=_trigger_peer
-                ) -> None:
+                # Periodic retrigger: resend AVIO LIVING(5376) every 2s until
+                # probe received (camera acknowledged our trigger), encrypted
+                # then plaintext exactly like the original trigger.
+                if (
+                    _avio_living_sent
+                    and not _sdes_probe_received
+                    and _trigger_bs is not None
+                    and _time_br.time() - _last_trigger_ts >= 2.0
+                ):
                     _re_ts = int(_time_br.time() * 1000)
                     _re_seq = self._next_dseq()
                     _re_plain = _session_mode_req(
@@ -4709,7 +4607,7 @@ def make_sdes_bridge(
                         _LOGGER.debug(
                             "camera %s: swallowed exception in %s",
                             self.device_id,
-                            "_resend_avio_living",
+                            "_bridge_fn",
                             exc_info=True,
                         )
                     for _rp in [_re_enc, _re_plain]:
@@ -4718,86 +4616,39 @@ def make_sdes_bridge(
                         _rsz = len(_rp)
                         try:
                             _br_send_to_cam(
-                                _tb,
+                                _trigger_bs,
                                 bytes([0xC8, 0x00, _rsz >> 8, _rsz & 0xFF]) + _rp,
-                                _tsrc,
-                                _tpeer,
+                                _trigger_bsrc,
+                                _trigger_peer,
                             )
                         except Exception:
                             _LOGGER.debug(
                                 "camera %s: swallowed exception in %s",
                                 self.device_id,
-                                "_resend_avio_living",
+                                "_bridge_fn",
                                 exc_info=True,
                             )
-
-                # Periodic retrigger: resend AVIO LIVING every 2s until probe
-                # received (camera acknowledged our trigger).
-                if (
-                    _avio_living_sent
-                    and not _sdes_probe_received
-                    and _trigger_bs is not None
-                    and _time_br.time() - _last_trigger_ts >= 2.0
-                ):
-                    _resend_avio_living()
                     _last_trigger_ts = _time_br.time()
 
-                # Mid-session stall nudge: the camera episodically stops
-                # transmitting with no teardown signal (A001064, measured
-                # 2026-08-24/25), the serve's input then times out and the
-                # session dies - yet the camera answers a FRESH handshake
-                # immediately afterwards.  So before letting it die, re-send
-                # the LIVING that starts media.  The AVIO HEARTBEAT alone
-                # does not do this: heartbeats kept flowing right through
-                # measured stalls while the media stayed silent.  Bounded by
-                # _stall_nudge_due; the input timeout and the keepalive
-                # reopen remain the unchanged fallback.
-                if (
-                    _sdes_probe_received
-                    and _trigger_bs is not None
-                    and _media_progress[0] > 0.0
-                ):
-                    _stall_silence = _time_br.monotonic() - _media_progress[0]
-                    if _stall_silence <= _STALL_NUDGE_AFTER_S:
-                        if _stall_active:
-                            _stall_active = False
-                            _stall_nudges_sent = 0
-                            _status(
-                                f"camera {self.device_id}: SDES: media resumed"
-                                " after stall"
-                            )
-                    elif _stays_superseded(
-                        _superseded, self.device_id, _open_number, _media_progress
-                    ):
-                        # The camera moved its media to a newer open on it (a
-                        # snapshot beside a running stream): this is not a
-                        # stall, and a LIVING here would pull against that
-                        # session - or, once it has ended, against whatever
-                        # comes next. So never again for this session; said
-                        # once.
-                        if not _superseded:
-                            _superseded = True
+                # A camera can stop sending in the middle of a session without
+                # a word. Only logged: LIVING again would do nothing (a camera
+                # that is playing ignores it), so the serve's input timeout
+                # and the keepalive reopen deal with it.
+                # Not for a recording, which may be paused or at its end.
+                if _session_mode == 1 and _media_progress[0] > 0.0:
+                    _silence = _time_br.monotonic() - _media_progress[0]
+                    if _silence > _MEDIA_SILENT_AFTER_S:
+                        if not _media_silent:
+                            _media_silent = True
                             _status(
                                 f"camera {self.device_id}: SDES: no media for"
-                                f" {_stall_silence:.1f}s - a newer open on this"
-                                " camera has it; not nudging for the rest of"
-                                " this session"
+                                f" {_silence:.1f}s"
                             )
-                    elif _session_mode == 1 and _stall_nudge_due(
-                        silence_s=_stall_silence,
-                        nudges_sent=_stall_nudges_sent,
-                        since_last_nudge_s=(_time_br.time() - _stall_last_nudge),
-                        stall_after_s=_STALL_NUDGE_AFTER_S,
-                    ):
-                        _stall_active = True
-                        _stall_nudges_sent += 1
-                        _stall_last_nudge = _time_br.time()
+                    elif _media_silent:
+                        _media_silent = False
                         _status(
-                            f"camera {self.device_id}: SDES: no media for"
-                            f" {_stall_silence:.1f}s - LIVING nudge"
-                            f" {_stall_nudges_sent}/3"
+                            f"camera {self.device_id}: SDES: media resumed after stall"
                         )
-                        _resend_avio_living()
 
                 for _bs in _rl:
                     try:
@@ -6547,7 +6398,6 @@ def make_sdes_bridge(
                 exc_info=True,
             )
         finally:
-            _unregister_open(self.device_id, _open_number)
             _loss = _video_loss_summary(getattr(_bridge_fn, "_nack_tracker", None))
             if _loss:
                 _status(_loss)

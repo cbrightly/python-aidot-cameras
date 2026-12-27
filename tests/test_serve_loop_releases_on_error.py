@@ -253,14 +253,14 @@ def test_sdes_module_imports_with_an_empty_grace_value(monkeypatch):
     import importlib
 
     monkeypatch.setenv("AIDOT_BATTERY_STALE_OFFER_GRACE_S", "")
-    monkeypatch.setenv("AIDOT_SDES_STALL_NUDGE_AFTER_S", "2.5s")
+    monkeypatch.setenv("AIDOT_SDES_NO_MEDIA_GRACE_S", "20s")
     try:
         mod = importlib.reload(sdes_open)
         assert mod._BATTERY_STALE_OFFER_GRACE_S == 15.0
-        assert mod._STALL_NUDGE_AFTER_S == 2.5
+        assert mod._NO_MEDIA_GRACE_S == 20.0
     finally:
         monkeypatch.delenv("AIDOT_BATTERY_STALE_OFFER_GRACE_S")
-        monkeypatch.delenv("AIDOT_SDES_STALL_NUDGE_AFTER_S")
+        monkeypatch.delenv("AIDOT_SDES_NO_MEDIA_GRACE_S")
         importlib.reload(sdes_open)
 
 

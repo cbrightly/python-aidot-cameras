@@ -154,21 +154,6 @@ def test_the_bridge_is_told_the_mode_by_the_open():
     assert any(k.arg == "_session_mode" for k in call.keywords)
 
 
-def test_the_stall_nudge_only_runs_on_a_live_session():
-    # Its resend would take a recording that ended, or paused, back to live.
-    nudges = [
-        n
-        for n in ast.walk(_bridge())
-        if isinstance(n, ast.BoolOp)
-        and any(
-            isinstance(v, ast.Call) and name_of(v.func) == "_stall_nudge_due"
-            for v in n.values
-        )
-    ]
-    assert nudges, "the stall nudge is no longer gated"
-    assert all("_session_mode == 1" in ast.unparse(n.values[0]) for n in nudges)
-
-
 def test_the_session_hands_out_the_reply_and_live_sessions_none():
     router = AvioResponseRouter()
     waiter = router.expect(0x31B)
