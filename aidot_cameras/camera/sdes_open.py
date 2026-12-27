@@ -501,31 +501,12 @@ def _srtp_tx_key_note(
 
     Diagnostic only -- nothing branches on this.
 
-    Three RTCP senders share the we-to-camera direction on the SDES bridge --
-    PLI, REMB and RR, all with sender SSRC 0xAB12CD34 -- but only two key
-    selections: REMB reuses the PLI's cached SRTP session rather than choosing
-    for itself, so instrumenting the PLI covers it.  The two selections do not
-    agree.  The PLI encrypts with our own offer key; the RR prefers the camera's
-    answer key and falls back to ours.  SRTP keys are per-direction, so at most
-    one of those can be the key the camera authenticates our RTCP against.  No
-    symptom has ever been reported for any of the three, and until now no log
-    line said which key went out, so a live capture could not settle it.
-
-    ``differ=no`` means the camera echoed our key and the two senders were
-    identical anyway -- the question does not arise in that session.  A run with
-    ``differ=yes`` is the one that answers it, and the PLI is the sender that
-    answers it: a PLI the camera authenticates is followed by a keyframe, so a
-    ``differ=yes`` session whose PLIs produce keyframes says the offer key is
-    the one the camera accepts on this direction.  The RR has no comparably
-    sharp outcome -- a camera keeps sending audio whether or not it accepted our
-    report -- so the RR line is there to record which key it used, not to prove
-    that key right.
-
-    A caller emitting this must emit it again if the key it selects can change:
-    ``_cam_key_audio`` is parsed late on the wake path, after the bridge is
-    running, so a first-send-only note on a sender that re-selects per packet
-    would record ``answer=none differ=no`` for precisely the session in which
-    the two senders diverged.
+    The NACK, the REMB and the BYE share one SRTCP session, built once and
+    cached (_rtcp_tx_session), so one line covers them all; its ``sender=PLI``
+    is historical, as the keyframe request used to build it. SRTP keys are per
+    direction: the camera checks what we send against the key of our own offer,
+    so ``used=offer`` is the right one. ``differ=no`` means the camera echoed
+    our key, and the choice makes no difference in that session.
 
     Keys are recorded as truncated SHA-256 fingerprints, never as prefixes of
     the key itself: this line is logged, so it reaches home-assistant.log and
@@ -854,12 +835,12 @@ def _send_video_nack(
     us through our TURN relay the address a packet arrived FROM is the relay,
     and a raw write there is parsed as a malformed STUN message and dropped --
     so a socket-and-address form is silently inert on a relayed session while
-    still reporting that it sent something.  The RR and the AVIO trigger go
-    out the same way for the same reason.
+    still reporting that it sent something.  The AVIO trigger goes out the
+    same way for the same reason.
 
     Uses the same SRTCP session as the PLI, so it inherits the key selection
-    that a PLI has already been observed to authenticate (the RR prefers a
-    different key -- see the SRTP-TX-KEY note).
+    that a PLI has already been observed to authenticate (our own offer key;
+    see the SRTP-TX-KEY note).
 
     That session is built on the bridge's first tick after the first video
     packet arrives (_rtcp_tx_session), whether or not a PLI ever goes out. A
@@ -944,7 +925,7 @@ def _send_rtcp_fb(send, srtcp_sess, raw: bytes) -> bool:
 
 #: Sender SSRC on every RTCP we send the camera.  Load-bearing, not cosmetic:
 #: the SRTP TX policy is keyed `ssrc_value=_CAM_RTCP_SENDER_SSRC`, so the PLI,
-#: REMB, RR and NACK must all agree or the camera drops the packet.
+#: REMB and NACK must all agree or the camera drops the packet.
 _CAM_RTCP_SENDER_SSRC = 0xAB12CD34
 
 #: Copies of the BYE: it is UDP, unanswered, and the last thing said.
@@ -5670,98 +5651,6 @@ def make_sdes_bridge(
                                             f" state={_sct} {len(_pd_plain)}B"
                                         )
                                 continue  # SCTP never forwarded to ffmpeg
-                            # Send RTCP RR to camera to acknowledge audio receipt.
-                            if _tk_audio:
-                                _rr_our_ssrc = 0xAB12CD34
-                                _rr_pkt = _st_br.pack(
-                                    "!BBHIIIIIII",
-                                    0x81,
-                                    201,
-                                    7,
-                                    _rr_our_ssrc,
-                                    _tk_ssrc,
-                                    0,
-                                    _bridge_fn._tutk_count,
-                                    0,
-                                    0,
-                                    0,
-                                )
-                                _rtcp_sent = False
-                                # Hoisted purely so the SRTP-TX-KEY note can
-                                # report the key that actually went out.
-                                # Same expression - no behavior change.
-                                _rr_key_b64 = (
-                                    get_cam_key_audio() or _our_tx_srtp_key_audio
-                                )
-                                try:
-                                    import pylibsrtp as _plsrtp_rr
-                                    import base64 as _b64_rr
-
-                                    _rr_key = _b64_rr.b64decode(_rr_key_b64)
-                                    _rr_pol = _plsrtp_rr.Policy(
-                                        key=_rr_key,
-                                        ssrc_type=_plsrtp_rr.Policy.SSRC_SPECIFIC,
-                                        ssrc_value=_rr_our_ssrc,
-                                        srtp_profile=_plsrtp_rr.Policy.SRTP_PROFILE_AES128_CM_SHA1_80,
-                                    )
-                                    _rr_pol.allow_repeat_tx = True
-                                    _rr_sess = _plsrtp_rr.Session(policy=_rr_pol)
-                                    _br_send_to_cam(
-                                        _bs,
-                                        _rr_sess.protect_rtcp(_rr_pkt),
-                                        _bsrc,
-                                        _br_cam_peer,
-                                    )
-                                    _rtcp_sent = True
-                                except Exception:
-                                    _LOGGER.debug(
-                                        "camera %s: swallowed exception in %s",
-                                        self.device_id,
-                                        "_bridge_fn",
-                                        exc_info=True,
-                                    )
-                                if not _rtcp_sent:
-                                    try:
-                                        _br_send_to_cam(
-                                            _bs, _rr_pkt, _bsrc, _br_cam_peer
-                                        )
-                                    except Exception:
-                                        _LOGGER.debug(
-                                            "camera %s: swallowed exception in %s",
-                                            self.device_id,
-                                            "_bridge_fn",
-                                            exc_info=True,
-                                        )
-                                if _bridge_fn._tutk_count == 1:
-                                    _status(
-                                        f"SDES: sent RTCP RR to camera"
-                                        f" (SSRC=0x{_tk_ssrc:08x})"
-                                    )
-                                # Re-noted whenever the selected key changes,
-                                # not just on the first RR: this branch
-                                # rebuilds its SRTP session from the current
-                                # expression on every packet, and
-                                # get_cam_key_audio() can be set after the bridge
-                                # is already running (late-wake answer
-                                # parse), so the RR key does flip mid-session
-                                # on battery cameras.  A first-send-only note
-                                # would have recorded "answer=none differ=no"
-                                # for exactly that session.  Bounded: the
-                                # answer key is only ever set once.
-                                if (
-                                    _rtcp_sent
-                                    and getattr(_bridge_fn, "_rr_key_noted", None)
-                                    != _rr_key_b64
-                                ):
-                                    _bridge_fn._rr_key_noted = _rr_key_b64
-                                    _status(
-                                        _srtp_tx_key_note(
-                                            "RR",
-                                            _rr_key_b64,
-                                            _our_tx_srtp_key_audio,
-                                            get_cam_key_audio(),
-                                        )
-                                    )
                             # Forward decrypted PCMA audio to ffmpeg loopback.
                             # AVIO control frames (SESSION_MODE_RESP=5377, etc.) are
                             # identified by cmd field and skipped; raw PCMA bytes are sent.
