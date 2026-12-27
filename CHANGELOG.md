@@ -18,6 +18,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 - The goodbye that ends a session could be garbled when it was encrypted in the same
   moment as a request for a lost packet.
 
+### Changed
+- When an SDES camera's media stops during a live view, the start message is no longer
+  sent again: the camera ignored it. The log says once that media stopped and once that
+  it resumed.
+- No RTCP receiver report is sent to SDES cameras: it was under the wrong key and dropped.
+
+### Deprecated
+- `AIDOT_SDES_STALL_NUDGE_AFTER_S` is accepted and ignored, with one warning.
+
 ## [1.9.0]
 
 **What you will notice:** a view that is closed ends in the camera at once and not 18 s
