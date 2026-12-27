@@ -143,10 +143,7 @@ def _waking_battery_run(monkeypatch, make_camera_device_client, attempts):
     return SdesKeepaliveRun(monkeypatch, cam, no_media(attempts)).run()
 
 
-def test_burst_stays_inside_one_peerid_window(monkeypatch, make_camera_device_client):
-    """The fast burst is as long as one peerid is reused, so the whole burst
-    re-offers on the SAME peerid; a fresh one registers another camera-side
-    session, which the camera frees only slowly (0.12.16)."""
+def test_the_fast_burst_is_bounded(monkeypatch, make_camera_device_client):
     assert cc._SDES_RETRY_BURST_MAX == 3
     run = _waking_battery_run(monkeypatch, make_camera_device_client, 8)
     fast = [d for d in run.sleeps if d < 10.0]

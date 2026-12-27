@@ -140,6 +140,29 @@ def test_a_cancelled_hold_still_stops(camera, monkeypatch):
     assert codes == [0x14, 3, 3, 0]
 
 
+@pytest.mark.parametrize("command", ["stop", "right", "hold"])
+def test_another_command_ends_a_hold(camera, monkeypatch, command):
+    """A stop that the hold's next repeat undid left the camera turning."""
+    cam = camera()
+    codes = _held(cam, monkeypatch)
+    waits = []
+
+    async def _sleep(_seconds):
+        waits.append(1)
+        if len(waits) == 3:
+            if command == "hold":
+                await cam.async_ptz_hold("right", 0.4)
+            elif command == "stop":
+                await cam.async_ptz_stop()
+            else:
+                await cam.async_ptz_move(command)
+
+    monkeypatch.setattr(controls, "asyncio", SimpleNamespace(sleep=_sleep))
+    assert asyncio.run(cam.async_ptz_hold("left", 10)) is True
+    after = {"stop": [0], "right": [6], "hold": [0x14, 6, 6, 0]}[command]
+    assert codes == [0x14, 3, 3, 3, *after]
+
+
 def test_a_hold_is_bounded_and_refuses_what_the_camera_ignores(camera, monkeypatch):
     cam = camera()
     codes = _held(cam, monkeypatch)

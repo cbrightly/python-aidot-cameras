@@ -176,3 +176,33 @@ def test_the_teardown_sender_says_bye_before_it_aborts():
     body = source[source.index("def _persistent_sdes_abort(") :]
     body = body[: body.index("_abort_chan[0] =")]
     assert 0 < body.index("_send_bye(") < body.index("_sctp_abort_chunk()")
+
+
+def test_two_threads_do_not_share_the_srtcp_buffer():
+    """The BYE is protected on the event loop, the NACKs on the bridge's thread."""
+    import threading
+    import time
+
+    class _Session:
+        busy = False
+        overlapped = False
+
+        def protect_rtcp(self, raw):
+            self.overlapped |= self.busy
+            self.busy = True
+            time.sleep(0.002)
+            self.busy = False
+            return raw
+
+    session = _Session()
+
+    def _work():
+        for _ in range(20):
+            so._send_rtcp_fb(lambda _packet: None, session, b"x")
+
+    threads = [threading.Thread(target=_work) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not session.overlapped

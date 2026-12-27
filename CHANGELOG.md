@@ -6,6 +6,18 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Added
+- `async_get_sd_recordings(continuous_days=...)`: the recordings made round the clock
+  over a shorter span than the events, in one listing. `continuous_answered` in the
+  result says whether the camera answered for them.
+
+### Fixed
+- **A stop during `async_ptz_hold` did not stop the camera**: the hold's next repeat, a
+  fifth of a second later, turned it on again for the rest of its time. Any PTZ command
+  now ends a hold that is running.
+- The goodbye that ends a session could be garbled when it was encrypted in the same
+  moment as a request for a lost packet.
+
 ## [1.9.0]
 
 **What you will notice:** a view that is closed ends in the camera at once and not 18 s

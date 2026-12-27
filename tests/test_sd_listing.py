@@ -742,3 +742,24 @@ async def test_both_lists_share_one_time_limit(monkeypatch):
     out = await _Camera(session).async_get_sd_recordings(days=1, continuous=True)
     assert len(session.windows) == 1
     assert out.complete is False
+
+
+@pytest.mark.asyncio
+async def test_a_week_of_events_and_a_day_round_the_clock_is_one_listing():
+    session = _TwoListSession([_EVENT], _minutes(7))
+    out = await _Camera(session).async_get_sd_recordings(
+        days=7, continuous=True, continuous_days=1
+    )
+    assert session.selectors == [0, 0, 0, 0x12]
+    assert sum(r.continuous for r in out.records) == 1440
+    assert (out.continuous_answered, out.complete) == (True, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [False, True])
+async def test_a_list_not_asked_or_not_answered_says_so(asked):
+    replies = [[_page([_at(_EVENT)])], []]
+    session = _PagedWindowSession(lambda start, end: replies.pop(0))
+    out = await _Camera(session).async_get_sd_recordings(days=1, continuous=asked)
+    assert out.answered is True
+    assert out.continuous_answered is False

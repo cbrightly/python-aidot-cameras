@@ -142,6 +142,10 @@ class SdRecordingList(NamedTuple):
     complete: bool
     start_ts: float
     end_ts: float
+    #: Whether the camera answered for its round-the-clock recordings
+    #: (``continuous=True``). ``answered`` is also True when only the events or
+    #: the map came, and then none of these says nothing about the card.
+    continuous_answered: bool = False
 
 
 #: Short names for the listing's command ids, for sd_listing and the

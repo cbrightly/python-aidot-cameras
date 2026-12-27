@@ -918,6 +918,9 @@ def _sdes_liveplay_echo_timeout() -> float:
     return _LIVEPLAY_ECHO_S
 
 
+_SRTCP_LOCK = threading.Lock()
+
+
 def _send_rtcp_fb(send, srtcp_sess, raw: bytes) -> bool:
     """Protect-and-send tail shared by the RTCP feedback helpers.
 
@@ -928,7 +931,12 @@ def _send_rtcp_fb(send, srtcp_sess, raw: bytes) -> bool:
     inside the bridge's packet loop.
     """
     try:
-        send(srtcp_sess.protect_rtcp(raw) if srtcp_sess is not None else raw)
+        if srtcp_sess is not None:
+            # The session has one buffer, and the BYE comes from another thread
+            # than the NACKs.
+            with _SRTCP_LOCK:
+                raw = srtcp_sess.protect_rtcp(raw)
+        send(raw)
         return True
     except Exception:
         _LOGGER.debug("RTCP feedback send failed", exc_info=True)

@@ -421,6 +421,7 @@ class _CameraSdMixin:
         channel: int = 0,
         timeout: Optional[float] = None,
         continuous: bool = False,
+        continuous_days: Optional[float] = None,
     ) -> Optional[SdRecordingList]:
         """What the card holds over the last ``days``, or None if we could not ask.
 
@@ -440,7 +441,8 @@ class _CameraSdMixin:
         Only recordings of events, unless ``continuous`` is True: then those a
         camera makes round the clock too, each with its ``continuous`` field
         True, in one list by start time. That is about 1440 a day, so ask for
-        few days. The camera has no request for both kinds, so the second list
+        few days: ``continuous_days`` asks for them over a shorter span than the
+        events. The camera has no request for both kinds, so the second list
         is asked after the whole of the first, on the same session and within
         the same time limit. It is not asked when the first did not come back
         whole. If it does not either, the events are returned with
@@ -485,10 +487,11 @@ class _CameraSdMixin:
         records, complete = listed.records, listed.complete
         # Replies carry nothing to tell one list from the other, so the second
         # is asked only when no page of the first can still be on its way.
+        continuous_answered = False
         if continuous and listed.finished:
             more = await self._sd_list_chunks(
                 session,
-                start_ts,
+                end_ts - min(days, continuous_days or days) * 86400,
                 end_ts,
                 channel,
                 page_timeout,
@@ -504,6 +507,7 @@ class _CameraSdMixin:
             ]
             records.sort(key=_record_ymdhms)
             complete = complete and more.complete
+            continuous_answered = more.answered
 
         hours = None
         map_reply = await self._sd_ask(
@@ -527,6 +531,7 @@ class _CameraSdMixin:
             complete=complete,
             start_ts=start_ts,
             end_ts=end_ts,
+            continuous_answered=continuous_answered,
         )
 
 

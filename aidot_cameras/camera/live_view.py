@@ -172,10 +172,12 @@ class MainStreamStills:
         self._note = note
         self._order = SeqReorder()
         self._units = H265AccessUnits(keep_damaged=False)
-
-    def feed(self, pkt: bytes, now: float) -> None:
+        # Here and not at the top: sd_playback imports this module's names.
         from .sd_playback import rtp_payload
 
+        self._payload = rtp_payload
+
+    def feed(self, pkt: bytes, now: float) -> None:
         if len(pkt) < 12:
             return
         seq = int.from_bytes(pkt[2:4], "big")
@@ -184,7 +186,7 @@ class MainStreamStills:
                 int.from_bytes(held[2:4], "big"),
                 int.from_bytes(held[4:8], "big"),
                 bool(held[1] & 0x80),
-                rtp_payload(held),
+                self._payload(held),
             ):
                 if keyframe:
                     self._note(unit)

@@ -66,6 +66,8 @@ _PTZ_HOLD_REPEAT_S = 0.2
 
 #: How long the siren sounds for one command, in seconds: what the app asks for.
 SIREN_DURATION_S = 30
+#: The longest it is asked to.
+SIREN_LONGEST_S = 600
 
 #: The floodlight level the camera accepts (``Dimming``: min 10, max 100).
 #: The floor is 10, not 0: 0 is out of range rather than "off", and off is
@@ -75,6 +77,13 @@ LIGHT_BRIGHTNESS_MAX = 100
 
 #: How long to wait for the camera's SETSTREAMCTRL ack. Measured 0.01-0.03s; short so a control call never holds up a view.
 _SETSTREAMCTRL_ACK_S = 1.5
+
+
+def siren_seconds(duration: float) -> int:
+    """How long the siren sounds when asked for ``duration`` seconds: 1-600,
+    rounded up to the next 30. An A001513 plays a 30 s recording that many times
+    over, and nothing below 30."""
+    return -(-max(1, min(SIREN_LONGEST_S, int(duration))) // 30) * 30
 
 
 def control_session(dev):
@@ -302,10 +311,9 @@ class _CameraControlsMixin:
     async def async_set_siren(self, on: bool, duration: int = SIREN_DURATION_S) -> bool:
         """Turn the camera's siren on or off.
 
-        ``duration`` is in seconds, 1-600, rounded up to the next 30: an A001513
-        plays a 30 s recording that many times over, and nothing below 30.
+        ``duration`` is in seconds; :func:`siren_seconds` is what it comes to.
         """
-        seconds = -(-max(1, min(600, int(duration))) // 30) * 30
+        seconds = siren_seconds(duration)
         # Siren uses devActionReq(action="playSound", in=[on,1,30])
         # in[0]=1/0, in[1]=type?, in[2]=duration seconds
         result = await self.async_trigger_device_action(
@@ -749,6 +757,9 @@ class _CameraControlsMixin:
         # always run the no-command control - without it, "the picture changed"
         # and "twenty seconds passed" are the same measurement.
         payload = bytes([code, min(255, max(0, speed)), preset, 0, 0, 0, 0, 0])
+        # Any command, and a stop above all, ends a hold that is still running:
+        # its next repeat would turn the camera on again.
+        self._ptz_hold = None
         session = self._control_session()
         if session is None:
             _LOGGER.warning("async_ptz_move: no active stream session")
@@ -764,13 +775,17 @@ class _CameraControlsMixin:
         )
         return ok
 
+    #: The hold that is running, if one is (async_ptz_hold).
+    _ptz_hold: Optional[object] = None
+
     async def async_ptz_hold(self, direction: str, seconds: float) -> bool:
         """Pan left or right for ``seconds`` (at most 30), as the app does while
         its button is held.
 
         A start code, the direction again every 0.2 s, then a stop. The camera
         goes on only while the direction keeps coming, for up to a second, so a
-        lost stop cannot leave it turning. False when nothing could be sent.
+        lost stop cannot leave it turning. Ends early when another PTZ command
+        is given meanwhile. False when nothing could be sent.
         """
         if direction not in ("left", "right"):
             raise ValueError(f"cannot hold {direction!r}: 'left' or 'right'")
@@ -786,14 +801,20 @@ class _CameraControlsMixin:
                 )
             )
 
+        self._ptz_hold = mine = object()
         if not _send(_PTZ_HOLD_START):
             return False
         try:
             for _ in range(max(1, round(min(30.0, seconds) / _PTZ_HOLD_REPEAT_S))):
                 _send(_PTZ_DIR_CODES[direction])
                 await asyncio.sleep(_PTZ_HOLD_REPEAT_S)
+                if self._ptz_hold is not mine:
+                    break
         finally:
-            _send(_PTZ_DIR_CODES["stop"])
+            # What took over from this hold has the camera now.
+            if self._ptz_hold is mine:
+                self._ptz_hold = None
+                _send(_PTZ_DIR_CODES["stop"])
         return True
 
     async def async_ptz_stop(self) -> bool:

@@ -26,7 +26,7 @@ The human-readable table, with what was measured on each model, is in
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, Optional
 
 
@@ -143,17 +143,16 @@ def _combined(rows: list[ModelProfile]) -> ModelProfile:
     name a family that has it"), so such an id gets every named family's
     handling.
     """
-    return ModelProfile(
-        family="+".join(p.family for p in rows),
-        battery=any(p.battery for p in rows),
-        plain_rtp=any(p.plain_rtp for p in rows),
-        offer_datachannel=all(p.offer_datachannel for p in rows),
-        sdes_fast_liveplay=all(p.sdes_fast_liveplay for p in rows),
-        power_switch=all(p.power_switch for p in rows),
-        loudest_over_range=any(p.loudest_over_range for p in rows),
-        color_night_vision=any(p.color_night_vision for p in rows),
-        quality_on_sub_stream=all(p.quality_on_sub_stream for p in rows),
-    )
+    # What a family has or lacks against the generic handling, the id has too.
+    named = {
+        field.name: next(
+            (v for p in rows if (v := getattr(p, field.name)) != field.default),
+            field.default,
+        )
+        for field in fields(ModelProfile)
+        if field.name != "family"
+    }
+    return ModelProfile(family="+".join(p.family for p in rows), **named)
 
 
 def resolve_model_profile(model_id: Optional[str]) -> ModelProfile:

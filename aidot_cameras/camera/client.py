@@ -2885,8 +2885,6 @@ class _SdesKeepaliveState:
     _no_media_streak: "Any" = dataclasses.field(init=False)
     _pacer: "Any" = dataclasses.field(init=False)  # the loop
     # the loop, open_attempt, after_session
-    # the loop, open_attempt, after_session
-    # the loop, open_attempt, after_session
     _not_ready_burst: "Any" = dataclasses.field(init=False)
     # the loop, open_attempt, prepare_session, watch_session, after_session:
     # what this keepalive knows about who is watching, across the sessions it
@@ -6739,10 +6737,13 @@ class CameraMixin(
             last_poke[0] = now
             loop.call_soon_threadsafe(_call_guarded, callback)
 
-        # Where the camera itself speaks; the cloud's notices come on the
-        # account's topics, which the watch subscribes.
-        await pm.subscribe([f"iot/v1/cb/{device_id}/#"])
-        await self._install_account_watch("_event_watch", pm, _handler)
+        # The camera speaks on its own topic, the cloud on the account's.
+        await self._install_account_watch(
+            "_event_watch",
+            pm,
+            _handler,
+            topics=[f"iot/v1/c/{self.user_id}/#", f"iot/v1/cb/{device_id}/#"],
+        )
         return True
 
     async def async_watch_attributes(self, callback: "Callable[[], None]") -> bool:
@@ -6787,7 +6788,7 @@ class CameraMixin(
                 loop.call_soon_threadsafe(_call_guarded, lambda: _apply(attrs))
 
         await self._install_account_watch(
-            "_attribute_watch", pm, _handler, topic=f"{prefix}#"
+            "_attribute_watch", pm, _handler, topics=[f"{prefix}#"]
         )
         return True
 
@@ -6796,12 +6797,12 @@ class CameraMixin(
         self._remove_account_watch("_attribute_watch")
 
     async def _install_account_watch(
-        self, attr: str, pm: Any, handler: Any, topic: "Optional[str]" = None
+        self, attr: str, pm: Any, handler: Any, topics: "Optional[list]" = None
     ) -> None:
-        """Listen on the account's topics (or ``topic``) with ``handler``, in
+        """Listen on the account's topics (or ``topics``) with ``handler``, in
         place of any watch already kept under ``attr``."""
         self._remove_account_watch(attr)
-        await pm.subscribe([topic or f"iot/v1/c/{self.user_id}/#"])
+        await pm.subscribe(topics or [f"iot/v1/c/{self.user_id}/#"])
         # Kept with the connection it was added to: that connection can be
         # retired and rebuilt (a credential refusal), and the handler must
         # come off the one it is on, not whichever is current then. A rebuilt
