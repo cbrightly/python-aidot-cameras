@@ -18,6 +18,8 @@ Three things the live probe on 2026-09-07 settled, each of which this locks in:
 
 import asyncio
 
+import pytest
+
 from aidot_cameras.camera.controls import _CameraControlsMixin
 
 
@@ -96,3 +98,27 @@ def test_no_write_when_the_camera_will_not_say_what_it_has():
     cam = _Cam(None)
     assert asyncio.run(cam.async_set_detection_type("humanDetect", True)) is False
     assert cam.triggered == []
+
+
+@pytest.mark.parametrize("model, keeps", [("A000088", False), ("A001064", True)])
+def test_package_detection_only_where_the_camera_keeps_it(
+    make_camera_device_client, model, keeps
+):
+    """An A000088 answers with it and takes it, and stores it nowhere."""
+    cam = make_camera_device_client(model)
+    sent = []
+
+    async def _query(_action, **_kw):
+        return _LIVE
+
+    async def _trigger(action, params, **_kw):
+        sent.append((action, params))
+        return True
+
+    cam.async_query_device_action = _query
+    cam.async_trigger_device_action = _trigger
+    assert cam.has_package_detection is keeps
+    types = asyncio.run(cam.async_get_detection_types())
+    assert ("packageDetect" in types) is keeps and "petDetect" in types
+    assert asyncio.run(cam.async_set_detection_type("packageDetect", True)) is keeps
+    assert len(sent) == keeps

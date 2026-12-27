@@ -95,12 +95,18 @@ class ModelProfile:
     #: read in the firmware, not tried).
     quality_on_sub_stream: bool = True
 
+    #: The camera keeps a package detection setting. The A000088 answers with
+    #: one, takes a change and stores it nowhere: its firmware has places for
+    #: person, pet and vehicle only, and three of three read "off" again minutes
+    #: after it was switched on (2026-12-27).
+    package_detection: bool = True
+
 
 #: One row per model family. A family not listed gets :data:`GENERIC_PROFILE`.
 MODEL_PROFILES: tuple[ModelProfile, ...] = (
-    # M3 Pro, incl. A000088-1. Nothing model-specific: it is a DTLS camera
-    # because its cloud profile says so, and the generic handling fits it.
-    ModelProfile(family="A000088"),
+    # M3 Pro, incl. A000088-1. A DTLS camera because its cloud profile says so;
+    # the generic handling fits its sessions.
+    ModelProfile(family="A000088", package_detection=False),
     # "L2" battery camera.
     ModelProfile(
         family="A001513",

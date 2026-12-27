@@ -15,6 +15,9 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 - **A stop during `async_ptz_hold` did not stop the camera**: the hold's next repeat, a
   fifth of a second later, turned it on again for the rest of its time. Any PTZ command
   now ends a hold that is running.
+- **Package detection is no longer reported or set on an A000088**: it answers with the
+  setting and accepts a change, and keeps neither. `has_package_detection` says whether a
+  camera does.
 - The goodbye that ends a session could be garbled when it was encrypted in the same
   moment as a request for a lost packet.
 

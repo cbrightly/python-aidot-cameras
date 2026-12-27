@@ -39,7 +39,7 @@ TABLE_MODULE = os.path.join("aidot_cameras", "camera", "model_profiles.py")
 # they were written before the table - except that all four now match the
 # family by substring. The last two used to match the whole id
 # "LK.IPC.A001064", which left a revision suffix without them. (The last
-# four came with the table; no list was ever kept for them.)
+# five came with the table; no list was ever kept for them.)
 _WAS_BATTERY = ("A001513", "A001108", "A001360")
 _WAS_PLAIN_RTP = ("A001064", "A001513")
 _WAS_NO_DATACHANNEL = ("A001064",)
@@ -56,6 +56,7 @@ def _as_it_was(model_id) -> dict[str, bool]:
         "power_switch": "A001513" not in model,
         "loudest_over_range": "A001513" in model,
         "color_night_vision": "A001064" in model,
+        "package_detection": "A000088" not in model,
         "quality_on_sub_stream": "A001513" not in model,
     }
 
@@ -69,6 +70,7 @@ def _decisions(profile: ModelProfile) -> dict[str, bool]:
         "power_switch": profile.power_switch,
         "loudest_over_range": profile.loudest_over_range,
         "color_night_vision": profile.color_night_vision,
+        "package_detection": profile.package_detection,
         "quality_on_sub_stream": profile.quality_on_sub_stream,
     }
 
@@ -81,6 +83,7 @@ def _d(
     power_switch=True,
     loudest_over_range=False,
     color_night_vision=False,
+    package_detection=True,
     quality_on_sub_stream=True,
 ):
     return {
@@ -91,6 +94,7 @@ def _d(
         "power_switch": power_switch,
         "loudest_over_range": loudest_over_range,
         "color_night_vision": color_night_vision,
+        "package_detection": package_detection,
         "quality_on_sub_stream": quality_on_sub_stream,
     }
 
@@ -111,8 +115,8 @@ _A001064 = _d(
     color_night_vision=True,
 )
 PINNED = {
-    "LK.IPC.A000088": _d(),
-    "LK.IPC.A000088-1": _d(),
+    "LK.IPC.A000088": _d(package_detection=False),
+    "LK.IPC.A000088-1": _d(package_detection=False),
     "LK.IPC.A001513": _A001513,
     "LK.IPC.A001513-1": _A001513,
     "LK.IPC.A001064": _A001064,

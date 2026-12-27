@@ -394,8 +394,15 @@ class _CameraControlsMixin:
     #: same dict but is not a detection type; it is carried through untouched.
     DETECTION_TYPE_KEYS = ("humanDetect", "vehicleDetect", "packageDetect", "petDetect")
 
+    @property
+    def has_package_detection(self) -> bool:
+        """Whether this camera keeps a ``packageDetect`` setting, or only answers
+        with one."""
+        return model_profile_of(self).package_detection
+
     async def async_get_detection_types(self) -> "Optional[dict]":
-        """Which detection types are armed, as ``{key: bool}``.
+        """Which detection types are armed, as ``{key: bool}``. Without the
+        package one on a camera that does not keep it (``has_package_detection``).
 
         ``None`` means the camera did not answer -- unknown, NOT all-off.  A
         battery A001513 answers nothing at all (measured: a null ``out`` for
@@ -406,7 +413,11 @@ class _CameraControlsMixin:
         roi = (out or {}).get("roi") if isinstance(out, dict) else None
         if not isinstance(roi, list) or not roi or not isinstance(roi[0], dict):
             return None
-        return {k: bool(v) for k, v in roi[0].items()}
+        return {
+            k: bool(v)
+            for k, v in roi[0].items()
+            if k != "packageDetect" or self.has_package_detection
+        }
 
     async def async_set_detection_type(self, key: str, enabled: bool) -> bool:
         """Arm or disarm one detection type.
@@ -418,6 +429,12 @@ class _CameraControlsMixin:
         same probe), so rebuilding the payload from our own key list would
         silently reset a setting we do not model.
         """
+        if key == "packageDetect" and not self.has_package_detection:
+            _LOGGER.warning(
+                "camera %s: this model does not keep a package detection setting",
+                self.device_id,
+            )
+            return False
         out = await self.async_query_device_action("getRoiHuman")
         roi = (out or {}).get("roi") if isinstance(out, dict) else None
         if not isinstance(roi, list) or not roi or not isinstance(roi[0], dict):
