@@ -6349,6 +6349,8 @@ class _SdesOpenState:
     #: id, which is what the camera goes by, so one open keeps to one answer if
     #: the option changes meanwhile.
     main_stream: "bool" = dataclasses.field(init=False)  # build_offer
+    #: The video payload type the offer is pinned to (see _pinned_video_pt).
+    pinned_video_pt: "Optional[int]" = dataclasses.field(init=False)  # build_offer
     _open_started_at: "Any" = dataclasses.field(init=False)  # head
     _live_power_type: "Any" = dataclasses.field(init=False)  # head
     _live_p2p_cache: "Any" = dataclasses.field(init=False)  # head
@@ -6934,7 +6936,7 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
     ps.main_stream = ps.sd_playback is None and gets_main_stream(
         client_class_of(ps.peer_id)
     )
-    _pin_video_pt = _pinned_video_pt(
+    ps.pinned_video_pt = _pinned_video_pt(
         ps.sd_playback, settings.stream_settings_of(self), main_stream=ps.main_stream
     )
     if ps.main_stream:
@@ -6943,12 +6945,12 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
             " it, and there is no in-sync HLS for it",
             self.device_id,
         )
-    if _pin_video_pt is not None:
+    if ps.pinned_video_pt is not None:
         ps.sdes_offer_sdp = narrow_sdp_payload_types(
-            ps.sdes_offer_sdp, keep_video=_pin_video_pt
+            ps.sdes_offer_sdp, keep_video=ps.pinned_video_pt
         )
         if ps._status:
-            ps._status(f"SDES: offer pinned to video pt={_pin_video_pt}")
+            ps._status(f"SDES: offer pinned to video pt={ps.pinned_video_pt}")
     if ps.sd_playback is not None:
         # The per-frame recording time the camera adds once the offer names
         # transport-cc and rtp-stream-id, as the vendor app's does: its RTP
@@ -8578,7 +8580,7 @@ class _SdesOpenMixin:
             ps._serve_video_pt = _serve_video_pt(
                 observed_vpt,
                 ps._answer_video_pt,
-                _pinned_video_pt(ps.sd_playback, _settings, main_stream=ps.main_stream),
+                ps.pinned_video_pt,
             )
             ps._direct_publish = _should_direct_publish(
                 ps.rtsp_push_url,
@@ -8958,11 +8960,7 @@ class _SdesOpenMixin:
             )
             raise AidotCameraNoMedia(waited_s=_waited)
         _vpt = _first_video_pt[0]
-        _pinned = _pinned_video_pt(
-            ps.sd_playback,
-            settings.stream_settings_of(self),
-            main_stream=ps.main_stream,
-        )
+        _pinned = ps.pinned_video_pt
         _mismatches = getattr(self, "_pinned_codec_mismatches", 0)
         if _should_retry_pinned_codec(
             _vpt,
@@ -9016,16 +9014,13 @@ class _SdesOpenMixin:
             # ANNOUNCE carry a parameterless H.265 stream that go2rtc rejects
             # outright - no publisher, and every viewer sees a 404.
             _answer_video_pt[0] = ps._answer_video_pt
-            _pin_pt = _pinned_video_pt(
-                ps.sd_playback, _settings, main_stream=ps.main_stream
-            )
-            if _pin_pt is not None:
+            if _pinned is not None:
                 _LOGGER.info(
                     "camera %s: the observed payload type is not one this SDP "
                     "advertises; narrowing to the PINNED payload type %d rather "
                     "than the camera's answer (%s).",
                     self.device_id,
-                    _pin_pt,
+                    _pinned,
                     _answer_video_pt[0],
                 )
             elif _answer_video_pt[0] is not None:

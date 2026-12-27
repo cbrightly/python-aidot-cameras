@@ -170,7 +170,7 @@ def test_the_default_sdes_peer_id_and_offer_are_what_they_were(
     assert _open_peer_id(cam, monkeypatch, rtsp_push_url=URL) == SDES_DEFAULT
     ps = _offer(cam, monkeypatch, SDES_DEFAULT)
     assert ps.sdes_offer_sdp == DEFAULT_OFFER
-    assert ps.main_stream is False
+    assert ps.main_stream is False and ps.pinned_video_pt == 96
 
 
 def test_the_default_dtls_peer_id_is_what_it_was(
@@ -214,7 +214,7 @@ def test_the_main_stream_is_asked_for_with_both_codecs(
     peer = _open_peer_id(cam, monkeypatch, rtsp_push_url=URL)
     assert peer == MAIN
     ps = _offer(cam, monkeypatch, peer)
-    assert ps.main_stream is True
+    assert ps.main_stream is True and ps.pinned_video_pt is None
     assert ps.sdes_offer_sdp == DEFAULT_OFFER.replace(
         "RTP/SAVPF 96\r\n", "RTP/SAVPF 96 97\r\n"
     ).replace(
@@ -631,7 +631,8 @@ def test_the_open_hands_the_bridge_and_the_session_what_they_need():
     }
     assert kw["client_class"] == "client_class_of(ps.peer_id)"
     assert kw["_stills"].endswith("if ps.main_stream else None")
-    pins = calls_to(tree, "_pinned_video_pt")
-    assert len(pins) == 4
-    for call in pins:
-        assert "ps.main_stream" in ast.unparse(call), call.lineno
+    # Worked out once, for the offer; the rest of the open reads that.
+    (pin,) = calls_to(tree, "_pinned_video_pt")
+    assert "ps.main_stream" in ast.unparse(pin)
+    (serve,) = calls_to(tree, "_serve_video_pt")
+    assert ast.unparse(serve.args[2]) == "ps.pinned_video_pt"
