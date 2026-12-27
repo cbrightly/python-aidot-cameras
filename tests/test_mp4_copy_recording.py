@@ -396,6 +396,7 @@ def test_the_session_releases_the_camera_before_waiting_for_the_copy():
         fut.set_result(None)
         session = SimpleNamespace(
             talk_supported=False,
+            _talk_stops=0,
             _talk_holder={},
             _track_tasks=[],
             _recorder=_Rec(),

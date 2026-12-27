@@ -932,9 +932,7 @@ def _run_sdes_talk_pump(state: dict) -> None:
             else:
                 _sock.sendto(_wire, _src)
         except Exception:
-            _LOGGER.debug(
-                "swallowed exception in %s", "_run_sdes_talk_pump", exc_info=True
-            )
+            _LOGGER.debug("swallowed exception in %s", "_emit", exc_info=True)
         _seq = (_seq + 1) & 0xFFFF
         _ts = (_ts + len(_alaw)) & 0xFFFFFFFF
 
