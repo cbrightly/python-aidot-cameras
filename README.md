@@ -4,12 +4,12 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/python-aidot-cameras)](https://pypi.org/project/python-aidot-cameras/)
 [![License: MIT](https://img.shields.io/pypi/l/python-aidot-cameras)](https://github.com/cbrightly/python-aidot-cameras/blob/main/LICENSE)
 
-Control AiDot / Leedarson WiFi lights **and cameras**, the cameras sold under the
-**Winees** brand among them, from Python: live WebRTC
-video (DTLS-SRTP and SDES-SRTP cameras), snapshots, PTZ, camera controls, cloud
-recordings, the recordings on a camera's own SD card, motion events and two-way
-(push-to-talk) audio. It also ships `aidot-go2rtc`, a command that turns a
-camera into an ordinary RTSP or MPEG-TS stream for go2rtc, Frigate or an NVR.
+Control AiDot / Leedarson WiFi lights **and cameras** (marketed under the **Winees**
+brand) from Python: live WebRTC video (DTLS-SRTP and SDES-SRTP cameras), snapshots,
+PTZ, camera controls, cloud recordings, the recordings on a camera's own SD card,
+motion events and two-way (push-to-talk) audio. It also ships `aidot-go2rtc`, a
+command that turns a camera into an ordinary RTSP or MPEG-TS stream for go2rtc,
+Frigate or an NVR.
 
 - **Home Assistant users:** install the companion integration,
   [`cbrightly/hass-aidot-cameras`](https://github.com/cbrightly/hass-aidot-cameras),
