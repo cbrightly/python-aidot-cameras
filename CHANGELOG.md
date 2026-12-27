@@ -59,6 +59,11 @@ tested without a camera; no talk has been played with it yet.
   camera, the ICE servers and the device user info are now asked for once more with a
   renewed sign-in, like every other cloud request. A view that opens waits at most 8 s
   for the renewal, and several requests refused together renew it once.
+- **A setting changed as a battery camera's view closes could be lost**: the camera goes
+  to sleep within seconds of the close, before the setting reaches it. A setting it does
+  not answer is now sent once more after another wake, unless it has been changed again
+  meanwhile; the light is not. Such a call can take about 30 s; still without an answer it is reported as
+  sent, as before.
 
 ## [1.9.1]
 

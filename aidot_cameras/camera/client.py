@@ -1950,6 +1950,13 @@ WAKE_SETTLE_S = 5.0
 WAKE_WARM_S = 30.0
 
 
+#: What ``async_set_device_attribute`` does not send a second time: the light
+#: itself. One that comes on half a minute after it was asked for surprises
+#: more than one that stays off, and async_set_floodlight sends these in a row,
+#: each waiting for the one before.
+_NEVER_RESENT = frozenset({"LightOnOff", "autoLightEnable", "Dimming"})
+
+
 class _WakePlan(NamedTuple):
     """Whether to wake before a command, and how long to wait after."""
 
@@ -1971,6 +1978,23 @@ def _wake_plan(
     if last_wake is not None and 0 <= (now - last_wake) < WAKE_WARM_S:
         return _WakePlan(False, 0.0)
     return _WakePlan(True, WAKE_SETTLE_S)
+
+
+def _own_answer(messages, seq, ack_keyword: str) -> "Union[bool, int]":
+    """The camera's answer to the command sent as ``seq`` among ``messages``:
+    True for a 200, the code of a refusal, False when there is none
+    (``_ack_matches_seq``)."""
+    for topic, raw in messages:
+        if ack_keyword and ack_keyword not in topic:
+            continue
+        try:
+            msg = json.loads(raw)
+        except Exception:
+            continue
+        mine = _ack_matches_seq(msg, seq)
+        if mine is not False:
+            return mine
+    return False
 
 
 def _cb_takes_force_login(cb: Any) -> bool:
@@ -3639,6 +3663,8 @@ class CameraMixin(
         # updates the shared login_info in place, so camera HTTP calls can recover
         # from a 21026 "Please login again" instead of failing silently.
         self._token_refresh_cb: "Optional[Callable]" = None
+        # attribute -> seq of the newest write of it (async_set_device_attribute)
+        self._attr_write_seq: "dict[str, str]" = {}
         # Async callback (set by AidotClient) that fetches a fresh MQTT password
         # into the shared login_info.  The password is deliberately never
         # persisted (it rotates on every account login), so on a restart from a
@@ -5257,8 +5283,14 @@ class CameraMixin(
         ack_keyword: str = "setDevAttr",
         seq: "Optional[str]" = None,
         expect_ack: bool = True,
+        resend: "Optional[Callable[[], bool]]" = None,
     ) -> bool:
         """Connect MQTT, optionally wake battery camera, publish command, wait for ack.
+
+        ``resend`` allows a battery camera's command that got no answer to be
+        sent once more after another wake (``_resend_after_wake``). It is asked
+        right before that whether the command is still wanted. Only for a
+        command that may arrive twice.
 
         ``expect_ack=False`` reports whether the command was PUBLISHED, not
         whether the camera answered. That is the honest result for an action
@@ -5323,20 +5355,7 @@ class CameraMixin(
         )
         _connected = True
         if _plan.wake and _wake_items:
-            try:
-                _, _wst = await self._persistent_request(_wake_items, [], 2.0)
-                _connected = _wst.get("error") != _NO_PERSISTENT_MQTT
-                if _mqtt_publish_delivered(_wst):
-                    # Only a wake the broker took counts as the camera woken;
-                    # a connect timeout or a failed publish must not stop the
-                    # next command from waking it again.
-                    self._last_wake_mono = _time.monotonic()
-            except Exception:
-                # A failed wake must not stop the command: on a camera that is
-                # already up the command works without it.
-                _LOGGER.debug(
-                    "camera %s: wake publish failed", device_id, exc_info=True
-                )
+            _connected = await self._publish_wake(_wake_items)
             if _connected:
                 await asyncio.sleep(_plan.settle)
         if _connected:
@@ -5369,33 +5388,42 @@ class CameraMixin(
             )
             return _published
 
+        if (
+            resend is not None
+            and _wake_items
+            and _mqtt_publish_delivered(_st)
+            and _own_answer(messages, seq, ack_keyword) is False
+        ):
+            messages = messages + await self._resend_after_wake(
+                _wake_items,
+                publish_items,
+                sub_topics,
+                timeout,
+                seq=seq,
+                ack_keyword=ack_keyword,
+                resend=resend,
+            )
+
         # Two passes, because being sure is worth more than being quick. A
         # response carrying OUR seq is proof; anything else on these topics is
         # only evidence that SOMETHING was acked - and several things are in
         # flight here (the battery wake goes out alongside the write, and Home
         # Assistant writes attributes in bursts).
-        for topic, raw in messages:
-            if ack_keyword and ack_keyword not in topic:
-                continue
-            try:
-                msg = _json.loads(raw)
-            except Exception:
-                continue
-            mine = _ack_matches_seq(msg, seq)
-            if mine is True:
-                _LOGGER.debug("device cmd ack 200 for seq=%s: topic=%s", seq, topic)
-                return True
-            if mine is not False:
-                # The camera answered OUR command with a non-200: it refused.
-                # The firmware answers 200 only when the setter returned 0 and
-                # its error otherwise (A001513 V3.01.03).
-                _LOGGER.warning(
-                    "camera %s refused a command: code %s (topic=%s)",
-                    device_id,
-                    mine,
-                    topic,
-                )
-                return False
+        mine = _own_answer(messages, seq, ack_keyword)
+        if mine is True:
+            _LOGGER.debug("device cmd ack 200 for seq=%s", seq)
+            return True
+        if mine is not False:
+            # The camera answered OUR command with a non-200: it refused.
+            # The firmware answers 200 only when the setter returned 0 and
+            # its error otherwise (A001513 V3.01.03).
+            _LOGGER.warning(
+                "camera %s refused a command: code %s (topic=%s)",
+                device_id,
+                mine,
+                pub_topic,
+            )
+            return False
 
         for topic, raw in messages:
             if ack_keyword and ack_keyword not in topic:
@@ -5435,6 +5463,79 @@ class CameraMixin(
 
         return False
 
+    async def _publish_wake(self, wake_items: list) -> bool:
+        """Publish the MQTT wake on its own. False only when there is no
+        broker connection to publish anything on."""
+        connected = True
+        try:
+            _, st = await self._persistent_request(wake_items, [], 2.0)
+            connected = st.get("error") != _NO_PERSISTENT_MQTT
+            if _mqtt_publish_delivered(st):
+                # Only a wake the broker took counts as the camera woken;
+                # a connect timeout or a failed publish must not stop the
+                # next command from waking it again.
+                self._last_wake_mono = time.monotonic()
+        except Exception:
+            # A failed wake must not stop the command: on a camera that is
+            # already up the command works without it.
+            _LOGGER.debug(
+                "camera %s: wake publish failed", self.device_id, exc_info=True
+            )
+        return connected
+
+    async def _resend_after_wake(
+        self,
+        wake_items: list,
+        publish_items: list,
+        sub_topics: list,
+        timeout: float,
+        *,
+        seq: "Optional[str]",
+        ack_keyword: str,
+        resend: "Callable[[], bool]",
+    ) -> list:
+        """Wake a battery camera again and send its unanswered command once
+        more; the messages that brought.
+
+        No answer means the command did not arrive: the A001513 (V3.01.03)
+        answers every setDevAttrReq with the request's seq, and stores the
+        value before it does. What makes it miss one it was woken for is a
+        view that ends in between. The wake grants 30 s under the same "busy"
+        mark as a live stream, the end of the stream clears that mark, and with
+        no mark left the camera sleeps in 0.1 s (0x4899c0), 2 to 7 s after the
+        close with the delays around it. A command leaves about 7 s after its
+        wake.
+
+        The same payload goes out again, so an answer to either counts. Both
+        wakes are sent, MQTT and HTTP: a camera that has gone to sleep has
+        left the broker.
+        """
+        if not resend():
+            return []
+        _LOGGER.info(
+            "camera %s did not answer a command: waking it and sending it once more",
+            self.device_id,
+        )
+        _spawn_bg(self.async_wake_camera(retries=1))
+        if not await self._publish_wake(wake_items):
+            return []
+        await asyncio.sleep(WAKE_SETTLE_S)
+        if not resend():
+            return []
+        messages, _ = await self._persistent_request(
+            publish_items,
+            sub_topics,
+            timeout,
+            until=lambda t, p: _own_answer([(t, p)], seq, ack_keyword) is not False,
+        )
+        if _own_answer(messages, seq, ack_keyword) is False:
+            _LOGGER.info(
+                "camera %s did not answer the second time either; the command "
+                "may not have reached it",
+                self.device_id,
+            )
+        return messages
+
     async def async_set_device_attribute(
         self,
         attr: str,
@@ -5457,6 +5558,13 @@ class CameraMixin(
         we add it ourselves.  onlyPubAck=false means camera sends
         setDevAttrResp matched by seq.  _mqtt_device_cmd sends a
         lowPowerActiveStateReq wake signal before this command.
+
+        A battery camera that does not answer is woken again and the write sent
+        once more, unless the same attribute has been written anew meanwhile
+        or it is the light (``_NEVER_RESENT``).
+        That call can take twice as long. Still no answer is reported as
+        before: True, as sent.
+
         Local-first: if a LAN control client is attached (see
         :meth:`attach_lan_client`) and reachable, the attribute is set over the
         LAN and the cloud round-trip is skipped; any LAN failure falls through to
@@ -5518,10 +5626,20 @@ class CameraMixin(
         )
         pub_topic = f"iot/v1/c/{direct_id or device_id}/device/setDevAttrReq"
         _LOGGER.info("setDevAttrReq: %s=%s -> %s  seq=%s", attr, value, device_id, seq)
+        self._attr_write_seq[attr] = seq
+
+        def _newest() -> bool:
+            return self._attr_write_seq.get(attr) == seq
+
         ok = await self._mqtt_device_cmd(
-            pub_topic, payload, timeout=timeout, ack_keyword="setDevAttr", seq=seq
+            pub_topic,
+            payload,
+            timeout=timeout,
+            ack_keyword="setDevAttr",
+            seq=seq,
+            resend=None if attr in _NEVER_RESENT else _newest,
         )
-        if ok:
+        if ok and _newest():
             self._note_attribute_written(attr, value)
         return ok
 

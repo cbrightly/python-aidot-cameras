@@ -747,6 +747,15 @@ the camera busy ends, the time left becomes 0.1 s. So a view that is closed
 properly should be followed by sleep within seconds, and one that just goes quiet
 is held for 20 s first. That part is read from the code and not yet measured.
 
+**Settings.** The same rule can lose a setting. A write to a battery camera leaves
+about 7 s after the wake sent ahead of it. That wake grants 30 s, but under the same
+mark as a live stream: when a view ends in those 7 s the mark goes and the camera
+sleeps with the write still to come. The A001513 answers every write it receives with
+the write's `seq`, so `async_set_device_attribute()` takes silence as "did not arrive":
+it wakes the camera again, by MQTT and HTTP, and sends the same write once more. Not
+if the attribute has been written anew in the meantime, and never for an action
+(`devActionReq`) or for the light. A second silence is reported as sent, as a first one was.
+
 **Media that arrives twice.** A camera the library reaches by two routes - the
 TURN relay and a NAT path, as for one behind a second NAT on another subnet -
 delivers every packet on both. The SDES bridge decrypts the first copy, and
