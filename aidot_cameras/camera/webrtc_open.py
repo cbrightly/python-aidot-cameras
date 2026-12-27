@@ -897,8 +897,20 @@ def watch_first_keyframe(receiver, event: asyncio.Event) -> bool:
 
 
 def dtls_on_track(
-    self, pc, on_frame, talk_pcm_provider, track_tasks, spawn_bg, status, trace, track
+    self,
+    pc,
+    on_frame,
+    talk_pcm_provider,
+    track_tasks,
+    spawn_bg,
+    status,
+    trace,
+    track,
+    *,
+    playback: bool = False,
 ) -> None:
+    """Take up a track of a DTLS session. ``playback``: the session plays a
+    recording off the card, whose video is never asked for a keyframe."""
     if track.kind == "audio":
         status(f"audio track: id={track.id} kind={track.kind}")
 
@@ -1006,14 +1018,18 @@ def dtls_on_track(
             except Exception as _pli_exc:
                 _LOGGER.debug("RTCP PLI attempt failed: %s", _pli_exc)
 
-        spawn_bg(
-            _keyframe_prompter(
-                _send_pli_once,
-                _first_video_frame,
-                interval=0.5,
-                max_tries=12,
+        # Not in a playback: the camera cannot make a keyframe out of a
+        # recording. Asked for one, it drops everything up to the next that
+        # is stored, some 3 s of the clip (A000088 V1.05.09 and V2.00.01).
+        if not playback:
+            spawn_bg(
+                _keyframe_prompter(
+                    _send_pli_once,
+                    _first_video_frame,
+                    interval=0.5,
+                    max_tries=12,
+                )
             )
-        )
         if on_frame is not None:
 
             def _on_frame_signal(_f, _on_frame=on_frame):
@@ -3348,6 +3364,7 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
             ps._status,
             ps._trace,
             track,
+            playback=ps._sd_playback is not None,
         )
 
     # Opened off the event loop: a caller such as Home Assistant flags (and

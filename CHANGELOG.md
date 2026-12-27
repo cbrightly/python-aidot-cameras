@@ -64,6 +64,8 @@ tested without a camera; no talk has been played with it yet.
   not answer is now sent once more after another wake, unless it has been changed again
   meanwhile; the light is not. Such a call can take about 30 s; still without an answer it is reported as
   sent, as before.
+- The first seconds of an H.264 card recording could be missing on an M3 Pro (A000088):
+  a playback no longer asks the camera for a keyframe.
 
 ## [1.9.1]
 

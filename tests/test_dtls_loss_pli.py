@@ -163,7 +163,7 @@ class _Pc:
         return [self._r]
 
 
-def _on_track(r, track, spawned=None):
+def _on_track(r, track, spawned=None, **kw):
     traces: list = []
 
     def _spawn(coro):
@@ -182,6 +182,7 @@ def _on_track(r, track, spawned=None):
         lambda *_a: None,
         traces.append,
         track,
+        **kw,
     )
     return traces
 
@@ -246,3 +247,33 @@ def test_the_start_prompter_stops_on_the_first_keyframe_with_no_decode(
         assert getattr(r, START_PLI_SENT_ATTR) == tr.count(_PT_PSFB)
 
     asyncio.run(_run())
+
+
+def test_a_card_playback_is_never_asked_for_a_keyframe():
+    """The A000088 answers by dropping the recording up to its next stored
+    keyframe, so the first seconds of the clip were lost."""
+
+    async def _run():
+        r, tr = _receiver()
+        track = _Track()
+        r._track = track
+        spawned: list = []
+        _on_track(r, track, spawned, playback=True)
+        assert spawned == []
+        for seq in range(1, 11):
+            await r._handle_rtp_packet(_packet(seq), arrival_time_ms=seq)
+        await r._handle_rtp_packet(_packet(210), arrival_time_ms=20)
+        assert tr.count(_PT_PSFB) == 0, tr.sent
+        assert tr.count(_PT_RTPFB) >= 1, tr.sent  # a lost packet is still asked for
+
+    asyncio.run(_run())
+
+
+def test_the_open_says_whether_it_is_a_playback():
+    import ast
+
+    from tests.ast_guards import calls_to, module_tree
+
+    (call,) = calls_to(module_tree("aidot_cameras.camera.webrtc_open"), "dtls_on_track")
+    said = {k.arg: ast.unparse(k.value) for k in call.keywords}
+    assert said == {"playback": "ps._sd_playback is not None"}
