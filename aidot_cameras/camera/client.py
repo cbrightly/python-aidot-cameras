@@ -8760,9 +8760,7 @@ class CameraMixin(
         # the main stream; `webrtc_set_codec` adds the H.265 video transceiver
         # for class 0 and 1 only. So the class decides codec and resolution.
         #
-        # This character was random hex until 2026-09-07, so 2 opens in 16 were
-        # class 0 or 1: those were the H.265 2560x1440 sessions an A001064 was
-        # thought to choose by itself.
+        # It was a random digit until 2026-09-07: see camera/live_view.py.
         #
         # Live views announce 2. Class 0 for every camera was tried on
         # 2026-08-31 and gave the A000088 media in 0 of 9 opens: it got the

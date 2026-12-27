@@ -16,6 +16,16 @@ command (firmware of the A000088, A001064 and A001513, read 2026-12-26):
 Every live view opens as class 2 with PRE_LINK. The two choices here are both
 off by default: ``CameraMixin.sdes_main_stream`` and
 ``CameraMixin.live_play_at_connect``.
+
+Until 2026-09-07 the client class was a random hex digit, as all of field 2 was,
+so about 2 opens in 16 announced class 0 or 1 and got the main stream. It was
+taken for the camera's own choice: for what looked like the same request an
+A001064 sent H.264 at 1280x720 in nine sessions and H.265 at 2560x1440 in two,
+and H.265 in 15 of 107 opens whose offer was pinned to H.264 (2026-08-26). The
+pin (``AIDOT_SDES_VIDEO_PT``) and the retry of a session in the other codec
+(``AIDOT_PINNED_CODEC_RETRIES``) date from then. With class 2 there is no H.265
+to get, and both stay as a safety net. Codecs, sizes and bitrates measured
+before that date are of whichever stream the digit happened to pick.
 """
 
 from __future__ import annotations

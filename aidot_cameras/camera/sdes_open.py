@@ -1205,8 +1205,8 @@ def describe_video_profile(pt) -> str:
 
     An A001064 was measured serving two profiles for what looked like identical
     requests - H264 1280x720 at 2.5-4.0 Mbps and H265 2560x1440 at ~1.1 Mbps.
-    What selects one is the client class in our own peer id (firmware read
-    2026-12-26, see camera/live_view.py), which was a random digit then.
+    What selects one is the client class in our own peer id, a random digit
+    then: see camera/live_view.py.
     Bitrate figures gathered before 2026-08-07 cannot be compared, since the
     codec that produced each one was never written down.
 
@@ -1879,9 +1879,8 @@ def _pinned_codec_retry_limit() -> int:
 
     ``AIDOT_PINNED_CODEC_RETRIES``, read per call and guarded like the other
     tunables; 0 serves every session as it comes. The default of 2 (three
-    tries) turned a 14% chance of an H.265 session into about 0.3%. That chance
-    was our own random client class; the class a live view announces now has no
-    H.265, so this should not be needed.
+    tries) turned a 14% chance of an H.265 session into about 0.3%. It should
+    not be needed any more: see camera/live_view.py.
     """
     val = settings.read_or_none("AIDOT_PINNED_CODEC_RETRIES")
     if val is not None:
@@ -3126,16 +3125,12 @@ def _resolve_sdes_video_pt(stream_settings=None) -> Optional[int]:
     """Pin the OFFER to one video codec: H.264 (96) unless told otherwise.
 
     What decides between H264 (96) and H265 (97) is the client class in our own
-    peer id, not the camera and not this pin (firmware read 2026-12-26): class 2,
-    which live views announce, is given the H.264 sub stream and no H.265
-    transceiver at all. The pin dates from when that class was a random digit.
-    An A001064 then sent H264 in nine and H265 in two of eleven sessions for
-    what looked like the same request, the resolution following the codec
-    (1280x720 and 2560x1440), and only an H.264 session feeds the in-sync HLS
-    stream. It is kept because it says what is wanted and costs nothing. It is
-    not consulted for a full-resolution view (``sdes_main_stream``), which
-    offers both: the H.265 transceiver is only made for an offer with two.
-    The pin is the default since 1.0.0rc44.
+    peer id, not the camera and not this pin: see camera/live_view.py. The pin
+    is kept because it says what is wanted and costs nothing, and only an H.264
+    session feeds the in-sync HLS stream. It is not consulted for a
+    full-resolution view (``sdes_main_stream``), which offers both: the H.265
+    transceiver is only made for an offer with two. The pin is the default
+    since 1.0.0rc44.
 
     It is the OFFER that matters, not the answer.  Traced live with every status
     line printed: this path sends webrtcReq carrying our offer and then reports
@@ -3177,7 +3172,7 @@ def _serve_video_pt(observed, answer, pinned) -> "Optional[int]":
     DTS noise.
 
     The answer and the wire agree: measured 2026-09-04 by reading the first
-    decrypted NAL of 44 cold opens (made with a random client class) --
+    decrypted NAL of 44 cold opens (client class random, see camera/live_view.py) --
     40 of the 44 negotiated H.264 (payload begins 0x67, an H.264 SPS with
     profile_idc 0x4D level 0x1F, matching the avc1.4D001F go2rtc reports) and 4
     negotiated H.265 (0x40/0x42/0x44 -- VPS, SPS, PPS -- then 0x62 FU

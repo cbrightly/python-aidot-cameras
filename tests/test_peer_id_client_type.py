@@ -81,10 +81,10 @@ class TestTheClassCharacterIsWeb:
     runs**, nearly all on the first attempt.
 
     So the class is pinned to WEB, which is what a known-good vendor client
-    announces, instead of a random hex digit that was out of range 11 times in
-    16. Class 2 is NOT one of the smart-home classes (3 and 4) that skip the
-    camera's keepalive watchdog, so this changes what we claim to be and
-    nothing about how the session is policed.
+    announces (what it was before: camera/live_view.py). Class 2 is NOT one of
+    the smart-home classes (3 and 4) that skip the camera's keepalive watchdog,
+    so this changes what we claim to be and nothing about how the session is
+    policed.
     """
 
     def test_field2_announces_client_class_2(self, tmp_path, monkeypatch):

@@ -568,10 +568,8 @@ taken 2.4 and 2.8 s after.
 
 ### A pinned camera that sends H.265 (in-sync HLS)
 
-This should no longer happen. The H.265 came from the client class in our own
-peer id, a random digit until 2026-09-07: about 2 opens in 16 announced class 0
-or 1 and got the main stream. A live view announces class 2 now, which has no
-H.265. The retry below is left in place in case.
+This should no longer happen; the docstring of `aidot_cameras/camera/live_view.py`
+says why it did. The retry below is left in place in case.
 
 With `AIDOT_HLS_DIRECT_TS` on and the offer pinned to H.264
 (`AIDOT_SDES_VIDEO_PT=96`), the in-sync TS is promised to the consumer before
