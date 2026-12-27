@@ -55,6 +55,10 @@ tested without a camera; no talk has been played with it yet.
 
 ### Deprecated
 - `AIDOT_SDES_TALK_FILL` is accepted and ignored, with one warning.
+- **The first view after another login of the account could fail**: the wake of a battery
+  camera, the ICE servers and the device user info are now asked for once more with a
+  renewed sign-in, like every other cloud request. A view that opens waits at most 8 s
+  for the renewal, and several requests refused together renew it once.
 
 ## [1.9.1]
 

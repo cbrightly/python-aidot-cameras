@@ -216,7 +216,8 @@ def test_every_auth_retry_passes_the_body_it_classified():
     """A classifier nothing calls with a body is dead code.
 
     Each retry site reads `if self._is_auth_error(X) and await
-    self._async_refresh_auth_token(...)`. If the second call is bare, the code
+    _refresh_for_retry(self, X, ...)`, which hands X to
+    `_async_refresh_auth_token`. If either call is made without it, the code
     that decides between a refresh and a full login never sees the response and
     every code falls back to refresh-first - the exact behaviour this change
     exists to end. Checked on the AST of every such `and`.
@@ -234,13 +235,32 @@ def test_every_auth_retry_passes_the_body_it_classified():
                 isinstance(first, ast.Call)
                 and name_of(first) == "_is_auth_error"
                 and isinstance(second, ast.Await)
-                and name_of(second.value) == "_async_refresh_auth_token"
+                and name_of(second.value)
+                in ("_async_refresh_auth_token", "_refresh_for_retry")
             ):
                 sites.append((first, second.value))
     assert sites, "no auth-retry call sites found - did the shape change?"
     wrong = [
         (ast.unparse(cls), ast.unparse(ref))
         for cls, ref in sites
-        if [ast.unparse(a) for a in ref.args] != [ast.unparse(a) for a in cls.args]
+        if ast.unparse(cls.args[0]) not in [ast.unparse(a) for a in ref.args]
     ]
     assert not wrong, f"a retry site refreshed without the body it classified: {wrong}"
+
+
+def test_the_shared_refresh_hands_the_body_on():
+    """`_refresh_for_retry` sits between the retry site and the refresh."""
+    import asyncio
+
+    from aidot_cameras.camera import client as cc
+
+    seen = []
+
+    class _Cam:
+        async def _async_refresh_auth_token(self, data=None):
+            seen.append(data)
+            return True
+
+    body = {"code": 21025}
+    assert asyncio.run(cc._refresh_for_retry(_Cam(), body, "", None)) is True
+    assert seen == [body]

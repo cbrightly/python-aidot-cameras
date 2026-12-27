@@ -339,8 +339,10 @@ async def _cloud_request(
     headers: "Callable[[], dict]",
     timeout: float,
     json_body: Any = None,
+    data: Optional[str] = None,
     params: Optional[dict] = None,
     with_status: bool = False,
+    refresh_timeout: Optional[float] = None,
 ) -> Any:
     """One cloud REST call, as its decoded JSON, with the single auth retry.
 
@@ -355,11 +357,21 @@ async def _cloud_request(
     ``(status, body)`` instead, the status of the last attempt, and a body
     that does not decode is None rather than an exception, so a caller that
     must tell an error reply from a success can.
+
+    ``data`` is a body that is already JSON text. ``refresh_timeout`` bounds
+    the wait for the new token (0: do not ask for one); see
+    ``_refresh_for_retry``.
     """
     import aiohttp
 
+    used_token = ""
+
     async def _fetch():
+        nonlocal used_token
+        used_token = _access_token(self)
         kwargs: dict = {}
+        if data is not None:
+            kwargs["data"] = data
         if json_body is not None:
             kwargs["json"] = json_body
         if params is not None:
@@ -381,11 +393,64 @@ async def _cloud_request(
     status, body = await _fetch()
     if (
         isinstance(body, dict)
+        and refresh_timeout != 0
         and self._is_auth_error(body)
-        and await self._async_refresh_auth_token(body)
+        and await _refresh_for_retry(self, body, used_token, refresh_timeout)
     ):
         status, body = await _fetch()  # retry once with the refreshed token
     return (status, body) if with_status else body
+
+
+#: The longest a request made while a view is opening waits for a new token.
+#: The account client's login has no timeout of its own, and an open that
+#: waited 10 s for such a request must not come to wait minutes for it.
+_OPEN_REFRESH_MAX_S = 8.0
+
+
+def _access_token(self) -> str:
+    """The account's access token as the shared login data holds it now."""
+    info = getattr(self, "_user_info", None)
+    if not isinstance(info, dict):
+        return ""
+    return info.get("accessToken") or info.get("access_token") or ""
+
+
+async def _refresh_for_retry(
+    self, body: dict, used_token: str, timeout: Optional[float]
+) -> bool:
+    """Is there a token worth a second try, after ``body`` refused the first?
+
+    An open asks for several things at once, so one expired token is refused
+    several times. One refresh serves them all: a caller that finds the token
+    changed since its request went out does not ask for another, which could
+    void the one the others are using.
+
+    With ``timeout`` a refresh that takes longer is left to finish on its own,
+    for the next request, and this caller goes on without it. It is not
+    cancelled: the server may already have replaced the old token.
+    """
+
+    async def _one() -> bool:
+        lock = getattr(self, "_auth_refresh_lock", None)
+        if not isinstance(lock, asyncio.Lock):
+            lock = self._auth_refresh_lock = asyncio.Lock()
+        async with lock:
+            if used_token and _access_token(self) not in ("", used_token):
+                return True
+            return bool(await self._async_refresh_auth_token(body))
+
+    if timeout is None:
+        return await _one()
+    task = _spawn_bg(_one())
+    done, _ = await asyncio.wait({task}, timeout=timeout)
+    if not done:
+        _LOGGER.debug(
+            "camera %s: no new token within %.0f s, going on without it",
+            self.device_id,
+            timeout,
+        )
+        return False
+    return not task.cancelled() and task.exception() is None and task.result()
 
 
 def _event_recording_list_body(
@@ -4223,30 +4288,32 @@ class CameraMixin(
     async def _async_post_ok(
         self,
         url: str,
-        headers: dict,
+        headers: "Callable[[], dict]",
         body: str,
         *,
         timeout: float = 10.0,
         label: str = "ipc post",
+        refresh: bool = True,
     ) -> bool:
         """POST a JSON ``body`` string to a Leedarson IPC endpoint; True on success.
 
         Success = HTTP 200 with a ``code`` of 0/200/absent. Best-effort: any
         network/parse error returns False, never raises. Shared by the wake and
-        liveStreamParam provisioning calls.
+        liveStreamParam provisioning calls. An expired token is refreshed and
+        the request sent once more, unless ``refresh`` is off; ``headers`` is
+        called for each attempt so that it carries the new one.
         """
-        import aiohttp
-
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
-                    url,
-                    headers=headers,
-                    data=body,
-                    timeout=aiohttp.ClientTimeout(total=timeout),
-                ) as resp:
-                    status = resp.status
-                    data = await resp.json(content_type=None)
+            status, data = await _cloud_request(
+                self,
+                "post",
+                url,
+                headers=headers,
+                data=body,
+                timeout=timeout,
+                with_status=True,
+                refresh_timeout=_OPEN_REFRESH_MAX_S if refresh else 0,
+            )
             code = data.get("code") if isinstance(data, dict) else None
             ok = status == 200 and (code in (None, 0, 200, "0", "200"))
             _LOGGER.debug(
@@ -4262,7 +4329,12 @@ class CameraMixin(
             _LOGGER.debug("%s failed for %s: %s", label, self.device_id, exc)
             return False
 
-    async def _async_http_low_power(self, status: str) -> bool:
+    def _owner_headers(self) -> dict:
+        """The smarthome headers plus ``owner``, which the wake and
+        liveStreamParam endpoints require (n.java:71)."""
+        return {**self._leedarson_headers(), "owner": self._owner_id()}
+
+    async def _async_http_low_power(self, status: str, *, refresh: bool = True) -> bool:
         """POST the low-power endpoint with ``status`` ``"wakeup"`` or
         ``"sleep"``: the app's ``wakeUpOrSleep``, both directions.
 
@@ -4274,15 +4346,41 @@ class CameraMixin(
         the MQTT ``lowPowerActiveStateReq``, which only lands if the camera is
         already connected.  Returns True if the request was accepted (HTTP 200).
         """
-        # The wake endpoint (unlike recording/playback) DOES require owner (n.java:71).
-        headers = self._leedarson_headers()
-        headers["owner"] = self._owner_id()
         url = (
             f"{self._smarthome_base}/api/ipc/devices/"
             f"{self.device_id}/lowPowerActiveState"
         )
         body = json.dumps({"deviceId": self.device_id, "status": status})
-        return await self._async_post_ok(url, headers, body, label=f"http {status}")
+        return await self._async_post_ok(
+            url,
+            self._owner_headers,
+            body,
+            label=f"http {status}",
+            refresh=refresh,
+        )
+
+    async def _async_platform_wake(self) -> None:
+        """The wake of an open's signalling, over the platform API (v32).
+
+        Fire-and-forget beside the MQTT wake: never raises, and nothing waits
+        for it. An expired token is refreshed and the wake sent once more.
+        """
+        try:
+            status, _ = await _cloud_request(
+                self,
+                "post",
+                f"{self._aidot_v32_base}/devices/{self.device_id}/lowPowerActiveState",
+                headers=self._aidot_headers,
+                json_body={"deviceId": self.device_id, "status": "wakeup"},
+                timeout=8,
+                with_status=True,
+                refresh_timeout=_OPEN_REFRESH_MAX_S,
+            )
+            _LOGGER.debug("lowPowerActiveState HTTP %d for %s", status, self.device_id)
+        except Exception as exc:
+            _LOGGER.debug(
+                "lowPowerActiveState HTTP failed for %s: %s", self.device_id, exc
+            )
 
     def _live_stream_param_request(self):
         """Build ``(url, headers, body)`` for the liveStreamParam provision call.
@@ -4291,10 +4389,8 @@ class CameraMixin(
         body MUST be a JSON array of device ids (object body -> HTTP 500) and the
         ``owner`` header is required (as on the wake endpoint).
         """
-        headers = self._leedarson_headers()
-        headers["owner"] = self._owner_id()
         url = f"{self._smarthome_base}/api/ipc/liveStream/liveStreamParam"
-        return url, headers, json.dumps([self.device_id])
+        return url, self._owner_headers(), json.dumps([self.device_id])
 
     async def _async_fetch_live_stream_param(self) -> bool:
         """Provision the camera's live-stream session via the cloud (app parity).
@@ -4313,8 +4409,10 @@ class CameraMixin(
         toward KVS and our bridge receives no video RTP.  Best-effort: returns True
         on HTTP 200.
         """
-        url, headers, body = self._live_stream_param_request()
-        return await self._async_post_ok(url, headers, body, label="liveStreamParam")
+        url, _, body = self._live_stream_param_request()
+        return await self._async_post_ok(
+            url, self._owner_headers, body, label="liveStreamParam"
+        )
 
     async def async_wake_camera(self, retries: int = 2) -> bool:
         """Wake a battery camera on demand via the cloud HTTP low-power endpoint.
@@ -4332,13 +4430,14 @@ class CameraMixin(
         """The wake-or-sleep request with the app's retry: ``retries`` attempts
         a second apart, True on the first the cloud accepts. A refusal is
         said at WARNING once, with the status, so the caller's error has a
-        reason behind it in the log. A no-op (True) on mains cameras, which
-        never sleep."""
+        reason behind it in the log. Only the first attempt renews an expired
+        token, so that a wake cannot wait for two logins. A no-op (True) on
+        mains cameras, which never sleep."""
         if not self.is_battery_camera:
             return True
         attempts = max(1, retries)
         for attempt in range(attempts):
-            if await self._async_http_low_power(status):
+            if await self._async_http_low_power(status, refresh=attempt == 0):
                 return True
             if attempt < attempts - 1:
                 await asyncio.sleep(1.0)
@@ -5032,15 +5131,16 @@ class CameraMixin(
 
         ids = all_device_ids or [self.device_id]
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
-                    f"{self._aidot_v21_base}/devices/batchGetDeviceUserInfo",
-                    json={"deviceIds": ids},
-                    headers=self._aidot_headers(),
-                    timeout=aiohttp.ClientTimeout(total=10),
-                ) as resp:
-                    body = await resp.json(content_type=None)
-                    status = resp.status
+            status, body = await _cloud_request(
+                self,
+                "post",
+                f"{self._aidot_v21_base}/devices/batchGetDeviceUserInfo",
+                json_body={"deviceIds": ids},
+                headers=self._aidot_headers,
+                timeout=10,
+                with_status=True,
+                refresh_timeout=_OPEN_REFRESH_MAX_S,
+            )
             self._device_user_info_unreachable_logged = False
 
             # Server may return a bare JSON array OR {"data": [...]} / {"data": {}}
@@ -5077,6 +5177,11 @@ class CameraMixin(
                     )
             else:
                 data = {}
+                _LOGGER.warning(
+                    "batchGetDeviceUserInfo reply for %s is not JSON (status=%s)",
+                    self.device_id,
+                    status,
+                )
 
             # Find the entry for this device
             if isinstance(data, dict):
@@ -8632,8 +8737,6 @@ class CameraMixin(
         Cached between cold opens until just before the server-provided ttl, so
         a re-open (after the warm-hold lapses) skips this ~2s fetch.
         """
-        import aiohttp
-
         if (
             self._cached_ice_config is not None
             and time.time() < self._ice_config_expiry
@@ -8655,22 +8758,28 @@ class CameraMixin(
         url = f"{aidot_api_base(self._region)}/v29/api/webrtc/iceConfig?forceRefresh=0"
 
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
+            status, cfg = await _cloud_request(
+                self,
+                "get",
+                url,
+                headers=self._aidot_headers,
+                timeout=10,
+                with_status=True,
+                refresh_timeout=_OPEN_REFRESH_MAX_S,
+            )
+            # A refused token comes back as a code in an HTTP 200. Handed on as
+            # a config it took the place of the servers the camera's own
+            # getIceConfigResp would have brought.
+            if status != 200 or not isinstance(cfg, dict) or self._is_auth_error(cfg):
+                _LOGGER.warning(
+                    "async_get_ice_config_http: HTTP %s code %s from %s",
+                    status,
+                    cfg.get("code") if isinstance(cfg, dict) else None,
                     url,
-                    headers=self._aidot_headers(),
-                    timeout=aiohttp.ClientTimeout(total=10),
-                ) as resp:
-                    if resp.status != 200:
-                        _LOGGER.warning(
-                            "async_get_ice_config_http: HTTP %s from %s",
-                            resp.status,
-                            url,
-                        )
-                        return None
-                    cfg = await resp.json(content_type=None)
-                    self._cache_ice_config(cfg)
-                    return cfg
+                )
+                return None
+            self._cache_ice_config(cfg)
+            return cfg
         except Exception as exc:
             _LOGGER.warning("async_get_ice_config_http failed: %r", exc)
             return None

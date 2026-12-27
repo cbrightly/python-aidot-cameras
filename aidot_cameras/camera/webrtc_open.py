@@ -2484,29 +2484,7 @@ async def _dtls_open_host_candidate_and_ice_config_req(
             )
         )
 
-        async def _http_wake() -> None:
-            try:
-                import aiohttp as _aiohttp_w
-
-                async with _aiohttp_w.ClientSession() as _ws:
-                    async with _ws.post(
-                        f"{self._aidot_v32_base}/devices/{ps.device_id}"
-                        "/lowPowerActiveState",
-                        json={"deviceId": ps.device_id, "status": "wakeup"},
-                        headers=self._aidot_headers(),
-                        timeout=_aiohttp_w.ClientTimeout(total=8),
-                    ) as _wr:
-                        _LOGGER.debug(
-                            "lowPowerActiveState HTTP %d for %s",
-                            _wr.status,
-                            ps.device_id,
-                        )
-            except Exception as _we:
-                _LOGGER.debug(
-                    "lowPowerActiveState HTTP failed for %s: %s", ps.device_id, _we
-                )
-
-        _spawn_bg(_http_wake())
+        _spawn_bg(self._async_platform_wake())
         # setKeepAliveTime keeps the camera active for ~25 s after wake so the
         # SCTP + LIVING handshake can complete. For BATTERY cameras a renewal
         # loop (CameraMixin._keepalive_renew_loop, started by start_keepalive)
@@ -2537,7 +2515,7 @@ async def _dtls_open_host_candidate_and_ice_config_req(
             ps.outgoing_q.put_nowait(
                 (f"iot/v1/s/{ps.user_id}/IPC/getIceConfigReq", _ice_req_payload)
             )
-            _spawn_bg(_http_wake())
+            _spawn_bg(self._async_platform_wake())
             try:
                 await asyncio.wait_for(ps.camera_ready_ev.wait(), timeout=5.0)
                 ps._status("Camera awake - got MQTT signal (after retry)")
