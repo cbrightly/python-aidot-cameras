@@ -66,6 +66,8 @@ tested without a camera; no talk has been played with it yet.
   sent, as before.
 - The first seconds of an H.264 card recording could be missing on an M3 Pro (A000088):
   a playback no longer asks the camera for a keyframe.
+- `async_get_sd_thumbnails` with more than 20 recordings got no picture at all: a camera
+  does not answer a request for more. The library now asks for 20 at a time.
 
 ## [1.9.1]
 

@@ -572,6 +572,11 @@ def sd_thumbnail_request(records: "list", channel: int) -> bytes:
     return out
 
 
+#: The most recordings one 0x4b9 request may name. To more the camera answers
+#: nothing at all ("Thumnail req count too many", A001064 V3.05.25; the
+#: A000088 has the same text).
+_SD_THUMBNAIL_MAX = 20
+
 #: JPEG start and end markers, and how far from the end of a thumbnail the end
 #: marker may sit and still be taken as the picture's own. The camera appends
 #: 4 bytes after the picture (measured); the window is a little wider than
@@ -656,35 +661,44 @@ class _CameraSdExtrasMixin:
         the recording's start it belongs to; a recording the camera has no
         picture for simply gets no reply. Returns what came back, possibly
         nothing: an empty dict means no pictures, not a failure.
+
+        One request goes out for each 20 records, the most a camera takes, one
+        after the other in the order given. A request that draws no reply at
+        all is the last, and what came before it is returned. ``timeout`` and
+        ``more_timeout`` are for each request.
         """
         if session is None:
             session = getattr(self, "_stream_session", None)
         if not records or not _session_is_live(session):
             return {}
         by_s = {_record_epoch_s(r): r for r in records}
-        channel = (getattr(self, "_sd_thumb_channel", 0) % 1000) + 1
-        self._sd_thumb_channel = channel
-        try:
-            replies = await session.async_avio_request_all(
-                IOTYPE_USER_IPCAM_SD_THUMBNAIL_REQ,
-                sd_thumbnail_request(records, channel),
-                response_cmd=IOTYPE_USER_IPCAM_SD_THUMBNAIL_RESP,
-                timeout=timeout,
-                more_timeout=more_timeout,
-                max_replies=len(records),
-            )
-        except Exception as exc:
-            _LOGGER.debug("SD thumbnails failed for %s: %s", self.device_id, exc)
-            return {}
         out: "dict[Any, bytes]" = {}
-        for reply in replies:
-            parsed = parse_sd_thumbnail(reply.payload)
-            if parsed is None:
-                continue
-            _ch, when, picture = parsed
-            record = by_s.get(when)
-            if record is not None and picture:
-                out[record] = picture
+        for i in range(0, len(records), _SD_THUMBNAIL_MAX):
+            batch = records[i : i + _SD_THUMBNAIL_MAX]
+            channel = (getattr(self, "_sd_thumb_channel", 0) % 1000) + 1
+            self._sd_thumb_channel = channel
+            try:
+                replies = await session.async_avio_request_all(
+                    IOTYPE_USER_IPCAM_SD_THUMBNAIL_REQ,
+                    sd_thumbnail_request(batch, channel),
+                    response_cmd=IOTYPE_USER_IPCAM_SD_THUMBNAIL_RESP,
+                    timeout=timeout,
+                    more_timeout=more_timeout,
+                    max_replies=len(batch),
+                )
+            except Exception as exc:
+                _LOGGER.debug("SD thumbnails failed for %s: %s", self.device_id, exc)
+                break
+            if not replies:
+                break
+            for reply in replies:
+                parsed = parse_sd_thumbnail(reply.payload)
+                if parsed is None:
+                    continue
+                _ch, when, picture = parsed
+                record = by_s.get(when)
+                if record is not None and picture:
+                    out[record] = picture
         return out
 
     async def async_delete_sd_recordings(

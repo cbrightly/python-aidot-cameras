@@ -13,6 +13,8 @@ import struct
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import pytest
+
 from aidot_cameras.camera.constants import (
     IOTYPE_USER_IPCAM_DELLISTEVENT_REQ,
     IOTYPE_USER_IPCAM_DELLISTEVENT_RESP,
@@ -183,6 +185,65 @@ def test_thumbnails_come_back_ending_at_the_end_marker(make_camera_device_client
     sess = _Session(thumbs={_record_epoch_s(REC): JPEG + b"\x00\x01\x02\x03"})
     out = asyncio.run(cam.async_get_sd_thumbnails([REC], session=sess))
     assert out == {REC: JPEG}
+
+
+def _many(n):
+    """``n`` recordings a minute apart."""
+    return [
+        SdEvent(2026, 11, 9, 14, i, 7, channel=0, event=2, status=0) for i in range(n)
+    ]
+
+
+def _starts(payload):
+    n = (len(payload) - 4) // 8
+    return list(struct.unpack_from(f"<{n}q", payload, 4))
+
+
+@pytest.mark.parametrize(
+    "n, sizes", [(1, [1]), (20, [20]), (21, [20, 1]), (45, [20, 20, 5])]
+)
+def test_no_request_names_more_than_the_camera_takes(
+    make_camera_device_client, n, sizes
+):
+    cam = make_camera_device_client("A001064")
+    records = _many(n)
+    starts = [_record_epoch_s(r) for r in records]
+    sess = _Session(thumbs={s: b"\xff\xd8%d" % s for s in starts})
+    out = asyncio.run(cam.async_get_sd_thumbnails(records, session=sess))
+    assert out == {r: b"\xff\xd8%d" % s for r, s in zip(records, starts, strict=True)}
+    assert [len(_starts(p)) for _, p in sess.sent] == sizes
+    assert [s for _, p in sess.sent for s in _starts(p)] == starts
+    # each request under a number of its own
+    channels = [struct.unpack_from("<I", p, 0)[0] for _, p in sess.sent]
+    assert len(set(channels)) == len(channels)
+
+
+def test_a_request_without_any_reply_is_the_last(make_camera_device_client):
+    """Asked for a screenful, a camera that has stopped answering would hold
+    the caller for a full wait per request."""
+    cam = make_camera_device_client("A001064")
+    records = _many(60)
+    first = {_record_epoch_s(r): b"\xff\xd8x" for r in records[:20]}
+    sess = _Session(thumbs=first)
+    out = asyncio.run(cam.async_get_sd_thumbnails(records, session=sess))
+    assert list(out) == records[:20]
+    assert len(sess.sent) == 2
+
+
+def test_what_came_before_a_failure_is_kept(make_camera_device_client):
+    cam = make_camera_device_client("A001064")
+    records = _many(40)
+    sess = _Session(thumbs={_record_epoch_s(r): b"\xff\xd8x" for r in records})
+    ask = sess.async_avio_request_all
+
+    async def _fails_second(*a, **kw):
+        if sess.sent:
+            raise ConnectionError("closed")
+        return await ask(*a, **kw)
+
+    sess.async_avio_request_all = _fails_second
+    out = asyncio.run(cam.async_get_sd_thumbnails(records, session=sess))
+    assert list(out) == records[:20]
 
 
 def test_thumbnails_need_a_live_session(make_camera_device_client):
