@@ -6,6 +6,11 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.9.1]
+
+**What you will notice:** a stop ends a held pan at once, and an M3 Pro (A000088) no longer
+offers a package detection it does not keep.
+
 ### Added
 - `async_get_sd_recordings(continuous_days=...)`: the recordings made round the clock
   over a shorter span than the events, in one listing. `continuous_answered` in the
