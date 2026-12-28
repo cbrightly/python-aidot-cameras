@@ -6,6 +6,11 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Fixed
+- **Every SD card recording played as a growing file left a warning in the log**, ffmpeg's
+  "Timestamps are unset in a packet". The first picture is now written with its time; the
+  file's timing is as before.
+
 ## [1.11.0]
 
 **What you will notice:** nothing by itself. A program can now draw privacy and detection

@@ -299,6 +299,8 @@ def _play(tmp_path, *, seconds, fps, speed, **camera):
     try:
         asyncio.run(run())
         assert writer.poll() == 0, said.read_text()[-2000:]
+        # Every recording left this in the log: the first picture had none.
+        assert "Timestamps are unset" not in said.read_text()
     finally:
         cam.stop = True
         writer.kill()

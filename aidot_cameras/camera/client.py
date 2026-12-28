@@ -1408,8 +1408,12 @@ def _build_sdes_serve_cmd(
         # (sd_playback.RecordingFeed). Sound may come long after its picture
         # (whole_sound), and the muxer waits for it however long that is; what
         # it has goes to the file at once.
+        # ffmpeg reads the first H.265 picture from RTP without a timestamp,
+        # whatever is sent, and warned of it in every recording's log. Its place
+        # is the start, where the feed's sound starts too: ffmpeg's own count.
         dest_args = [
             *["-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy"],
+            *["-bsf:v", "setts=pts='if(eq(PTS,NOPTS),max(DTS,0),PTS)'"],
             *["-af", "aresample=async=1:first_pts=0"],
             *["-c:a", "aac", "-ar", "48000", "-b:a", "64k"],
             *time_args,
