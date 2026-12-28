@@ -10,6 +10,9 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 - **Every SD card recording played as a growing file left a warning in the log**, ffmpeg's
   "Timestamps are unset in a packet". The first picture is now written with its time; the
   file's timing is as before.
+- **A closed view of an A000088 could go on in the camera for up to 20 s**, with its
+  viewer place taken, when one packet was lost: of the two that end a session only one
+  was sent once the view had run for 1.5 s. Both are sent now.
 
 ## [1.11.0]
 

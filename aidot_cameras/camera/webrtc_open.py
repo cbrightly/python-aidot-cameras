@@ -899,6 +899,26 @@ def watch_first_keyframe(receiver, event: asyncio.Event) -> bool:
     return True
 
 
+def hold_empty_sender_reports(sender) -> None:
+    """Keep ``sender``'s RTCP reports from the camera, but not its BYE.
+
+    aiortc sends the BYE when the sender is stopped, which is when the session
+    is closed. An A000088 ends the session on it at once, as it does on the
+    DTLS close_notify that follows (read in the firmware). Held back with the
+    reports, that left the close_notify alone to say so: one UDP packet, and a
+    session kept for up to 20 s when it is lost.
+    """
+    from .._vendor.aiortc.rtp import RtcpByePacket
+
+    send = sender._send_rtcp
+
+    async def _bye_only(packets) -> None:
+        if any(isinstance(p, RtcpByePacket) for p in packets):
+            await send(packets)
+
+    sender._send_rtcp = _bye_only
+
+
 def dtls_on_track(
     self,
     pc,
@@ -921,28 +941,22 @@ def dtls_on_track(
         # aiortc's RTCRtpSender fires RTCP SR every ~1 s with
         # packet_count=0.  Camera firmware interprets 25 s of
         # zero-packet SR as "viewer not transmitting audio -> stop
-        # sending audio to them."  We patch the sender's _send_rtcp
-        # to a no-op so no SR reaches the camera.
+        # sending audio to them."  So none of its SRs reaches the camera
+        # (hold_empty_sender_reports).
         #
         # In talk mode we attach a REAL PCMA sender, so its RTCP SR
         # carries genuine packet counts - skip the suppression so the
         # camera sees a properly-transmitting viewer.
         async def _suppress_audio_sender_rtcp() -> None:
-            # Patch _send_rtcp on the sender instance to a no-op so
-            # the RTCP SR loop keeps running (no BYE sent) but every
-            # SR with packet_count=0 is silently discarded.
-            # Cancelling the task instead would trigger a RTCP BYE,
-            # signalling "sender done" to the camera - worse outcome.
+            # The RTCP SR loop keeps running and its reports are dropped.
+            # Cancelling the task instead would send the RTCP BYE now,
+            # and the camera ends the session on that.
             await asyncio.sleep(1.5)  # wait for sender to start
             for _t in pc.getTransceivers():
                 if _t.kind == "audio":
-
-                    async def _noop_rtcp(_pkts, **_kw):
-                        pass
-
-                    _t.sender._send_rtcp = _noop_rtcp
+                    hold_empty_sender_reports(_t.sender)
                     trace(
-                        "audio sender: _send_rtcp patched -> no-op"
+                        "audio sender: reports held back"
                         " (suppresses 0-packet SR audio watchdog)"
                     )
                     break

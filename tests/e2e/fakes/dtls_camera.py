@@ -91,6 +91,10 @@ def _video_track():
 class FakeDtlsCamera(FakeCameraSignaling):
     """An A000088-shaped camera that answers with a real DTLS peer."""
 
+    #: answer the audio section sendrecv, as the real camera does; no sound
+    #: is sent either way
+    audio_both_ways: bool = False
+
     def __init__(
         self,
         broker_url: str,
@@ -265,6 +269,8 @@ class FakeDtlsCamera(FakeCameraSignaling):
                 tc.setCodecPreferences(h264)
                 tc.direction = "sendonly"
                 tc.sender.replaceTrack(_video_track())
+            elif self.audio_both_ways:
+                tc.direction = "sendrecv"
 
         await pc.setLocalDescription(await pc.createAnswer())
         self._pcs[peer_id] = pc
