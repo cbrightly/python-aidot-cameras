@@ -6,6 +6,15 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Added
+- **The next SD card recording without a new connection**, on an A001064 or A001513:
+  `async_sd_play_next(record, output_path=...)` on the session that is playing one into a
+  file. The first packet of the next recording came 0.35 to 0.38 s after the command, where
+  a new session took 3.3 to 5.6 s. The file of the recording before is finished as `stop()`
+  would, whether it had ended or not. `can_play_next` says whether the session can take
+  one: always False on an A000088, and once nothing has come for 30 s (10 s from a battery
+  camera), when the session ends as before. See docs/CAMERAS.md.
+
 ## [1.9.2]
 
 **What you will notice:** a light turned on by hand no longer ends its automation, a talk

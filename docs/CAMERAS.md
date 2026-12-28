@@ -1084,7 +1084,9 @@ await session.stop()
 On an SDES camera the returned `SdesSession` is served like a live one
 (`output_path`, `rtsp_push_url`, `on_frame`), but it carries the recording; on
 a DTLS camera it is a `WebRTCSession` recording to a `.ts` file (below). Both
-take the same controls. It is not kept alive or reopened; to play again, call `async_open_sd_playback` again. While
+take the same controls. It is not kept alive or reopened. To play another recording,
+call `async_sd_play_next` on an SDES camera's session (below), or
+`async_open_sd_playback` again. While
 this client is streaming the camera live it raises
 `AidotSdPlaybackUnavailable` instead of opening a second session against the
 camera's one media slot.
@@ -1143,6 +1145,44 @@ owes, and sends that many seconds of the clip without pacing them: after a pause
 20 s, 20 s of recording within a few. Only a start or a seek clears the debt. For a
 live view of a playback, seek to the second it paused at instead of resuming; it goes
 on from the keyframe before that. Read in the A001513's firmware and not yet measured.
+
+**The next recording can be played on the session that is open** (SDES, writing to a
+file; unreleased). A camera takes PLAY_START for another recording whether the one
+before has ended or not, so there is no new connection to wait for: the first packet
+came 0.35 s (A001064) and 0.38 s (A001513) after the command, against 3.3 and 5.6 s for
+a new session (2026-12-27).
+
+```python
+session = await device_client.async_open_sd_playback(first, output_path="/tmp/1.ts")
+...  # watch it, or wait for session.playback_ended
+if session.can_play_next:
+    await session.async_sd_play_next(second, output_path="/tmp/2.ts")
+await session.stop()
+```
+
+The call ends what is playing where it is and finishes its file as `stop()` would (put
+on its own clock, or copied into its MP4), so that file is complete when it returns. It
+returns once the camera sends the new recording and its file is being written, and from
+then on `playback_ended`, `playback_reply()`, the controls, `gathering_sound` and
+`media_stats()` are about that one. `max_seconds`, `whole_sound` and `growing` are given
+anew. When the camera does not start the recording within 8 s, or its file cannot be
+written, the session is stopped and `AidotSdPlaybackUnavailable` raised: open a new one.
+The same error with the session untouched means that it cannot take a recording now,
+which `can_play_next` tells beforehand. Packets are told apart by their time in the
+recording and by their sequence numbers, which run on over the change
+(`sd_next.StrayFilter`): a packet, an end mark or a reply of the recording before that
+comes late is dropped.
+
+How long a session waits for its next recording is up to this side. In the A001513's
+firmware (V3.01.03) the play threads of a session look for a new command every 0.5 s
+after a recording's end, with no time limit, and only a missing heartbeat ends the
+session, after 20 s; the bridge sends one every 10 s (the A001064 has the same check).
+But ffmpeg ends the file, and the session with it, when nothing has come for 30 s, or
+10 s from a battery camera (`AIDOT_SERVE_INPUT_TIMEOUT_S`), as it always has.
+A waiting session holds the camera's media slot. Going back to the live view is not part
+of this: a playback's session would get it as H.265.
+
+DTLS cameras (A000088) play one recording a session: `can_play_next` is False there.
 
 **The whole clip is served, from its first frame.** Two things had cut the
 opening seconds, both now off for playback only: the serve is launched on the
