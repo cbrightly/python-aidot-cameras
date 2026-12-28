@@ -472,15 +472,22 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
                         out[f"lost_{kind}"] = int(by_kind[kind].get("skipped") or 0)
             except Exception:  # a diagnostic must never break a caller
                 pass
-        dedup = getattr(getattr(self, "_bridge_diag", None), "_rtp_dedup", None)
-        dropped = getattr(dedup, "dropped", None)
-        if isinstance(dropped, dict):
-            video = int(dropped.get("video") or 0)
-            audio = int(dropped.get("audio") or 0)
+        dropped = self._repeats()
+        if dropped is not None:
+            video, audio = dropped["video"], dropped["audio"]
             out["duplicate"] = video + audio
             out["duplicate_video"] = video
             out["duplicate_audio"] = audio
         return out
+
+    def _repeats(self) -> "Optional[dict[str, int]]":
+        """How many packets that came twice the bridge has dropped, by kind;
+        None without a bridge."""
+        dedup = getattr(getattr(self, "_bridge_diag", None), "_rtp_dedup", None)
+        dropped = getattr(dedup, "dropped", None)
+        if not isinstance(dropped, dict):
+            return None
+        return {kind: int(dropped.get(kind) or 0) for kind in ("video", "audio")}
 
     def nack_stats(self) -> dict:
         """What the bridge's retransmission requests achieved (diagnostics).
@@ -621,7 +628,7 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         finally:
             asking.cancel()
 
-    async def _retime_playback(self) -> None:
+    async def _retime_playback(self, of: "Optional[dict]" = None) -> None:
         """Move a played recording's .ts onto the recording's own clock.
 
         The camera's RTP clock runs at the live frame rate even for a
@@ -631,6 +638,8 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         session, an output that is not a .ts) or when the copy fails.
         """
         clock, path = self._playback_clock, self._playback_output
+        if of is not None:
+            clock, path = of["clock"], of["path"]
         if clock is None or not path or not str(path).endswith(".ts"):
             return
         timing = clock.timing()
@@ -677,14 +686,14 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             ", ".join(f"{k} x{s:.2f} from +{o:.1f}s" for k, (s, o) in timing.items()),
         )
 
-    async def _end_playback_writer(self) -> None:
+    async def _end_playback_writer(self, of: "Optional[dict]" = None) -> None:
         """Let ffmpeg finish the file of a played recording: an RTCP BYE on
         each of its streams is the end of its input.
 
         It answers a SIGTERM only at the next packet, and after a recording's
         end there is none: it was killed 5 s later, and lost what its muxer
         still held, up to 10 s of sound with no picture to sort it by."""
-        feed = self._playback_feed
+        feed = self._playback_feed if of is None else of["feed"]
         if not await self._end_input(feed.finish if feed is not None else None):
             return  # stopped as any other session is
         for _ in range(40):
@@ -771,44 +780,7 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         self._teardown_requested[0] = True
         if self._sd_playback is not None:
             await self._end_playback_writer()
-        self._proc.terminate()
-        # ffmpeg looks at the signal at its next packet, and since our BYE the
-        # camera sends none: every close took the 5 s below and ended in a kill.
-        # A second signal would do, but breaks off the writing of the file too.
-        await self._end_input()
-        _stop_loop = asyncio.get_running_loop()
-        try:
-            await _stop_loop.run_in_executor(None, lambda: self._proc.wait(5))
-        except Exception:
-            self._proc.kill()
-            # Reap the SIGKILL'd child: this is a raw subprocess.Popen with no
-            # asyncio child-watcher to auto-reap it, so without a follow-up wait()
-            # it lingers as a zombie under rapid keepalive reconnect churn.
-            try:
-                await _stop_loop.run_in_executor(None, lambda: self._proc.wait(5))
-            except Exception:
-                _LOGGER.debug("swallowed exception in %s", "_stop_once", exc_info=True)
-        # Read drained stderr in the executor with a hard timeout: proc.stderr.read()
-        # blocks until EOF, which never arrives if the killed process is still a
-        # zombie / stuck in uninterruptible I/O - doing it inline would hang the
-        # whole event loop (and thus all of teardown).  Bound it so a wedged ffmpeg
-        # can't stall the close; we lose only the diagnostic stderr in that case.
-        stderr_bytes = b""
-        try:
-            stderr_bytes = await asyncio.wait_for(
-                _stop_loop.run_in_executor(None, self._proc.stderr.read),
-                timeout=2.0,
-            )
-        except Exception:  # incl. asyncio.TimeoutError - never let teardown hang here
-            _LOGGER.debug("swallowed exception in %s", "_stop_once", exc_info=True)
-            # On timeout the executor thread is still blocked in stderr.read() on
-            # a wedged ffmpeg; close the pipe so that read returns instead of
-            # pinning a default-pool thread for the life of the process.
-            try:
-                self._proc.stderr.close()
-            except Exception:
-                _LOGGER.debug("swallowed exception in %s", "_stop_once", exc_info=True)
-        self._log_ffmpeg_stderr(stderr_bytes or self._drained_stderr_tail())
+        await self._end_ffmpeg()
         await self._retime_playback()
         import os
 
@@ -834,7 +806,48 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         # the copy holds nothing open; stop() still returns with the file there.
         await self._convert_recording()
 
-    async def _convert_recording(self) -> None:
+    async def _end_ffmpeg(self) -> None:
+        """End ffmpeg, however it takes it, and log what it had to say."""
+        self._proc.terminate()
+        # ffmpeg looks at the signal at its next packet, and since our BYE the
+        # camera sends none: every close took the 5 s below and ended in a kill.
+        # A second signal would do, but breaks off the writing of the file too.
+        await self._end_input()
+        _stop_loop = asyncio.get_running_loop()
+        try:
+            await _stop_loop.run_in_executor(None, lambda: self._proc.wait(5))
+        except Exception:
+            self._proc.kill()
+            # Reap the SIGKILL'd child: this is a raw subprocess.Popen with no
+            # asyncio child-watcher to auto-reap it, so without a follow-up wait()
+            # it lingers as a zombie under rapid keepalive reconnect churn.
+            try:
+                await _stop_loop.run_in_executor(None, lambda: self._proc.wait(5))
+            except Exception:
+                _LOGGER.debug("swallowed exception in %s", "_end_ffmpeg", exc_info=True)
+        # Read drained stderr in the executor with a hard timeout: proc.stderr.read()
+        # blocks until EOF, which never arrives if the killed process is still a
+        # zombie / stuck in uninterruptible I/O - doing it inline would hang the
+        # whole event loop (and thus all of teardown).  Bound it so a wedged ffmpeg
+        # can't stall the close; we lose only the diagnostic stderr in that case.
+        stderr_bytes = b""
+        try:
+            stderr_bytes = await asyncio.wait_for(
+                _stop_loop.run_in_executor(None, self._proc.stderr.read),
+                timeout=2.0,
+            )
+        except Exception:  # incl. asyncio.TimeoutError - never let teardown hang here
+            _LOGGER.debug("swallowed exception in %s", "_end_ffmpeg", exc_info=True)
+            # On timeout the executor thread is still blocked in stderr.read() on
+            # a wedged ffmpeg; close the pipe so that read returns instead of
+            # pinning a default-pool thread for the life of the process.
+            try:
+                self._proc.stderr.close()
+            except Exception:
+                _LOGGER.debug("swallowed exception in %s", "_end_ffmpeg", exc_info=True)
+        self._log_ffmpeg_stderr(stderr_bytes or self._drained_stderr_tail())
+
+    async def _convert_recording(self, of: "Optional[dict]" = None) -> None:
         """Copy the MPEG-TS capture into the MP4/QuickTime target, off the
         event loop (recording.convert_capture: the capture is kept, and named
         in a WARNING, if that fails). Nothing for any other recording.
@@ -844,12 +857,15 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         so, as a DTLS recording whose writes run late does.
         """
         capture, target = self._recording_capture, self._recording_output
+        proc = self._proc
+        if of is not None:
+            capture, target, proc = of["capture"], of["target"], of["proc"]
         if capture is None or not target:
             return
         from .recording import convert_capture
 
         loop = asyncio.get_running_loop()
-        if self._proc.poll() is None:
+        if proc.poll() is None:
             _LOGGER.warning(
                 "camera %s: ffmpeg has not exited, so the recording to %s"
                 " will be copied from %s when it does",
@@ -857,7 +873,7 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
                 target,
                 capture,
             )
-            loop.run_in_executor(None, self._convert_late, capture, target)
+            loop.run_in_executor(None, self._convert_late, capture, target, proc)
             return
         try:
             await loop.run_in_executor(
@@ -866,11 +882,11 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         except Exception:
             _LOGGER.debug("recording conversion failed", exc_info=True)
 
-    def _convert_late(self, capture: str, target: str) -> None:
+    def _convert_late(self, capture: str, target: str, proc) -> None:
         from .recording import convert_capture
 
         try:
-            self._proc.wait()
+            proc.wait()
         except Exception:
             _LOGGER.debug("swallowed exception in %s", "_convert_late", exc_info=True)
         convert_capture(capture, target, self._device_id)
