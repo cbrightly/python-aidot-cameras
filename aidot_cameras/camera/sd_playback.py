@@ -310,8 +310,10 @@ class _CameraSdPlaybackMixin:
         side on the recording's clock from the first second, only ever added
         to. On a DTLS camera it always is.
 
-        The session is not kept alive or reopened: a recording that ends or
-        drops is reopened by calling this again. It needs the camera's one
+        The session is not kept alive or reopened: a recording that drops is
+        reopened by calling this again. On an SDES camera a session that writes
+        a file can go on with another recording
+        (``session.async_sd_play_next``). It needs the camera's one
         media slot, so it raises the same error while this client is streaming
         live; ``async_stop_streaming()`` frees it.
         """
@@ -576,6 +578,14 @@ class PlaybackClock:
         if not pairs or pairs[-1][1] != ms:
             pairs.append((ts, ms))
         return pkt
+
+    def newest(self) -> "dict[int, tuple[int, int]]":
+        """Per payload type: the camera's sequence number and the recording
+        time of the newest packet. Empty when no recording times came."""
+        return {
+            pt: (passes[-1].newest_seq, passes[-1].newest_ms)
+            for pt, passes in list(self._passes.items())
+        }
 
     @staticmethod
     def _landed(newest: _Pass, pt: int, pkt: bytes, ms: int) -> bool:
@@ -1310,6 +1320,18 @@ class _PlaybackControls:
     #: True while an SDES session goes back for a recording's sound
     #: (``whole_sound``).
     gathering_sound = False
+
+    #: Whether ``async_sd_play_next`` can be called now. An SdesSession says
+    #: when (sd_next._PlayNext); a DTLS camera's session never can.
+    can_play_next = False
+
+    async def async_sd_play_next(self, record: Any, **_file: Any) -> None:
+        """Play another recording on this session, on an SDES camera
+        (``sd_next._PlayNext``). Not on a DTLS camera: there each recording
+        takes a session of its own."""
+        from ..exceptions import AidotSdPlaybackUnavailable
+
+        raise AidotSdPlaybackUnavailable("this session plays one recording only")
 
     @property
     def playback_ended(self) -> bool:

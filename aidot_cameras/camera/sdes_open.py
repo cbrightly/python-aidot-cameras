@@ -48,6 +48,7 @@ from .constants import (
 from .models import VideoFrame  # noqa: F401 - forward-ref annotation
 from .sdes import SdesSession
 from .live_still import live_still_of
+from .sd_next import MediaRelay, PlaybackServe
 from .sd_playback import EXT_FRAME_TIME, EXT_TRANSPORT_CC
 from .rtsp_publish import (
     redact_url,
@@ -1419,14 +1420,23 @@ class _MediaHold:
     _cost = "the clip has a gap after its opening"
 
     def __init__(
-        self, limit: int = 0, *, whole_sound: bool = False, growing: bool = False
+        self,
+        limit: int = 0,
+        *,
+        whole_sound: bool = False,
+        growing: bool = False,
+        after: "Optional[_MediaHold]" = None,
+        strays=None,
     ) -> None:
         self._held: "Optional[list]" = []
         self._released = False
         self._limit = limit or _MEDIA_HOLD_MAX
         self.dropped = 0
         self.duplicates = 0
-        self._seen: "dict" = {}
+        self._seen: "dict" = after._seen if after is not None else {}
+        # The next recording on a session, after ``after``: what tells its
+        # packets from the ones before (sd_next.StrayFilter).
+        self._strays = strays
         # The recording's own clock, from each packet's frame-time extension
         # (sd_playback.PlaybackClock); its end mark ends the recording.
         from .sd_playback import PlaybackClock, RecordingFeed
@@ -1460,6 +1470,9 @@ class _MediaHold:
 
     def _for_serve(self, pkt: bytes, port: int, log) -> "Optional[bytes]":
         """``pkt`` as the serve gets it, held or not; None if it must not."""
+        strays = self._strays
+        if strays is not None and not strays.admit(pkt):
+            return None
         was_ended = self.clock.ended
         if self.clock.end_mark(pkt):
             # After its last frame the camera marks packets as the end of the
@@ -1478,6 +1491,8 @@ class _MediaHold:
                 except Exception:
                     pass
             return None
+        if strays is not None:
+            strays.count(pkt)
         return self.clock.stitch(pkt)
 
     def _overflow(self, item) -> None:
@@ -1566,7 +1581,7 @@ class _LiveMediaHold(_MediaHold):
         self._held[:] = [item]
 
 
-def _new_media_hold(sd_playback) -> _MediaHold:
+def _new_media_hold(sd_playback, *, after=None, strays=None) -> _MediaHold:
     """A buffer the bridge holds the serve's packets in until it is listening.
 
     SD playback: the camera starts the clip the moment PLAY_START lands,
@@ -1588,6 +1603,8 @@ def _new_media_hold(sd_playback) -> _MediaHold:
     return _MediaHold(
         whole_sound=getattr(sd_playback, "whole_sound", False),
         growing=getattr(sd_playback, "growing", False),
+        after=after,
+        strays=strays,
     )
 
 
@@ -4470,6 +4487,21 @@ def make_sdes_bridge(
                         _status(
                             "SDES talk: no answer to SPEAKERSTART(848) yet,"
                             f" sent {_dcep_resend()} unacknowledged command(s) again"
+                        )
+                    except Exception:
+                        _LOGGER.debug(
+                            "camera %s: swallowed exception in %s",
+                            self.device_id,
+                            "_bridge_fn",
+                            exc_info=True,
+                        )
+
+                # The next recording of a playback does not come (sd_next).
+                if _sctp.pop("resend", False):
+                    try:
+                        _status(
+                            "SD playback: no picture yet, sent"
+                            f" {_dcep_resend()} unacknowledged command(s) again"
                         )
                     except Exception:
                         _LOGGER.debug(
@@ -8456,6 +8488,8 @@ class _SdesOpenMixin:
         # The bridge holds what it would forward to the serve until the serve
         # is listening (released after the bind wait below).
         _media_hold = _new_media_hold(ps.sd_playback)
+        # A playback's bridge can go on into the next recording's (sd_next).
+        _relay = MediaRelay(_media_hold)
 
         _bridge_fn = make_sdes_bridge(
             self=self,
@@ -8514,7 +8548,7 @@ class _SdesOpenMixin:
             get_cam_key_audio=lambda: ps._cam_key_audio,
             get_dc_answer_has_app=lambda: ps._dc_answer_has_app,
             _session_mode=_sd_session_mode(ps.sd_playback),
-            _media_hold=_media_hold,
+            _media_hold=_media_hold if ps.sd_playback is None else _relay,
             # A full-resolution view's keyframes, for snapshots: ffmpeg serves
             # it, and gives none back.
             _stills=(
@@ -9189,24 +9223,31 @@ class _SdesOpenMixin:
         if _capture is not None:
             # Runs after ffmpeg is killed (the stack is LIFO).
             ps._cl(_drop_unused_capture, _capture, self.device_id)
-        cmd = _build_sdes_serve_cmd(
-            sdp_path=ps.sdp_path,
-            rtsp_push_url=ps.rtsp_push_url,
-            output_path=_record_to,
-            max_seconds=max_seconds,
-            sdes_audio=_serve_audio,
-            audio_gain_db=self._resolve_sdes_audio_gain_db(),
-            push_video_only=_push_video_only,
-            video_decoder=_video_decoder,
-            input_timeout_s=_resolve_serve_input_timeout_s(
-                bool(getattr(self, "is_battery_camera", False))
-            ),
-            # A recording's first seconds are the clip, not probe overhead.
-            keep_probe_packets=ps.sd_playback is not None,
-            growing=getattr(ps.sd_playback, "growing", False),
-            capture_audio_aac=_recording_audio_is_encoded(
-                _record_to, _capture, ps.sd_playback
-            ),
+
+        def _serve_cmd(_record_to, max_seconds, growing) -> list:
+            """The serve's command, for this recording or a session's next."""
+            return _build_sdes_serve_cmd(
+                sdp_path=ps.sdp_path,
+                rtsp_push_url=ps.rtsp_push_url,
+                output_path=_record_to,
+                max_seconds=max_seconds,
+                sdes_audio=_serve_audio,
+                audio_gain_db=self._resolve_sdes_audio_gain_db(),
+                push_video_only=_push_video_only,
+                video_decoder=_video_decoder,
+                input_timeout_s=_resolve_serve_input_timeout_s(
+                    bool(getattr(self, "is_battery_camera", False))
+                ),
+                # A recording's first seconds are the clip, not probe overhead.
+                keep_probe_packets=ps.sd_playback is not None,
+                growing=growing,
+                capture_audio_aac=_recording_audio_is_encoded(
+                    _record_to, _capture, ps.sd_playback
+                ),
+            )
+
+        cmd = _serve_cmd(
+            _record_to, max_seconds, getattr(ps.sd_playback, "growing", False)
         )
 
         # Audio matters even more than video here.  A multi-PT m-line makes ffmpeg
@@ -9220,9 +9261,10 @@ class _SdesOpenMixin:
             with open(ps.sdp_path, encoding="utf-8") as _f_sdp:
                 return _f_sdp.read()
 
+        _full_sdp = ""
         if _keep_v is not None or _keep_a is not None:
             try:
-                _cur_sdp = await asyncio.get_running_loop().run_in_executor(
+                _cur_sdp = _full_sdp = await asyncio.get_running_loop().run_in_executor(
                     None, _read_sdp_file
                 )
                 await asyncio.get_running_loop().run_in_executor(
@@ -9263,8 +9305,8 @@ class _SdesOpenMixin:
         # offset after that and defaults to 0, not the ffmpeg serve's -8.
         _direct_gain_db = self._resolve_sdes_audio_gain_db(default=0.0)
 
-        async def _spawn_serve():
-            """Start the serve: the direct publisher, or the ffmpeg in `cmd`.
+        async def _spawn_serve(argv=cmd):
+            """Start the serve: the direct publisher, or the ffmpeg in `argv`.
 
             The publisher needs the narrowed SDP, and reading it is file I/O:
             it goes through the executor like every other read on this path.
@@ -9295,7 +9337,7 @@ class _SdesOpenMixin:
                     ),
                 )
             _p = subprocess.Popen(
-                cmd,
+                argv,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
@@ -9498,6 +9540,28 @@ class _SdesOpenMixin:
 
                 _spawn_bg(_late_second_answer_task())
 
+        _playback_serve = None
+        if (
+            ps.sd_playback is not None
+            and output_path
+            and not ps.rtsp_push_url
+            and _full_sdp
+        ):
+            # A recording written to a file: another can follow it (sd_next).
+            _playback_serve = PlaybackServe(
+                relay=_relay,
+                proc_holder=_proc_holder,
+                bridge=_bridge_thread,
+                command=_serve_cmd,
+                spawn=_spawn_serve,
+                new_hold=_new_media_hold,
+                is_bound=_udp_port_bound,
+                ports=_ports,
+                sdp=_full_sdp,
+                video_pt=_keep_v,
+                audio_pt=_keep_a,
+                resend=lambda: ps._sctp.update(resend=True),
+            )
         _session = SdesSession(
             proc=proc,
             sdp_path=ps.sdp_path,
@@ -9534,6 +9598,8 @@ class _SdesOpenMixin:
             ),
             recording_capture=_capture,
             recording_output=output_path if _capture is not None else None,
+            playback_serve=_playback_serve,
+            output_path=output_path,
         )
         # For nack_stats() only: the bridge keeps the NACK tracker and its
         # counters, and nothing else on the session reaches it.

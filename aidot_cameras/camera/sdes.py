@@ -31,6 +31,7 @@ from .protocol import (
     _speaker_answer,
     speaker_verdict,
 )
+from .sd_next import PlaybackServe, _PlayNext
 from .sd_playback import _PlaybackControls
 
 _LOGGER = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ def _end_talk(state: dict, provider=None) -> None:
 _RTCP_BYE = b"\x81\xcb\x00\x02\x00\x00\x00\x00\x03end"
 
 
-class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
+class SdesSession(_PlayNext, _PlaybackControls, AvioRequestMixin, _StopOnceMixin):
     """Active SDES-SRTP stream session managed by an ffmpeg subprocess.
 
     Obtain via ``await DeviceClient.async_open_webrtc_stream(...)`` when the
@@ -117,8 +118,10 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         playback_clock=None,
         playback_output=None,
         playback_feed=None,
+        playback_serve: "Optional[PlaybackServe]" = None,
         recording_capture=None,
         recording_output=None,
+        output_path=None,
         client_class=2,
     ) -> None:
         # The client class the open's peer id announced, which decides the
@@ -213,6 +216,10 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         # once the camera is let go (recording.convert_capture).
         self._recording_capture = recording_capture
         self._recording_output = recording_output
+        #: How the open writes a recording into a file, for the next one
+        #: (sd_next); None where there can be none.
+        self._serve = playback_serve
+        self._output_path = output_path
         # Shared talk state (dict) for outbound two-way audio, or None when the
         # session was not opened talk-capable (offer stayed recvonly).  Populated
         # by the bridge (camera audio addr) and by async_start_talk (provider).
@@ -392,8 +399,9 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
 
     @property
     def is_alive(self) -> bool:
-        """True while ffmpeg is still running."""
-        return self._proc.poll() is None
+        """True while ffmpeg is still running, and while the next recording's
+        takes the place of the last one's."""
+        return self._switching or self._proc.poll() is None
 
     @property
     def last_media_monotonic(self) -> float:
@@ -449,6 +457,9 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         camera's media reaches this host by two routes. Whatever reads the
         loopback ports (ffmpeg, the direct publisher, a playback serve) never
         sees them.
+
+        After ``async_sd_play_next`` it counts from the start of the recording
+        that is playing.
         """
         out = {
             "packets": self._media_counts[0],
@@ -458,6 +469,12 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
             "audio_pt": self._first_audio_pt[0],
             "media_path": self._media_path[0],
         }
+        if self._strays is not None:
+            out["packets"] = self._strays.packets
+            out["bytes"] = self._strays.bytes
+            out["last_media_monotonic"] = self._strays.last_came
+            out["video_pt"] = self._strays.pts.get("video")
+            out["audio_pt"] = self._strays.pts.get("audio")
         publish_stats = getattr(getattr(self, "_proc", None), "publish_stats", None)
         if callable(publish_stats):
             try:
@@ -474,7 +491,9 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
                 pass
         dropped = self._repeats()
         if dropped is not None:
-            video, audio = dropped["video"], dropped["audio"]
+            before = self._repeats_before or {}
+            video = dropped["video"] - before.get("video", 0)
+            audio = dropped["audio"] - before.get("audio", 0)
             out["duplicate"] = video + audio
             out["duplicate_video"] = video
             out["duplicate_audio"] = audio
@@ -585,7 +604,7 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
 
     async def wait_done(self) -> int:
         """Wait (non-blocking poll) until ffmpeg exits; return its exit code."""
-        while self._proc.poll() is None:
+        while self.is_alive:
             await asyncio.sleep(0.5)
         return self._proc.returncode
 
@@ -726,6 +745,10 @@ class SdesSession(_PlaybackControls, AvioRequestMixin, _StopOnceMixin):
         return True
 
     async def _stop_once(self) -> None:
+        if self._switching:
+            # It sees the stop, and finishes the recording before; the one it
+            # was to begin is dropped.
+            await asyncio.wait({self._switch})
         if self._sound_task is not None:
             self._sound_task.cancel()
         self._talk_stops += 1
