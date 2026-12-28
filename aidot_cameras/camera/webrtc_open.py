@@ -3660,15 +3660,11 @@ async def _dtls_open_offer_and_answer(self, ps: _DtlsOpenState) -> None:
     # the instant the camera answers and cannot disturb the connect path.
     #
     # It helps only when the offer never reached the camera.  An A000088 that
-    # has a session for this peer id drops a second offer for it without a
-    # word, whatever its seq and tst (read in the firmware, V1.05.09): if its
-    # ANSWER was lost, only the resend at 30 s can work, once the camera has
-    # given the first session up (20 s without a connection).  Not replaced by
-    # a new open under a new id after 15 s: that ends the session the first
-    # offer made, and of 118 opens on a struggling fleet (2026-08-18) 13 were
-    # answered only after 30.7 to 99.5 s.  That was before our terminal id was
-    # the same for every open; answer times counted from each send, on a
-    # current build, would decide it.
+    # has a session for this peer id drops a second offer for it, whatever its
+    # seq and tst (firmware V1.05.09): if its ANSWER was lost, only the resend
+    # at 30 s can work, once the camera has given that session up (20 s).  Not
+    # a new open instead: that ends the first session, and some answers came
+    # only after 30 s or more (13 of 118 opens, 2026-08-18).
     async def _resend_webrtcreq() -> None:
         for _ in range(2):  # up to 2 resends (3 total)
             await asyncio.sleep(15.0)

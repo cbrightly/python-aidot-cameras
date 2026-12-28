@@ -35,13 +35,14 @@ async def test_a_closed_view_sends_the_camera_a_bye(e2e_device_client, fake_brok
                 return _orig(packet)
 
             router.route_rtcp = _route
-        await asyncio.sleep(3.0)  # the reports are held back by now
+        await asyncio.sleep(2.0)  # the reports are held back by now
         assert not [p for p in heard if isinstance(p, RtcpByePacket)]
         heard.clear()
         await asyncio.sleep(2.0)
         assert not [p for p in heard if isinstance(p, RtcpSrPacket)]
         await session.stop()
-        await asyncio.sleep(0.5)
+        async with asyncio.timeout(3):
+            while not [p for p in heard if isinstance(p, RtcpByePacket)]:
+                await asyncio.sleep(0.02)
     finally:
         await cam.aclose()
-    assert [p for p in heard if isinstance(p, RtcpByePacket)]

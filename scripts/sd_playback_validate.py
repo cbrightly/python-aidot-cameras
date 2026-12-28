@@ -311,17 +311,18 @@ async def _seek_after_end(
 
     from aidot_cameras.camera.sd_playback import PLAY_START
 
-    async def seek():
-        return await session.async_sd_seek(seek_s)
+    def seek():
+        return session.async_sd_seek(seek_s)
 
-    async def start():
-        return await session._sd_control(PLAY_START)
-
-    tries = [await attempt("seek at the end", seek, watch_s + settle_s)]
-    if not tries[-1]["went_back"]:
-        tries.append(await attempt("seek later", seek, watch_s))
-    if not tries[-1]["went_back"]:
-        tries.append(await attempt("start", start, start_watch_s))
+    tries = []
+    for what, send, seconds in (
+        ("seek at the end", seek, watch_s + settle_s),
+        ("seek later", seek, watch_s),
+        ("start", lambda: session._sd_control(PLAY_START), start_watch_s),
+    ):
+        tries.append(await attempt(what, send, seconds))
+        if tries[-1]["went_back"]:
+            break
     return {"tries": tries}
 
 

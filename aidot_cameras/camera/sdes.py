@@ -978,25 +978,27 @@ def _run_sdes_talk_pump(state: dict) -> None:
     _copies = _c.deque()  # sent once, still to go out again
 
     def _put(_wire):
-        if _send is not None:
-            _send(_wire)
-        else:
-            _sock.sendto(_wire, _src)
+        try:
+            if _send is not None:
+                _send(_wire)
+            else:
+                _sock.sendto(_wire, _src)
+        except Exception:
+            _LOGGER.debug("swallowed exception in %s", "_put", exc_info=True)
 
     def _emit(_alaw):
         nonlocal _seq, _ts
         _hdr = _st.pack("!BBHII", 0x80, 8, _seq, _ts, int(state["ssrc"]))
         try:
             _wire = _tx.protect(_hdr + _alaw)
-            if state.get("twice"):
-                _copies.append(_wire)
-            try:
-                _put(_wire)
-            finally:  # a send that failed must not hold up the copies after it
-                if len(_copies) > SDES_TALK_COPY_AFTER:
-                    _put(_copies.popleft())
         except Exception:
             _LOGGER.debug("swallowed exception in %s", "_emit", exc_info=True)
+        else:
+            _put(_wire)
+            if state.get("twice"):
+                _copies.append(_wire)
+                if len(_copies) > SDES_TALK_COPY_AFTER:
+                    _put(_copies.popleft())
         _seq = (_seq + 1) & 0xFFFF
         _ts = (_ts + len(_alaw)) & 0xFFFFFFFF
 

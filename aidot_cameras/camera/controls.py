@@ -296,6 +296,10 @@ class _CameraControlsMixin:
         wanted = self._lamp_asked if self._lamp_busy else self.status.floodlight
         if not await self.async_set_device_attribute("Dimming", level):
             return False
+        if self._lamp_commands != commands:
+            wanted = self._lamp_asked
+        if wanted:
+            return True
         # The answer may be here before the lamp is lit and before the camera
         # reports it lit: "off" has to come after both.
         await asyncio.sleep(_LAMP_LIT_S)

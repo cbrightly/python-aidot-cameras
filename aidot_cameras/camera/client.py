@@ -2005,6 +2005,11 @@ def _own_answer(messages, seq, ack_keyword: str) -> "Union[bool, int]":
     return False
 
 
+def _until_answered(seq, ack_keyword: str) -> "Callable[[str, str], bool]":
+    """An ``until`` of ``_persistent_request``: the camera's answer to ``seq``."""
+    return lambda t, p: _own_answer([(t, p)], seq, ack_keyword) is not False
+
+
 def _cb_takes_force_login(cb: Any) -> bool:
     """Can this token-refresh callback be asked for a full login?
 
@@ -2253,11 +2258,8 @@ async def _dtls_serve_loop_open_attempt(
             _level = logging.INFO  # an encoder warming up, not a fault
         else:
             if isinstance(exc, AidotIceNotEstablished):
-                # Asked again after 15 s the camera refused as busy, every
-                # time on 2026-11-04 (an A000088, twelve times in twenty
-                # minutes); why is not known (see _DTLS_RETRY_BASE_S). A
-                # floor, which the early end of an offline wait does not cut
-                # short.
+                # Why: see _DTLS_RETRY_BASE_S. A floor, which the early end of
+                # an offline wait does not cut short.
                 _floor = _busy_s
             # At the cap the pacer draws between 0.9 x cap and cap.
             _delay = max(ps._pacer.fail_delay(), _floor)
@@ -5351,11 +5353,7 @@ class CameraMixin(
                 publish_items,
                 sub_topics,
                 timeout,
-                until=(
-                    (lambda t, p: _own_answer([(t, p)], seq, ack_keyword) is not False)
-                    if seq and expect_ack
-                    else None
-                ),
+                until=_until_answered(seq, ack_keyword) if expect_ack else None,
             )
         else:
             messages, _st = [], {"error": _NO_PERSISTENT_MQTT}
@@ -5559,7 +5557,7 @@ class CameraMixin(
             publish_items,
             sub_topics,
             timeout,
-            until=lambda t, p: _own_answer([(t, p)], seq, ack_keyword) is not False,
+            until=_until_answered(seq, ack_keyword),
         )
         if _own_answer(messages, seq, ack_keyword) is False:
             _LOGGER.info(
@@ -5774,8 +5772,8 @@ class CameraMixin(
         feature will report a camera as having something switched off when it
         simply cannot say.
 
-        ``first_answer`` returns with the first one instead of listening for
-        the whole ``timeout``, for a question whose answer comes in one piece.
+        A payload that names our question ends the wait. ``first_answer`` takes
+        any payload for this action as such, also one that does not name it.
 
         Deliberately built on the module-level session helper rather than on
         :meth:`_mqtt_device_cmd`: that method reduces a reply to a bool and is
@@ -5798,15 +5796,12 @@ class CameraMixin(
         # on a duplicate client id: inside Home Assistant the query and the
         # integration's own connection knock each other off and the reply
         # never arrives.
+        def _answered(topic, raw) -> bool:
+            out, its_seq = self._action_answer(topic, raw, action)
+            return bool((out is not None and its_seq == seq) or (first_answer and out))
+
         messages, _st = await self._persistent_request(
-            publish_items,
-            sub_topics,
-            timeout,
-            until=(
-                (lambda topic, raw: self._action_answer(topic, raw, action)[0])
-                if first_answer
-                else None
-            ),
+            publish_items, sub_topics, timeout, until=_answered
         )
         if _st.get("error"):
             _LOGGER.debug(

@@ -13,20 +13,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "scr
 import sd_playback_validate as probe
 
 from aidot_cameras.camera.sd_playback import (
-    EXT_FRAME_TIME_ID,
     FRAME_TIME_END,
     PLAY_START,
 )
 from aidot_cameras.camera.sdes_open import _MediaHold
+from tests.test_sd_playback_clock import _rtp
 
 T0 = 1_792_988_619_000
 END = T0 + 60_000
-
-
-def _rtp(seq, ms):
-    ext = bytes([(EXT_FRAME_TIME_ID << 4) | 10, 0, 1, 0xF0]) + ms.to_bytes(8, "big")
-    head = bytes([0x90, 97]) + seq.to_bytes(2, "big") + bytes(4) + b"\0\0\0\1"
-    return head + b"\xbe\xde" + (3).to_bytes(2, "big") + ext + b"payload"
 
 
 class _Sock:
@@ -54,7 +48,7 @@ class _Session:
 
     def _came(self, ms):
         self._seq += 1
-        self.hold.send(self.sock, _rtp(self._seq, ms), 5000)
+        self.hold.send(self.sock, _rtp(97, self._seq, 0, ms), 5000)
 
     async def _asked(self, what):
         self._tries += 1

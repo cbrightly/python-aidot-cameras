@@ -13,7 +13,7 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 - **A closed view of an A000088 could go on in the camera for up to 20 s**, with its
   viewer place taken, when one packet was lost: of the two that end a session only one
   was sent once the view had run for 1.5 s. Both are sent now.
-- **A setting took 8 s to return** also when the camera had answered at once, and the light
+- **A setting or a question took 8 s to return** also when the camera had answered at once, and the light
   that a new brightness lights stayed on as long. The camera's answer ends the wait now.
 
 ### Added
