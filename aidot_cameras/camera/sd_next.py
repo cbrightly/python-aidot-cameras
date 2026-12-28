@@ -14,7 +14,9 @@ and keys, the data channel and the heartbeats go on untouched.
 import asyncio
 import dataclasses
 import logging
+import math
 import os
+import socket
 import time
 from typing import Any, Callable, Optional
 
@@ -29,6 +31,7 @@ from .sd_playback import (
     FRAME_TIME_END,
     PLAY_END,
     PLAY_START,
+    PLAY_STOP,
     SdPlaybackStart,
     _opens_a_picture,
     _record_ymdhms,
@@ -67,8 +70,22 @@ _BEGINS_BY_MS = 3000
 _SOUND_WITHIN_MS = 10_000
 #: Two packets of one stream further apart than this are not neighbours.
 _FRAME_GAP_MS = 600
+#: How long a camera may take to answer PLAY_STOP.
+_STOP_REPLY_S = 1.0
+#: A camera answers our connectivity checks about every 2.5 s; one that has not
+#: for this long, though it did before, is gone.
+_GONE_AFTER_S = 8.0
+_HOLD_POLL_S = 0.1
+
 #: So many packets into a recording nothing of the one before can still come.
 _SETTLED_PACKETS = 5000
+
+
+def _task(coro: Any) -> asyncio.Task:
+    """A task whose failure is not reported as unseen if nobody waits for it."""
+    task = asyncio.ensure_future(coro)
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    return task
 
 
 def next_sd_channel(channel: int) -> int:
@@ -224,6 +241,45 @@ class MediaRelay:
         return self.hold.flush(pace=pace, log=log)
 
 
+class NoRecording:
+    """The media hold of a session between two recordings: keeps nothing of
+    what still comes, but where it had got to, for ``StrayFilter``."""
+
+    def __init__(self, before: Any, newest: "dict[int, tuple[int, int]]") -> None:
+        self._seen = before._seen  # the repeats are the session's
+        self.newest = newest
+
+    def send(self, sock, pkt: bytes, port: int, *, pace=None, log=None) -> None:
+        if len(pkt) < 12:
+            return
+        pt, seq = pkt[1] & 0x7F, int.from_bytes(pkt[2:4], "big")
+        old = self.newest.get(pt)
+        if old is None or _signed16(seq - old[0]) <= 0:
+            return
+        ms = frame_time_ms(rtp_extension(pkt, EXT_FRAME_TIME_ID))
+        self.newest[pt] = seq, old[1] if ms in (None, FRAME_TIME_END) else ms
+
+    def pending_flush(self) -> bool:
+        return False
+
+
+def _keep_ports(ports: "tuple[int, ...]") -> "list[socket.socket]":
+    """Hold ffmpeg's ports, and the ones after them, while there is no ffmpeg:
+    another camera's session would take them for its own. OSError if one is
+    taken."""
+    kept: "list[socket.socket]" = []
+    try:
+        for port in ports:
+            for number in (port, port + 1):
+                kept.append(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                kept[-1].bind(("0.0.0.0", number))  # nosec B104  # as ffmpeg does; never read
+    except OSError:
+        for sock in kept:
+            sock.close()
+        raise
+    return kept
+
+
 @dataclasses.dataclass
 class PlaybackServe:
     """How a playback open writes a recording into a file, kept for the next."""
@@ -248,10 +304,24 @@ class PlaybackServe:
 
 
 class _PlayNext:
-    """Playing another recording on an open session, mixed into SdesSession."""
+    """Playing another recording on an open session, mixed into SdesSession.
+
+    Everything here that changes the session's state does it on the event loop
+    with no wait between the look and the change, so of a call, ``stop()`` and
+    the end of a hold one comes first and the others see it.
+    """
 
     _serve: "Optional[PlaybackServe]" = None
     _switch: "Optional[asyncio.Task]" = None
+    #: The change that is under way, if it is ``async_sd_finish``.
+    _finish: "Optional[asyncio.Task]" = None
+    #: The recording has been finished, and nothing plays.
+    _between = False
+    _hold_task: "Optional[asyncio.Task]" = None
+    #: No ffmpeg writes: the last one has been ended here, or is being.
+    _unwritten = False
+    #: Its ports meanwhile (_keep_ports).
+    _ports_kept: "Optional[list[socket.socket]]" = None
     #: PLAY_START for the next recording is out: the old one is gone.
     _switch_sent = False
     _strays: "Optional[StrayFilter]" = None
@@ -263,24 +333,119 @@ class _PlayNext:
         return self._switch is not None and not self._switch.done()
 
     @property
+    def _waiting(self) -> bool:
+        """Up without a recording, for ``async_sd_finish``'s ``hold_s``."""
+        return self._between and getattr(self, "_stop_task", None) is None
+
+    @property
     def can_play_next(self) -> bool:
         """Whether ``async_sd_play_next`` can be called now: a recording that is
         written to a file, on a session that is up. False for a live view and
         for a DTLS camera, while a change is under way, once the session has
         been stopped, and once ffmpeg has ended - after ``max_seconds``, or
         when nothing has come for its input timeout (30 s; 10 s for a battery
-        camera; ``AIDOT_SERVE_INPUT_TIMEOUT_S``)."""
+        camera; ``AIDOT_SERVE_INPUT_TIMEOUT_S``). After ``async_sd_finish`` it
+        is its ``hold_s`` that counts instead."""
         serve = self._serve
         return bool(
             serve is not None
             and not self._switching
             and getattr(self, "_stop_task", None) is None
-            and self._proc.poll() is None
+            and (
+                self._ports_kept is not None
+                if self._between
+                else self._proc.poll() is None
+            )
             and serve.bridge.is_alive()
             and self._cmd_chan[0] is not None
             # Nothing else tells one recording's packets from the next one's.
             and self._playback_clock.newest()
         )
+
+    async def async_sd_finish(self, *, hold_s: float = 10.0) -> None:
+        """Finish this recording's file as ``stop()`` would, and keep the
+        session for another recording. Returns once the file is complete.
+
+        A recording that is still playing is stopped where it is. After it the
+        session is up with nothing playing: ``playback_ended`` is True, pause,
+        resume and seek give None, and ``async_sd_play_next`` goes on from
+        there. It stops itself ``hold_s`` seconds after the file is complete,
+        or when the camera goes away; until then it holds the camera's media
+        slot. Called again, it changes nothing, ``hold_s`` included.
+
+        Raises ``AidotSdPlaybackUnavailable``, and changes nothing, where
+        ``can_play_next`` is False: ``stop()`` finishes the file there.
+        """
+        from ..exceptions import AidotSdPlaybackUnavailable
+
+        if not (math.isfinite(hold_s) and hold_s >= 0):
+            raise ValueError(f"hold_s must be a number of seconds, got {hold_s}")
+        if self._finish is None or self._finish.done():
+            if not self.can_play_next:
+                raise AidotSdPlaybackUnavailable(
+                    "this session cannot be kept for another recording (can_play_next)"
+                )
+            if self._between:
+                return
+            self._switch = self._finish = _task(self._finish_and_hold(hold_s))
+        # The file is finished, and the hold begun, whoever cancels this call.
+        await asyncio.shield(self._finish)
+
+    async def _finish_and_hold(self, hold_s: float) -> None:
+        from ..exceptions import AidotSdPlaybackUnavailable
+
+        serve = self._serve
+        await self._flushed()
+        if self._proc.poll() is not None or not serve.bridge.is_alive():
+            # Over by itself just now: stop() finishes the file.
+            raise AidotSdPlaybackUnavailable("the session has ended")
+        stopped = None
+        if not self.playback_ended:
+            # Else the camera would play on to nobody.
+            stopped = self._avio_responses.expect(
+                IOTYPE_USER_IPCAM_RECORD_PLAYCONTROL_RESP, answers(PLAY_STOP)
+            )
+            now = self._sd_playback
+            self._avio_cmd(
+                IOTYPE_USER_IPCAM_RECORD_PLAYCONTROL,
+                playcontrol_payload(PLAY_STOP, now.record, sd_channel=now.sd_channel),
+            )
+        serve.proc_holder[0] = None
+        serve.relay.hold = NoRecording(serve.relay.hold, self._playback_clock.newest())
+        old, self._between = self._take_file(), True
+        finishing = self._finish_old(old, asyncio.Event())
+        if stopped is None:
+            await finishing
+        else:
+            await asyncio.gather(finishing, stopped.result(_STOP_REPLY_S))
+        self._hold_task = _task(self._hold(hold_s))
+
+    async def _hold(self, hold_s: float) -> None:
+        """Stop a session that waits for its next recording in vain."""
+        until = time.monotonic() + hold_s
+        while self._waiting and self._hold_task is asyncio.current_task():
+            if self._switching:  # which ends the wait, or goes back to it
+                await asyncio.sleep(_HOLD_POLL_S)
+            else:
+                now, answered = time.monotonic(), self._ice_progress[0]
+                gone = not self._serve.bridge.is_alive() or self._ports_kept is None
+                if gone or (answered and now - answered > _GONE_AFTER_S):
+                    _LOGGER.info(
+                        "camera %s: SD playback: the session ended while it waited"
+                        " for another recording",
+                        self._device_id,
+                    )
+                    await self.stop()
+                    return
+                if now >= until:
+                    _LOGGER.debug(
+                        "camera %s: SD playback: no other recording in %g s",
+                        self._device_id,
+                        hold_s,
+                    )
+                    await self.stop()
+                    return
+                await asyncio.sleep(min(_HOLD_POLL_S, until - now))
 
     async def async_sd_play_next(
         self,
@@ -294,7 +459,7 @@ class _PlayNext:
         """Play ``record`` on this session, into its own file.
 
         What is playing is ended where it is, and its file finished as
-        ``stop()`` would. Returns once the camera is sending ``record`` and its
+        ``stop()`` would, unless ``async_sd_finish`` has done so. Returns once the camera is sending ``record`` and its
         file is being written; from then on the session speaks of it alone. The
         arguments are those of ``async_open_sd_playback``.
 
@@ -325,14 +490,11 @@ class _PlayNext:
         )
         self._switch_sent = False
         # A task of its own: stop() waits for it, whoever cancels this call.
-        self._switch = asyncio.ensure_future(
-            self._switch_to(start, output_path, max_seconds)
-        )
+        self._switch = _task(self._switch_to(start, output_path, max_seconds))
         try:
             await asyncio.shield(self._switch)
         except asyncio.CancelledError:
-            stopping = asyncio.ensure_future(self.stop())
-            stopping.add_done_callback(lambda t: t.cancelled() or t.exception())
+            _task(self.stop())
             raise
         except Exception as exc:
             if self._switch_sent:
@@ -350,6 +512,7 @@ class _PlayNext:
         from .sdes_open import _sdes_recording_target
 
         serve, old_proc = self._serve, self._proc
+        finished = self._between
         folder = os.path.dirname(output_path)
         if folder:
             await asyncio.to_thread(os.makedirs, folder, exist_ok=True)
@@ -369,14 +532,15 @@ class _PlayNext:
                 expect(reply, strays.answers(PLAY_START)),
                 expect(reply, strays.answers(PLAY_END)),
             )
-            before = serve.relay.hold
+            before = serve.proc_holder[0], serve.relay.hold
             # Not the bridge's to end with any more; from the next packet on
             # the old recording's are dropped.
             serve.proc_holder[0], serve.relay.hold = None, hold
-            if old_proc.poll() is not None or not self._avio_cmd(
+            lost = not finished and old_proc.poll() is not None
+            if lost or not self._avio_cmd(
                 IOTYPE_USER_IPCAM_RECORD_PLAYCONTROL, start.request
             ):
-                serve.proc_holder[0], serve.relay.hold = old_proc, before
+                serve.proc_holder[0], serve.relay.hold = before
                 for waiter in waiters:
                     waiter.cancel()
                 raise AidotSdPlaybackUnavailable(
@@ -390,17 +554,21 @@ class _PlayNext:
                 start.sd_channel,
             )
             ended = asyncio.Event()
-            finishing = asyncio.ensure_future(
-                self._finish_old(self._recording_state(), ended)
-            )
+            if finished:
+                ended.set()
+            else:
+                finishing = asyncio.ensure_future(
+                    self._finish_old(self._take_file(), ended)
+                )
             self._begin_recording(start, hold, strays, waiters)
             await self._first_picture(strays)
             await ended.wait()
-            if old_proc.poll() is None:
-                raise AidotSdPlaybackUnavailable("the ffmpeg before has not ended")
+            if self._ports_kept is None:
+                raise AidotSdPlaybackUnavailable("ffmpeg's ports are not free")
             self._going_on()
             await self._write_sdp(strays)
             self._going_on()
+            self._free_ports()
             proc = await serve.spawn(
                 serve.command(record_to, max_seconds, start.growing)
             )
@@ -410,6 +578,7 @@ class _PlayNext:
             raise
         else:
             self._proc = serve.proc_holder[0] = proc
+            self._unwritten = False
             self._output_path = output_path
             self._playback_output = None if start.growing else record_to
             self._recording_capture = capture
@@ -428,30 +597,36 @@ class _PlayNext:
         if not self._serve.bridge.is_alive():
             raise AidotSdPlaybackUnavailable("the session has ended")
 
-    async def _next_filter(self, record: Any) -> StrayFilter:
-        hold = self._serve.relay.hold
-        # Right after an open its first packets may still be on their way.
+    async def _flushed(self) -> None:
+        """Right after an open its first packets may still be on their way."""
         for _ in range(50):
-            if not hold.pending_flush():
-                break
+            if not self._serve.relay.hold.pending_flush():
+                return
             await asyncio.sleep(0.02)
+
+    async def _next_filter(self, record: Any) -> StrayFilter:
+        await self._flushed()
         length_s, waiter = 0, self._playback_waiter
         if waiter is not None and waiter.answered:
             resp = await waiter.result(0.1, keep=True)
             said = decode_playcontrol_reply(bytes(resp.payload)) if resp else None
             length_s = said.clip_seconds if said else 0
+        newest = self._playback_clock.newest()
+        if self._between:
+            newest = dict(self._serve.relay.hold.newest)
         return StrayFilter(
             record,
             self._sd_playback.record,
-            self._playback_clock.newest(),
+            newest,
             old_length_s=length_s,
             old_ended=self._playback_clock.ended,
             before=self._strays,
         )
 
-    def _recording_state(self) -> dict:
-        """What finishing the file of the recording that is playing takes."""
-        return {
+    def _take_file(self) -> dict:
+        """What finishing the file of the recording that is playing takes, for
+        ``_finish_old``: from here on it is not for ``stop()`` to do."""
+        of = {
             "proc": self._proc,
             "feed": self._playback_feed,
             "clock": self._playback_clock,
@@ -459,6 +634,18 @@ class _PlayNext:
             "capture": self._recording_capture,
             "target": self._recording_output,
         }
+        self._playback_feed = self._playback_output = None
+        self._recording_capture = self._recording_output = None
+        self._unwritten = True
+        if self._sound_task is not None:
+            self._sound_task.cancel()  # it has sent its last seek
+            self._sound_task = None
+        return of
+
+    def _free_ports(self) -> None:
+        kept, self._ports_kept = self._ports_kept, None
+        for sock in kept or ():
+            sock.close()
 
     def _begin_recording(self, start, hold, strays, waiters) -> None:
         """The session speaks of the next recording from here on."""
@@ -466,16 +653,11 @@ class _PlayNext:
             if waiter is not None:
                 waiter.cancel()
         self._playback_waiter, self._playback_end_waiter = waiters
+        self._between = False
         self._sd_playback, self._strays = start, strays
         self._playback_clock, self._playback_feed = hold.clock, hold.feed
         self._repeats_before = self._repeats()
-        if self._sound_task is not None:
-            self._sound_task.cancel()  # it has sent its last seek
-        # No file of its own yet for stop() to finish.
-        self._playback_output = None
-        self._recording_capture = self._recording_output = None
         self._sound_gathering = asyncio.Event()
-        self._sound_task = None
         if start.whole_sound:
             self._sound_task = asyncio.ensure_future(self._gather_sound())
 
@@ -488,6 +670,10 @@ class _PlayNext:
                 await self._end_ffmpeg()
                 # Said once; a stop() that follows would say it again.
                 old["proc"]._aidot_stderr_tail = None
+                try:
+                    self._ports_kept = _keep_ports(self._serve.ports)
+                except OSError:
+                    _LOGGER.debug("ffmpeg's ports are not free", exc_info=True)
             finally:
                 ended.set()
             await self._retime_playback(old)

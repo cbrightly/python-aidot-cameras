@@ -399,9 +399,10 @@ class SdesSession(_PlayNext, _PlaybackControls, AvioRequestMixin, _StopOnceMixin
 
     @property
     def is_alive(self) -> bool:
-        """True while ffmpeg is still running, and while the next recording's
-        takes the place of the last one's."""
-        return self._switching or self._proc.poll() is None
+        """True while ffmpeg is still running, while the next recording's takes
+        the place of the last one's, and while the session waits for one after
+        ``async_sd_finish``."""
+        return self._switching or self._waiting or self._proc.poll() is None
 
     @property
     def last_media_monotonic(self) -> float:
@@ -419,6 +420,8 @@ class SdesSession(_PlayNext, _PlaybackControls, AvioRequestMixin, _StopOnceMixin
         session plays (False for live, and before the end)."""
         # Either signal: the all-ones frame time on the media, or PLAY_END.
         # Each pass for more sound ends with both: only the last one counts.
+        if self._between:
+            return True
         if self._sound_task is not None and not self._sound_task.done():
             return False
         clock = self._playback_clock
@@ -746,8 +749,8 @@ class SdesSession(_PlayNext, _PlaybackControls, AvioRequestMixin, _StopOnceMixin
 
     async def _stop_once(self) -> None:
         if self._switching:
-            # It sees the stop, and finishes the recording before; the one it
-            # was to begin is dropped.
+            # The recording before is finished there; one that was to begin
+            # sees the stop, and is dropped.
             await asyncio.wait({self._switch})
         if self._sound_task is not None:
             self._sound_task.cancel()
@@ -801,9 +804,14 @@ class SdesSession(_PlayNext, _PlaybackControls, AvioRequestMixin, _StopOnceMixin
         # the bridge thread's observe loop never races a look at a stale False
         # if it polls the exit code immediately after terminate()/kill().
         self._teardown_requested[0] = True
-        if self._sd_playback is not None:
-            await self._end_playback_writer()
-        await self._end_ffmpeg()
+        if self._unwritten:
+            # Ended already. Its ports are let go, not written to: they may be
+            # another session's by now.
+            self._free_ports()
+        else:
+            if self._sd_playback is not None:
+                await self._end_playback_writer()
+            await self._end_ffmpeg()
         await self._retime_playback()
         import os
 

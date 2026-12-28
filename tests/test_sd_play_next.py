@@ -193,6 +193,9 @@ def clips(tmp_path_factory):
     return out
 
 
+HALT = object()
+
+
 class Card(Camera):
     """A camera's card: PLAY_START plays a recording of it, whatever was on."""
 
@@ -210,6 +213,7 @@ class Card(Camera):
         self.reply_after = 0.1
         self.order = threading.Event()
         self.playing, self.next = None, None
+        self.mute = False  # does not answer PLAY_STOP
         self.last = {}
         self.thread = threading.Thread(target=self.serve, daemon=True)
         self.thread.start()
@@ -238,6 +242,11 @@ class Card(Camera):
         elif what == sp.PLAY_START and not self.deaf:
             self.next = record
             self.order.set()
+        elif what == sp.PLAY_STOP:
+            self.next = HALT
+            self.order.set()
+            if not self.mute:
+                self.say(sp.PLAY_STOP, record)
         return True
 
     def serve(self):
@@ -249,6 +258,8 @@ class Card(Camera):
             time.sleep(self.delay)
             if (record := self.next) is None:
                 return
+            if record is HALT:
+                continue
             clip = self.clips[record[:6]]
             self.playing, self.units = record, clip.units
             self.step, self.speed = round(1000 / clip.fps), self.speeds.get(record, 1)
@@ -319,7 +330,7 @@ class Rig:
             session_name="t",
         )
         self.sdp.write_text(narrow_sdp_payload_types(self.sdp_text, 97, 8))
-        self.counts, self.progress = [0, 0], [0.0]
+        self.counts, self.progress, self.ice = [0, 0], [0.0], [0.0]
         self.video_pt, self.audio_pt = [None], [None]
         self.teardown, self.sctp, self.said = [False], {"state": "DONE"}, []
         self.relay = sd_next.MediaRelay(None)
@@ -338,7 +349,7 @@ class Rig:
                 _bridge_uc_info={"sent": True},
                 _first_audio_pt=self.audio_pt,
                 _first_video_pt=self.video_pt,
-                _ice_progress=[0.0],
+                _ice_progress=self.ice,
                 _lo_audio_port=self.ports[0],
                 _lo_video_port=self.ports[1],
                 _media_counts=self.counts,
@@ -442,6 +453,7 @@ class Rig:
             video_sock=self.other,
             cmd_chan=[self.card.command],
             media_progress=self.progress,
+            ice_progress=self.ice,
             media_counts=self.counts,
             teardown_requested=self.teardown,
             first_video_pt=self.video_pt,
@@ -481,6 +493,7 @@ class Rig:
         assert self.media.fileno() == self.other.fileno() == -1
         assert not self.session.is_alive and not self.session.can_play_next
         assert self.session._sound_task is None or self.session._sound_task.done()
+        assert not any(map(self.is_bound, [p + i for p in self.ports for i in (0, 1)]))
         assert sorted(p.name for p in self.dir.iterdir()) == sorted(files)
 
     def close(self):
@@ -680,6 +693,220 @@ def test_whole_sound_on_the_second(rig, clips):
     assert seeks and {c[2] for c in seeks} == {2}
 
 
+# --- finished, and kept for another ----------------------------------------- #
+
+
+def test_between_two_recordings_nothing_is_kept_but_where_it_was():
+    before = SimpleNamespace(_seen={})
+    hold = sd_next.NoRecording(before, {97: (100, START_A + 4000)})
+    for i in range(500):
+        hold.send(None, _pkt(97, 101 + i, 0, END), 5002)
+    hold.send(None, _pkt(97, 90, 0, START_A), 5002)
+    assert hold.newest == {97: (600, START_A + 4000)}
+    hold.send(None, _pkt(97, 601, 0, START_A + 4100), 5002)
+    assert hold.newest == {97: (601, START_A + 4100)} and before._seen == {}
+    assert not hold.pending_flush()
+
+
+@ffmpeg
+@pytest.mark.parametrize(
+    "name,growing", [("a.ts", True), ("a.ts", False), ("a.mp4", False)]
+)
+def test_a_finished_file_is_handed_on_while_the_session_waits(
+    rig, clips, caplog, name, growing
+):
+    done = rig.dir / name
+
+    async def run():
+        s = await rig.open(A, name, growing=growing)
+        await rig.ended()
+        await s.async_sd_finish(hold_s=20)
+        assert [p.name for p in rig.dir.iterdir()].count(name) == 1
+        first = done.read_bytes()
+        if name.endswith(".ts"):
+            _check(done, _of(clips, A), sound="audio" if growing else "data")
+        for _ in range(5):  # as an A001513 does after the end
+            rig.card._send(97, END, b"", False)
+        await asyncio.sleep(1)
+        assert s.can_play_next and s.is_alive and s.playback_ended
+        assert not s.gathering_sound and rig.bridge.is_alive()
+        await s.async_sd_finish(hold_s=0)  # nothing more: not even its hold
+        assert await s.async_sd_pause() is None and await s.async_sd_seek(1) is None
+        assert all(p.poll() == 0 for p in rig.procs)
+        # Another session cannot be given its ports meanwhile.
+        assert all(map(rig.is_bound, rig.ports))
+        await asyncio.sleep(0.5)
+        with pytest.raises(ValueError):
+            await rig.next(B, name)
+        await rig.next(B, "b.ts", growing=growing)
+        assert not s.playback_ended and s.can_play_next
+        await rig.ended()
+        await s.async_sd_finish()
+        second = (rig.dir / "b.ts").read_bytes()
+        await s.stop()
+        assert done.read_bytes() == first
+        assert (rig.dir / "b.ts").read_bytes() == second
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    rig.nothing_left(name, "b.ts")
+    _check(rig.dir / "b.ts", _of(clips, B), sound="audio" if growing else "data")
+    # Both had ended: nothing to stop. No pause or seek went out.
+    assert [c[0] for c in rig.card.commands] == [sp.PLAY_START] * 2
+    said = [r.getMessage() for r in caplog.records]
+    assert not [m for m in said if "exited" in m or "bridge" in m], said
+
+
+@ffmpeg
+@pytest.mark.parametrize("mute", [False, True])
+def test_one_cut_short_is_stopped_at_the_camera(rig, clips, mute):
+    async def run():
+        s = await rig.open(B, "b.ts", growing=True)
+        await asyncio.sleep(2)
+        rig.card.mute = mute
+        begun = time.monotonic()
+        first = asyncio.ensure_future(s.async_sd_finish(hold_s=20))
+        await asyncio.sleep(0)
+        assert not s.can_play_next and s.is_alive
+        with pytest.raises(AidotSdPlaybackUnavailable):
+            await rig.next(A, "a.ts")
+        await asyncio.gather(first, s.async_sd_finish(hold_s=0))
+        assert time.monotonic() - begun < 1.6
+        assert s.playback_ended and s.can_play_next
+        # A picture that was still on its way, and is again after the change.
+        rig.card._unit(_of(clips, B).units[0], START_B + 2600)
+        await asyncio.sleep(0.2)
+        await rig.next(B, "again.ts", growing=True)
+        await rig.ended()
+        await s.stop()
+
+    asyncio.run(run())
+    rig.nothing_left("again.ts", "b.ts")
+    _check(rig.dir / "b.ts", _of(clips, B), pictures=8, sound="audio")
+    _check(rig.dir / "again.ts", _of(clips, B), sound="audio")
+    said = [(c[0], c[2]) for c in rig.card.commands]
+    assert said == [(sp.PLAY_START, 1), (sp.PLAY_STOP, 1), (sp.PLAY_START, 2)]
+
+
+@ffmpeg
+def test_a_session_does_not_wait_for_ever(rig, clips):
+    async def run():
+        s = await rig.open(A, "a.ts", growing=True)
+        await rig.ended()
+        await s.async_sd_finish(hold_s=1)
+        first = (rig.dir / "a.ts").read_bytes()
+        await asyncio.sleep(0.7)
+        assert s.can_play_next
+        await asyncio.sleep(0.6)
+        assert not s.can_play_next and not s.is_alive
+        with pytest.raises(AidotSdPlaybackUnavailable):
+            await rig.next(B, "b.ts")
+        with pytest.raises(AidotSdPlaybackUnavailable):
+            await s.async_sd_finish()
+        await s.stop()
+        assert (rig.dir / "a.ts").read_bytes() == first
+
+    asyncio.run(run())
+    rig.nothing_left("a.ts")
+
+
+@ffmpeg
+def test_a_recording_asked_for_as_the_wait_ends_is_played_or_refused(rig, clips):
+    async def run():
+        s = await rig.open(A, "0.ts", growing=True)
+        await asyncio.sleep(0.5)
+        for i in range(4):  # the change goes on past the end of the wait
+            await s.async_sd_finish(hold_s=0.3)
+            rig.card.delay = 0.5
+            await rig.next(A, f"{i + 1}.ts", growing=True)
+            await asyncio.sleep(0.2)
+            assert s.is_alive and s.can_play_next and not s.playback_ended
+        await s.async_sd_finish(hold_s=0.3)
+        while s.can_play_next:
+            await asyncio.sleep(0)
+        # The very moment it stops itself.
+        with pytest.raises(AidotSdPlaybackUnavailable):
+            await rig.next(B, "b.ts")
+        await s.stop()
+
+    asyncio.run(run())
+    rig.nothing_left(*(f"{i}.ts" for i in range(5)))
+
+
+@ffmpeg
+def test_a_command_not_sent_while_it_waits_leaves_it_waiting(rig, clips):
+    async def run():
+        s = await rig.open(A, "a.ts", growing=True)
+        await rig.ended()
+        await s.async_sd_finish(hold_s=1)
+        rig.card.offline = True
+        with pytest.raises(AidotSdPlaybackUnavailable):
+            await rig.next(B, "b.mp4")
+        assert s.can_play_next and s.playback_ended
+        await asyncio.sleep(1.3)
+        assert not s.is_alive
+        await s.stop()
+
+    asyncio.run(run())
+    rig.nothing_left("a.ts")
+
+
+@ffmpeg
+def test_a_stop_while_the_file_is_finished(rig, clips):
+    async def run():
+        s = await rig.open(A, "a.mp4")
+        await rig.ended()
+        finishing = asyncio.ensure_future(s.async_sd_finish(hold_s=20))
+        await asyncio.sleep(0.03)
+        assert not finishing.done()
+        await s.stop()
+        assert (rig.dir / "a.mp4").exists() and not s.is_alive
+        await finishing
+
+    asyncio.run(run())
+    rig.nothing_left("a.mp4")
+    at, _width = _streams(rig.dir / "a.mp4")
+    assert len(at["video"]) == 40
+
+
+@ffmpeg
+def test_a_finish_that_is_cancelled_goes_on(rig, clips):
+    async def run():
+        s = await rig.open(A, "a.ts", growing=True)
+        await rig.ended()
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(s.async_sd_finish(hold_s=1), 0.01)
+        while s.is_alive:
+            await asyncio.sleep(0.05)
+        await s.stop()
+
+    asyncio.run(asyncio.wait_for(run(), 20))
+    rig.nothing_left("a.ts")
+    _check(rig.dir / "a.ts", _of(clips, A), sound="audio")
+
+
+@ffmpeg
+@pytest.mark.parametrize("how", ["no answers", "the bridge ends"])
+def test_a_camera_that_goes_while_the_session_waits(rig, clips, monkeypatch, how):
+    monkeypatch.setattr(sd_next, "_GONE_AFTER_S", 1.0)
+
+    async def run():
+        s = await rig.open(A, "a.ts", growing=True)
+        await rig.ended()
+        rig.ice[0] = time.monotonic()
+        await s.async_sd_finish(hold_s=60)
+        assert s.can_play_next
+        if how == "the bridge ends":
+            rig.media.close()
+        await asyncio.sleep(1.8)
+        assert not s.can_play_next and not s.is_alive
+        await s.stop()
+
+    asyncio.run(run())
+    rig.nothing_left("a.ts")
+    _check(rig.dir / "a.ts", _of(clips, A), sound="audio")
+
+
 # --- when it goes wrong ----------------------------------------------------- #
 
 
@@ -849,10 +1076,16 @@ def test_a_live_view_and_a_dtls_session_take_none():
         assert not live.can_play_next
         with pytest.raises(AidotSdPlaybackUnavailable):
             await live.async_sd_play_next(A, output_path="/x.ts")
+        with pytest.raises(AidotSdPlaybackUnavailable):
+            await live.async_sd_finish()
+        with pytest.raises(ValueError):
+            await live.async_sd_finish(hold_s=float("inf"))
         dtls = WebRTCSession.__new__(WebRTCSession)
         assert dtls.can_play_next is False
         with pytest.raises(AidotSdPlaybackUnavailable):
             await dtls.async_sd_play_next(A, output_path="/x.ts")
+        with pytest.raises(AidotSdPlaybackUnavailable):
+            await dtls.async_sd_finish()
 
     asyncio.run(run())
 

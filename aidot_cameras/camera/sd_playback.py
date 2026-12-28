@@ -1333,6 +1333,16 @@ class _PlaybackControls:
 
         raise AidotSdPlaybackUnavailable("this session plays one recording only")
 
+    async def async_sd_finish(self, *, hold_s: float = 10.0) -> None:
+        """Finish the recording's file and keep the session, on an SDES camera
+        (``sd_next._PlayNext``)."""
+        from ..exceptions import AidotSdPlaybackUnavailable
+
+        raise AidotSdPlaybackUnavailable("this session plays one recording only")
+
+    #: ``async_sd_finish`` has ended the recording; there is none to control.
+    _between = False
+
     @property
     def playback_ended(self) -> bool:
         """True once the camera has marked the end of the recording this
@@ -1364,7 +1374,7 @@ class _PlaybackControls:
         to PLAY_START or to another control is never taken for this one.
         """
         start = self._sd_playback
-        if start is None or start.record is None:
+        if start is None or start.record is None or self._between:
             return None
         resp = await self.async_avio_request(  # type: ignore[attr-defined]
             IOTYPE_USER_IPCAM_RECORD_PLAYCONTROL,
