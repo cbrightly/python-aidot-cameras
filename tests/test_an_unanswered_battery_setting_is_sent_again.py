@@ -202,3 +202,30 @@ def test_switching_the_light_off_is_sent_again(setup):
     cam = setup(broker)
     asyncio.run(cam.async_set_floodlight(False))
     assert [w["payload"]["attr"] for w in broker.writes] == [{"LightOnOff": 0}] * 2
+
+
+@pytest.mark.parametrize("model", ["A000088", "A001064", "A001513"])
+def test_only_the_answer_to_this_write_ends_the_wait(setup, model):
+    """The wait was 8 s with the answer in hand, and the light that a new
+    brightness lights stayed on as long."""
+    seen = []
+
+    async def _request(items, topics, timeout, *, until=None):
+        write = [json.loads(p) for t, p in items if t.endswith("/setDevAttrReq")]
+        if write:
+            seen.append((until, write[0]["seq"]))
+        return [], OK
+
+    cam = setup(_request, model)
+    asyncio.run(cam.async_set_device_attribute("Dimming", 50))
+    ((until, seq),) = seen
+
+    def reply(seq, code=200):
+        return json.dumps({"seq": seq, "ack": {"code": code}})
+
+    assert until(RESP, reply(seq))
+    assert until(RESP, reply(seq, -1))
+    assert not until(RESP, reply("ap0"))
+    assert not until(RESP, json.dumps({"ack": {"code": 200}}))
+    assert not until("iot/v1/cb/x/IPC/lowPowerActiveStateResp", reply(seq))
+    assert not until(RESP, "not json")

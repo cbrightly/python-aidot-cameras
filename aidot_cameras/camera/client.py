@@ -5345,8 +5345,17 @@ class CameraMixin(
         publish_items: list = [*_wake_items, (pub_topic, payload_str)]
 
         if await self._wake_and_settle(_wake_items):
+            # The answer to this command ends the wait: _own_answer takes the
+            # first one, so nothing that comes later changes the result.
             messages, _st = await self._persistent_request(
-                publish_items, sub_topics, timeout
+                publish_items,
+                sub_topics,
+                timeout,
+                until=(
+                    (lambda t, p: _own_answer([(t, p)], seq, ack_keyword) is not False)
+                    if seq and expect_ack
+                    else None
+                ),
             )
         else:
             messages, _st = [], {"error": _NO_PERSISTENT_MQTT}

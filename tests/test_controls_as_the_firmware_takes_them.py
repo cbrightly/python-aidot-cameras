@@ -189,7 +189,7 @@ def test_a_command_the_camera_refuses_is_not_reported_as_done(
 ):
     reply = json.dumps({"seq": "s1", "ack": {"code": code, "desc": "x"}})
 
-    async def _request(items, topics, timeout):
+    async def _request(items, topics, timeout, **_kw):
         return [("iot/v1/c/u/device/setDevAttrResp", reply)], {"connected": True}
 
     cam = make_camera_device_client("A001064")
