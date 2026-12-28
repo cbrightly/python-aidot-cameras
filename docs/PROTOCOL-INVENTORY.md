@@ -81,7 +81,7 @@ The app's property bean lists these. "App writes" is from the app's
 | `sirenRing` | yes | yes | yes (siren) |
 | `alarmType` | yes | yes | yes (alarm / event kind) |
 | `trackingMode` | yes | yes | yes (PTZ tracking) |
-| `SdcardRecord_Type`, `SdcardRecord_Enable` | yes | no (not in the app's setDevAttrReq set; no settings page writes it) | read for the card browser; camera-managed, not a user control in the app either, so there is nothing to expose |
+| `SdcardRecord_Type`, `SdcardRecord_Enable` | yes | yes (settings page, both together) | `SdcardRecord_Type` yes: 1 events, 0 all day (`async_set_card_recording`); `SdcardRecord_Enable` is stored nowhere and read by nothing (A001064, A001513) |
 | `StreamType` | yes | no (camera-written) | yes: reported back from the quality command; not yet shown by the integration |
 | `talkMode` | yes | yes (once) | no: half- vs full-duplex talk; our talk path is push-to-talk. Low value |
 | `spkNSLevel` | yes | no | no: speaker noise suppression level; read-only in the app |

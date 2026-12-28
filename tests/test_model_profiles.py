@@ -59,6 +59,8 @@ def _as_it_was(model_id) -> dict[str, object]:
         "package_detection": "A000088" not in model,
         "quality_on_sub_stream": "A001513" not in model,
         "talk_lead_ms": 250 if "A001064" in model else 0,
+        "detection_zone_switch": "A000088" in model,
+        "record_now": "A000088" in model or "A001064" in model,
     }
 
 
@@ -74,6 +76,8 @@ def _decisions(profile: ModelProfile) -> dict[str, object]:
         "package_detection": profile.package_detection,
         "quality_on_sub_stream": profile.quality_on_sub_stream,
         "talk_lead_ms": profile.talk_lead_ms,
+        "detection_zone_switch": profile.detection_zone_switch,
+        "record_now": profile.record_now,
     }
 
 
@@ -88,6 +92,8 @@ def _d(
     package_detection=True,
     quality_on_sub_stream=True,
     talk_lead_ms=0,
+    detection_zone_switch=False,
+    record_now=False,
 ):
     return {
         "battery": battery,
@@ -100,6 +106,8 @@ def _d(
         "package_detection": package_detection,
         "quality_on_sub_stream": quality_on_sub_stream,
         "talk_lead_ms": talk_lead_ms,
+        "detection_zone_switch": detection_zone_switch,
+        "record_now": record_now,
     }
 
 
@@ -118,10 +126,12 @@ _A001064 = _d(
     sdes_fast_liveplay=False,
     color_night_vision=True,
     talk_lead_ms=250,
+    record_now=True,
 )
+_A000088 = _d(package_detection=False, detection_zone_switch=True, record_now=True)
 PINNED = {
-    "LK.IPC.A000088": _d(package_detection=False),
-    "LK.IPC.A000088-1": _d(package_detection=False),
+    "LK.IPC.A000088": _A000088,
+    "LK.IPC.A000088-1": _A000088,
     "LK.IPC.A001513": _A001513,
     "LK.IPC.A001513-1": _A001513,
     "LK.IPC.A001064": _A001064,
@@ -243,6 +253,7 @@ def test_a_revision_of_the_ptz_gets_every_ptz_rule(suffix):
         sdes_fast_liveplay=False,
         color_night_vision=True,
         talk_lead_ms=250,
+        record_now=True,
     )
 
 

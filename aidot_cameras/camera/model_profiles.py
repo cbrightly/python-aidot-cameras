@@ -101,6 +101,14 @@ class ModelProfile:
     #: after it was switched on (2026-12-27).
     package_detection: bool = True
 
+    #: Detection zones are used only while ``publicZone`` is 1. The A001064 and
+    #: A001513 never look at it: there a zone that is kept is used.
+    detection_zone_switch: bool = False
+
+    #: The camera records an event when told to (``startEventRecord``). The
+    #: A001513 confirms the request and does nothing (V3.01.03, 0x46befc).
+    record_now: bool = False
+
     #: Silence sent ahead of a talk's first word, in milliseconds, and once more
     #: before the speaker is closed. The A001064's player takes sound in blocks
     #: of 62.5 ms and sleeps 100 ms whenever its buffer runs empty inside one
@@ -112,7 +120,12 @@ class ModelProfile:
 MODEL_PROFILES: tuple[ModelProfile, ...] = (
     # M3 Pro, incl. A000088-1. A DTLS camera because its cloud profile says so;
     # the generic handling fits its sessions.
-    ModelProfile(family="A000088", package_detection=False),
+    ModelProfile(
+        family="A000088",
+        package_detection=False,
+        detection_zone_switch=True,
+        record_now=True,
+    ),
     # "L2" battery camera.
     ModelProfile(
         family="A001513",
@@ -138,6 +151,7 @@ MODEL_PROFILES: tuple[ModelProfile, ...] = (
         offer_datachannel=False,
         sdes_fast_liveplay=False,
         color_night_vision=True,
+        record_now=True,
         talk_lead_ms=250,
     ),
     # Battery cameras known from their cloud profile only; no unit measured.

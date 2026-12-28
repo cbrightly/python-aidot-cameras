@@ -5706,12 +5706,36 @@ class CameraMixin(
         )
         return seq, payload
 
+    def _action_answer(self, topic: str, raw: Any, action: str) -> tuple:
+        """``(out, seq)`` of this camera's answer to ``action``.
+
+        ``(None, "...")`` for an answer that carries nothing, ``(None, None)``
+        for any other message. The device is part of the match: the persistent
+        connection is subscribed to the whole account, and matching on the
+        action alone lets one camera read another's answer (observed live as
+        four cameras reporting the same SD figures).
+        """
+        if "devAction" not in topic:
+            return None, None
+        try:
+            msg = json.loads(raw)
+        except Exception:
+            return None, None
+        body = msg.get("payload") or {}
+        if body.get("action") != action:
+            return None, None
+        its_id = body.get("devId") or msg.get("id")
+        if its_id and its_id != self.device_id:
+            return None, None
+        return body.get("out"), str(msg.get("seq") or "")
+
     async def async_query_device_action(
         self,
         action: str,
         params=None,
         *,
         timeout: float = 8.0,
+        first_answer: bool = False,
     ):
         """Send a read-only devActionReq and return the camera's ``out`` payload.
 
@@ -5727,11 +5751,13 @@ class CameraMixin(
         feature will report a camera as having something switched off when it
         simply cannot say.
 
+        ``first_answer`` returns with the first one instead of listening for
+        the whole ``timeout``, for a question whose answer comes in one piece.
+
         Deliberately built on the module-level session helper rather than on
         :meth:`_mqtt_device_cmd`: that method reduces a reply to a bool and is
         the proven control path, so it is left alone.
         """
-        import json as _json
 
         user_id = self.user_id
         device_id = self.device_id
@@ -5750,7 +5776,14 @@ class CameraMixin(
         # integration's own connection knock each other off and the reply
         # never arrives.
         messages, _st = await self._persistent_request(
-            publish_items, sub_topics, timeout
+            publish_items,
+            sub_topics,
+            timeout,
+            until=(
+                (lambda topic, raw: self._action_answer(topic, raw, action)[0])
+                if first_answer
+                else None
+            ),
         )
         if _st.get("error"):
             _LOGGER.debug(
@@ -5775,33 +5808,11 @@ class CameraMixin(
         best = good = None
         _empty_seen = False
         for topic, raw in messages:
-            if "devAction" not in topic:
-                continue
-            try:
-                msg = _json.loads(raw)
-            except Exception:
-                continue
-            body = msg.get("payload") or {}
-            if body.get("action") != action:
-                continue
-            # Match the DEVICE too. The persistent connection is subscribed to
-            # the whole account (`iot/v1/c/{userId}/#`), so replies for every
-            # camera arrive here -- matching on the action alone lets one
-            # camera read another's answer. Observed live: four cameras all
-            # reported the same SD figures, which belonged to whichever camera
-            # answered first.
-            # The device match IS a filter: the persistent connection carries
-            # the whole account, and without this one camera reads another's
-            # answer (observed live as four cameras reporting identical SD
-            # figures).
-            _rid = body.get("devId") or msg.get("id")
-            if _rid and _rid != device_id:
-                continue
-            out = body.get("out")
+            out, its_seq = self._action_answer(topic, raw, action)
             if out is None:
-                _empty_seen = True
+                _empty_seen = _empty_seen or its_seq is not None
                 continue
-            if msg.get("seq") == seq:
+            if its_seq == seq:
                 best = out
                 break
             if good is None:

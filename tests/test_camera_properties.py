@@ -24,6 +24,9 @@ class _Cam:
         self.queries.append(action)
         return self._out
 
+    async def _wake_to_answer(self, *, again=False):
+        """A mains camera: nothing to wake."""
+
     async def async_trigger_device_action(
         self, action, params, *, timeout=4.0, expect_ack=True
     ):
@@ -32,6 +35,7 @@ class _Cam:
 
     async_get_sound_detection = _CameraControlsMixin.async_get_sound_detection
     async_set_sound_detection = _CameraControlsMixin.async_set_sound_detection
+    _query_awake = _CameraControlsMixin._query_awake
     async_get_wifi_info = _CameraControlsMixin.async_get_wifi_info
     async_get_sd_card_info = _CameraControlsMixin.async_get_sd_card_info
 

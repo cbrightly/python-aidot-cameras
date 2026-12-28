@@ -7,8 +7,11 @@ rectangle in fractions of the picture, clockwise from the top left::
      "point3": ["0.40", "0.60"], "point4": ["0.10", "0.60"]}
 
 That is how the vendor app writes them (its settings page rounds to two
-decimals and sends strings), and it reads only corners 1 and 3 back, so a
-rectangle is all there is.
+decimals and sends strings), and every model draws a rectangle whatever the
+corners say. The form is not a matter of taste: the firmware reads a corner that
+is missing or not a string as an address, the A001064 drops a zone whose corners
+come in another order, and more than four privacy zones overrun a buffer on the
+A000088 and A001513, which read them again at every start.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from dataclasses import dataclass
 import math
 from typing import Any, Optional
 
-#: The most zones of one kind. The app's own default.
+#: The most zones of one kind: the app's own limit, and see above.
 MAX_ZONES = 4
 
 
@@ -50,15 +53,6 @@ class Zone:
             "right": self.right,
             "bottom": self.bottom,
         }
-
-
-@dataclass(frozen=True)
-class DetectionZones:
-    """Where a camera looks for people, pets and vehicles."""
-
-    #: Whether the camera keeps to the zones; off, it watches all it sees.
-    active: bool
-    zones: tuple[Zone, ...]
 
 
 def checked_zones(zones: Iterable[Zone]) -> list[Zone]:

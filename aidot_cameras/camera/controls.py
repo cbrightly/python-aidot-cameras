@@ -25,8 +25,11 @@ from .constants import (
 from ._seq import _ap_seq
 from .models import (
     AUTO_LIGHT_DURATIONS,
+    BATTERY_MODES,
+    CARD_RECORDING,
     NIGHT_VISION_NAMES,
     FirmwareInfo,
+    _camera_powered_off,
     _card_present,
     _card_reading,
     _card_state,
@@ -41,7 +44,7 @@ from .live_view import (
 from .model_profiles import model_profile_of
 from .stream_health import _tracker_of
 from .zones import (
-    DetectionZones,
+    MAX_ZONES,
     Zone,
     checked_zones,
     first_roi,
@@ -72,6 +75,12 @@ _SOUND_LEVEL_SWITCH = "surroundSound_enable"
 #: the direction while it is held (NewLivePresenter.startPtzMove).
 _PTZ_HOLD_START = 0x14
 _PTZ_HOLD_REPEAT_S = 0.2
+
+#: What :meth:`async_set_clip_length` and :meth:`async_set_clip_pause` take, in
+#: seconds.
+CLIP_LENGTH_MIN = 10
+CLIP_LENGTH_MAX = 60
+CLIP_PAUSE_MAX = 300
 
 #: How long the siren sounds for one command, in seconds: what the app asks for.
 SIREN_DURATION_S = 30
@@ -457,29 +466,56 @@ class _CameraControlsMixin:
             return False
         payload = dict(current)
         payload[key] = 1 if enabled else 0
+        if "position" in payload:
+            # Zones set in the app, in the one form every model takes: the
+            # firmware reads a corner that is not a string as an address.
+            payload["position"] = positions_from_zones(
+                zones_from_positions(payload["position"])[:MAX_ZONES]
+            )
         return await self.async_trigger_device_action("setRoiHuman", {"roi": [payload]})
 
-    async def _query_awake(self, action: str) -> Any:
+    async def _query_awake(self, action: str, **kwargs: Any) -> Any:
         """The camera's answer to a ``get`` action, a battery camera woken for
         it: twice, as a deep sleeper can need longer than one wake gives it."""
         await self._wake_to_answer()
-        out = await self.async_query_device_action(action)
+        out = await self.async_query_device_action(action, **kwargs)
         if out is None and getattr(self, "is_battery_camera", False):
             await self._wake_to_answer(again=True)
-            out = await self.async_query_device_action(action)
+            out = await self.async_query_device_action(action, **kwargs)
         return out
 
-    async def async_get_privacy_zones(
-        self, *, wake: bool = False
-    ) -> "Optional[list[Zone]]":
+    #: The privacy zones last read or set, for putting them back when the
+    #: camera does not answer (``async_get_privacy_zones``).
+    _privacy_zones_known: "Optional[list[Zone]]" = None
+
+    async def async_get_privacy_zones(self) -> "Optional[list[Zone]]":
         """The parts of the picture the camera blacks out.
 
-        ``None`` means the camera did not answer: unknown, NOT "no zones". A
-        battery camera answers only while it is awake; ``wake`` wakes it.
+        **Asking uncovers the picture.** ``getRoiPrivacy`` is what the vendor
+        app sends when its editor opens, and on every model it takes the cover
+        off until zones are set again or the camera restarts (A000088, A001064
+        and A001513 firmware). So the zones are set again at once, and this is
+        for somebody looking at the zones, never for polling.
+
+        ``None`` means the camera did not answer: unknown, NOT "no zones". It
+        may have heard the question all the same, so the zones last known are
+        set again then too. A battery camera is woken for this.
         """
-        ask = self._query_awake if wake else self.async_query_device_action
-        roi = first_roi(await ask("getRoiPrivacy"))
-        return None if roi is None else zones_from_positions(roi.get("position"))
+        roi = first_roi(await self._query_awake("getRoiPrivacy", first_answer=True))
+        if roi is None:
+            if self._privacy_zones_known:
+                await self._send_privacy_zones(self._privacy_zones_known)
+            return None
+        zones = zones_from_positions(roi.get("position"))[:MAX_ZONES]
+        self._privacy_zones_known = zones
+        if zones and not await self._send_privacy_zones(zones):
+            _LOGGER.warning(
+                "camera %s did not confirm its privacy zones after they were "
+                "read; they may not cover the picture until they are saved again "
+                "or the camera restarts",
+                self.device_id,
+            )
+        return zones
 
     async def async_set_privacy_zones(self, zones: "Iterable[Zone]") -> bool:
         """Black out these parts of the picture, in place of the ones before.
@@ -487,50 +523,109 @@ class _CameraControlsMixin:
         None at all shows the whole picture again. At most
         :data:`~aidot_cameras.camera.zones.MAX_ZONES`.
         """
-        position = positions_from_zones(checked_zones(zones))
+        wanted = checked_zones(zones)
+        # Asked first, as the app does, and only for its effect: the A001064
+        # does not take the old cover off when zones are set, and can then not
+        # draw the new one (V3.05.25). Set whether or not it answers.
+        await self._query_awake("getRoiPrivacy", first_answer=True)
+        done = await self._send_privacy_zones(wanted)
+        if done:
+            self._privacy_zones_known = wanted
+        return done
+
+    async def _send_privacy_zones(self, zones: "list[Zone]") -> bool:
         return await self.async_trigger_device_action(
-            "setRoiPrivacy", {"roi": [{"position": position}]}
+            "setRoiPrivacy", {"roi": [{"position": positions_from_zones(zones)}]}
         )
 
     async def async_get_detection_zones(
         self, *, wake: bool = False
-    ) -> "Optional[DetectionZones]":
-        """Where the camera looks for people, pets and vehicles, and whether it
-        keeps to it. ``None`` and ``wake`` as for
-        :meth:`async_get_privacy_zones`."""
+    ) -> "Optional[list[Zone]]":
+        """Where the camera looks for people, pets and vehicles; empty when it
+        watches the whole picture.
+
+        ``None`` means the camera did not answer: unknown. A battery camera
+        answers only while it is awake; ``wake`` wakes it.
+        """
         ask = self._query_awake if wake else self.async_query_device_action
-        roi = first_roi(await ask("getRoiHuman"))
+        roi = first_roi(await ask("getRoiHuman", first_answer=True))
         if roi is None:
             return None
-        return DetectionZones(
-            active=bool(roi.get("publicZone")),
-            zones=tuple(zones_from_positions(roi.get("position"))),
-        )
+        if model_profile_of(self).detection_zone_switch and not roi.get("publicZone"):
+            return []  # kept by the camera, and not used
+        return zones_from_positions(roi.get("position"))
 
-    async def async_set_detection_zones(
-        self, zones: "Iterable[Zone]", *, active: "Optional[bool]" = None
-    ) -> bool:
-        """Look for people, pets and vehicles in these parts of the picture.
+    async def async_set_detection_zones(self, zones: "Iterable[Zone]") -> bool:
+        """Look for people, pets and vehicles only in these parts of the
+        picture; in all of it when there are none.
 
-        ``active`` False keeps the zones without using them; left out, zones
-        are used and no zones are not. The detection types live in the same
-        object on the camera, so it is read first and written back with only
-        the zones changed; a camera that does not answer is not written to.
+        The detection types live in the same object on the camera, so it is
+        read first and written back with only the zones changed; a camera that
+        does not answer is not written to.
         """
         wanted = checked_zones(zones)
-        roi = first_roi(await self._query_awake("getRoiHuman"))
+        roi = first_roi(await self._query_awake("getRoiHuman", first_answer=True))
         if roi is None:
             _LOGGER.warning(
                 "detection zones: %s did not report its settings; not writing",
                 self.device_id,
             )
             return False
-        if active is None:
-            active = bool(wanted)
-        payload = dict(roi)
-        payload["position"] = positions_from_zones(wanted)
-        payload["publicZone"] = 1 if active else 0
+        payload = {**roi, "position": positions_from_zones(wanted)}
+        if wanted:
+            payload["publicZone"] = 1
         return await self.async_trigger_device_action("setRoiHuman", {"roi": [payload]})
+
+    @property
+    def can_record_now(self) -> bool:
+        """Whether the camera starts a recording when told to."""
+        return model_profile_of(self).record_now
+
+    async def async_record_now(self) -> bool:
+        """Have the camera record an event now, as if it had seen motion.
+
+        On its card (60 s, unless one is being made already) when it records
+        events there, and in the cloud with a plan. The camera confirms the
+        request whether or not it makes a recording of it. False without
+        asking on a model that ignores it and on a camera that is switched off.
+        """
+        if not self.can_record_now or _camera_powered_off(self):
+            return False
+        return await self.async_trigger_device_action("startEventRecord", [])
+
+    async def async_set_battery_mode(self, mode: str) -> bool:
+        """``custom``, ``saver`` or ``standard`` (A001513): see
+        :data:`~aidot_cameras.camera.models.BATTERY_MODES`."""
+        codes = {name: code for code, name in BATTERY_MODES.items()}
+        if mode not in codes:
+            raise ValueError(f"unknown battery mode {mode!r}; one of {sorted(codes)}")
+        return await self.async_set_device_attribute("batteryMode", codes[mode])
+
+    async def async_set_clip_length(self, seconds: int) -> bool:
+        """How long a battery camera records a person or other detection, 10 to
+        60 s. Plain motion is always 15 s, and ``saver`` and ``standard`` go
+        back to 60. The camera checks nothing, so the limits are ours."""
+        if not CLIP_LENGTH_MIN <= seconds <= CLIP_LENGTH_MAX:
+            raise ValueError(f"clip length {seconds!r} is outside 10 to 60 s")
+        return await self.async_set_device_attribute("videoRecordDuration", seconds)
+
+    async def async_set_clip_pause(self, seconds: int) -> bool:
+        """How long a battery camera waits after an event before the next, 0 to
+        300 s; as for :meth:`async_set_clip_length`."""
+        if not 0 <= seconds <= CLIP_PAUSE_MAX:
+            raise ValueError(f"clip pause {seconds!r} is outside 0 to 300 s")
+        return await self.async_set_device_attribute("videoRecordInterval", seconds)
+
+    async def async_set_card_recording(self, what: str) -> bool:
+        """Record ``events`` on the SD card, or ``continuous``: all day in files
+        of 60 s, and then no events. Not on a battery camera, which would only
+        record what little time it is awake."""
+        codes = {name: code for code, name in CARD_RECORDING.items()}
+        if what not in codes:
+            raise ValueError(f"unknown card recording {what!r}; one of {sorted(codes)}")
+        if self.is_battery_camera and what == "continuous":
+            raise ValueError("a battery camera cannot record continuously")
+        return await self.async_set_device_attribute("SdcardRecord_Type", codes[what])
 
     #: The siren's automatic trigger.  ``autoAlarm`` is the master; the other
     #: two say what sets it off.  Probed 2026-09-07: NOT a mirror of anything

@@ -889,6 +889,64 @@ this the channel stays bound to the dead session and the next push-to-talk (ours
 or the official app's) gets `851` "mic occupied". This runs on every teardown
 path where talk was active - not just a clean `async_stop_talk`.
 
+### Battery modes, and a flat battery
+
+Read in the firmware of the A001513 (V3.01.03). `status.battery_mode` and
+`async_set_battery_mode`:
+
+| Mode | `batteryMode` | Clip length and pause | Motion detection |
+|---|---|---|---|
+| `custom` | 1 | as set, 60 s and none if never set | on |
+| `saver` (as shipped) | 2 | 60 s, none | **off below 20 %, on again from 51 %** |
+| `standard` | 3 | 60 s, none | on |
+
+- In `saver` the camera's own motion detection setting goes on reading "on" while it is
+  off. Choosing another mode switches detection back on.
+- `batteryMode` 0 stops motion detection and is confirmed as a success, so it cannot be
+  set here.
+- `async_set_clip_length` (10 to 60 s) and `async_set_clip_pause` (0 to 300 s): the camera
+  checks no limits, these are the library's. The length is that of a person or other
+  detection; plain motion is always 15 s. A later change to `saver` or `standard` sets
+  both back.
+- `status.battery_flat` (`lowPowerStatus` 1): at 0 % and under 3480 mV the camera sleeps
+  and only charging wakes it; it takes the report back from 3 % and 3511 mV. A view still
+  tries once, and then the serve loop pauses as for an offline camera.
+
+## Zones
+
+Rectangles in fractions of the picture, at most four of each kind, as
+`aidot_cameras.camera.zones.Zone(left, top, right, bottom)`, kept by the camera in steps of
+0.01 over a restart. Read in the vendor's app and in the firmware of all three models.
+
+```python
+from aidot_cameras.camera.zones import Zone
+
+await device_client.async_set_privacy_zones([Zone(0, 0, 0.3, 0.5)])  # [] for none
+await device_client.async_set_detection_zones([Zone(0.2, 0.4, 0.8, 1)])
+```
+
+- **Privacy zones** are blacked out by the camera before it encodes the picture. Pictures
+  of events from an A000088 may keep showing them until it restarts: its detector reads
+  the zones when it starts (firmware, not tried).
+- **Reading the privacy zones uncovers the picture**, on every model: the question is what
+  the app sends when its editor opens, and only setting zones puts the cover back.
+  `async_get_privacy_zones` sets them again as soon as the camera has answered. Do not
+  poll it, and do not send `getRoiPrivacy` yourself.
+- **Detection zones** limit where the camera looks. `publicZone`, the app's switch for
+  them, counts on the A000088 only; the others use a zone whenever there is one.
+- On a camera that pans, a zone belongs to the picture and not to the place in it.
+
+## Recording on demand
+
+`async_record_now()` has an A001064 or A000088 record an event as if it had seen motion: 60 s
+on the card when it records events there, and in the cloud with a plan. A recording that
+is being made already is not made longer. The camera confirms the request whether or not it
+records, so True means that it was asked. `can_record_now` is False on an A001513, which
+confirms it and does nothing.
+
+`async_set_card_recording("continuous")` has a mains camera record all day in files of a
+minute. It then records **no events** on the card, and wears it.
+
 ## Motion events
 
 Cameras do **not** push motion to a passive MQTT subscriber (alarm attributes are

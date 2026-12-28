@@ -385,8 +385,9 @@ Only confirmed fields are named: the units of `total` and `used` are
 unconfirmed, so they pass through as the camera reports them, and a fourth
 value that looks like a percentage stays unnamed in `raw`.
 `async_query_device_action` sends a read-only action and returns the camera's
-`out` payload (`getWorkMode`, `getAutoAlarm`, `getRoiHuman`, `getRoiPrivacy`
-and others); `None` means no reply, not "unsupported". **Do not use it for
+`out` payload (`getWorkMode`, `getAutoAlarm`, `getRoiHuman` and others); `None`
+means no reply, not "unsupported". Not `getRoiPrivacy`: it takes the privacy zones
+off the picture, which `async_get_privacy_zones` puts back. **Do not use it for
 actions that change something** unless you know the payload shape:
 `SDcardFormatFunc` is one the cameras accept.
 

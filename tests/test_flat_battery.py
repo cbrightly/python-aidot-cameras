@@ -33,4 +33,4 @@ def test_a_partial_update_leaves_the_battery_report_as_it_was(
     cam.status.update_from_camera_attributes({"lowPowerStatus": 1, "batteryMode": "2"})
     cam.status.update_from_camera_attributes({"MotionDetection_Enable": 1})
     assert cam.status.battery_flat is True
-    assert cam.status.battery_mode == 2
+    assert cam.status.battery_mode == "saver"

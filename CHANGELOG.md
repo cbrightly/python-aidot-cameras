@@ -6,6 +6,38 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.11.0]
+
+**What you will notice:** nothing by itself. A program can now draw privacy and detection
+zones, have a camera record, and change how a battery camera saves its battery.
+
+Changes on a default path: a battery camera that reports a flat battery is no longer woken
+again and again by a stream that is kept open, and a change of a detection type, the
+automatic siren or sound detection wakes a battery camera first.
+
+### Added
+- **Privacy zones**, the parts of the picture a camera blacks out: `async_get_privacy_zones`,
+  `async_set_privacy_zones`, with `aidot_cameras.camera.zones.Zone`. Reading them uncovers
+  the picture on every model, so the library sets them again at once; do not poll it.
+- **Detection zones**, where a camera looks for people, pets and vehicles:
+  `async_get_detection_zones`, `async_set_detection_zones`.
+- **Record now**: `async_record_now()` on an A001064 or A000088, `can_record_now` for the
+  rest. The A001513 confirms the request and records nothing, so it is not asked.
+- **Battery settings of an A001513**: `async_set_battery_mode` ("custom", "saver" or
+  "standard"), `async_set_clip_length`, `async_set_clip_pause`, and `battery_mode`,
+  `clip_length`, `clip_pause` and `battery_flat` on its status. "saver" switches motion
+  detection off below 20 % and on again from 51 %.
+- **What goes on the SD card**: `card_recording` and `async_set_card_recording`, "events" or
+  "continuous".
+
+### Fixed
+- **Changing a detection type, the automatic siren or sound detection of a battery camera
+  that is asleep** did nothing: the change starts with a question that did not wake it.
+- **Changing a detection type with detection zones set in the app** sends the zones back
+  as the app writes them. The firmware reads a corner that is not text as an address.
+- **A battery camera whose battery is flat** is opened once for a view and then left for
+  the offline pause, not woken after every failure: only charging wakes it.
+
 ## [1.10.0]
 
 **What you will notice:** card recordings of a PTZ (A001064) or battery camera (A001513)

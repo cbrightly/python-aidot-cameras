@@ -113,6 +113,16 @@ def _card_reading(attr: dict) -> "tuple[Optional[bool], Optional[int]]":
 #: is stored either way.
 NIGHT_VISION_NAMES = {0: "auto", 2: "on", 1: "off", 3: "color"}
 
+#: ``batteryMode`` of the A001513 by what each does (V3.01.03, 0x45f3d4):
+#: ``custom`` keeps the clip length and pause that were set; ``saver`` switches
+#: motion detection off below 20 % and on again from 51 %, while the setting goes
+#: on reading "on"; ``standard`` never does. 0 stops motion detection and is
+#: confirmed as a success, so it is not offered.
+BATTERY_MODES = {1: "custom", 2: "saver", 3: "standard"}
+
+#: ``SdcardRecord_Type``, the same on all three models.
+CARD_RECORDING = {0: "continuous", 1: "events"}
+
 #: ``autoLightTimer`` in seconds (A001064).
 AUTO_LIGHT_DURATIONS = {0: 30, 1: 60, 2: 90}
 
@@ -185,8 +195,15 @@ class CameraStatusData(DeviceStatusData):
     #: 3480 mV, and takes it back from 3 % and 3511 mV (V3.01.03). None on a
     #: camera that does not report it.
     battery_flat: Optional[bool] = None
-    #: ``batteryMode`` as sent: 1 custom, 2 and 3 presets.
-    battery_mode: Optional[int] = None
+    #: One of ``BATTERY_MODES``, or the number of one that is not known. The
+    #: A000088 reports one too, and has no battery.
+    battery_mode: Optional[str] = None
+    #: How long a battery camera records a detection, and waits after one, in
+    #: seconds (videoRecordDuration, videoRecordInterval).
+    clip_length: Optional[int] = None
+    clip_pause: Optional[int] = None
+    #: What goes on the SD card: ``events`` or ``continuous`` (SdcardRecord_Type).
+    card_recording: Optional[str] = None
     occupancy: Optional[bool] = None  # Occupancy live presence
     # SDcardStatus, as sent. "0" with a card and "1" without on an A000088
     # (3/3): very probably the state code of SDcardBaseInfo[4], where 0 is good,
@@ -279,7 +296,13 @@ class CameraStatusData(DeviceStatusData):
         if (i := _as_int(attr.get("lowPowerStatus"))) is not None:
             self.battery_flat = i == 1
         if (i := _as_int(attr.get("batteryMode"))) is not None:
-            self.battery_mode = i
+            self.battery_mode = BATTERY_MODES.get(i, str(i))
+        if (i := _as_int(attr.get("videoRecordDuration"))) is not None:
+            self.clip_length = i
+        if (i := _as_int(attr.get("videoRecordInterval"))) is not None:
+            self.clip_pause = i
+        if (i := _as_int(attr.get("SdcardRecord_Type"))) in CARD_RECORDING:
+            self.card_recording = CARD_RECORDING[i]
         if (b := _as_bool(attr.get("Occupancy"))) is not None:
             self.occupancy = b
         if (v := attr.get("SDcardStatus")) is not None:
