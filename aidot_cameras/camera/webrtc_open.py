@@ -3666,8 +3666,9 @@ async def _dtls_open_offer_and_answer(self, ps: _DtlsOpenState) -> None:
     # given the first session up (20 s without a connection).  Not replaced by
     # a new open under a new id after 15 s: that ends the session the first
     # offer made, and of 118 opens on a struggling fleet (2026-08-18) 13 were
-    # answered only after 30.7 to 99.5 s.  When those answers come, counted
-    # from each send, is what would decide it.
+    # answered only after 30.7 to 99.5 s.  That was before our terminal id was
+    # the same for every open; answer times counted from each send, on a
+    # current build, would decide it.
     async def _resend_webrtcreq() -> None:
         for _ in range(2):  # up to 2 resends (3 total)
             await asyncio.sleep(15.0)
