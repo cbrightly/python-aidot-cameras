@@ -990,9 +990,11 @@ def _run_sdes_talk_pump(state: dict) -> None:
             _wire = _tx.protect(_hdr + _alaw)
             if state.get("twice"):
                 _copies.append(_wire)
-            _put(_wire)
-            if len(_copies) > SDES_TALK_COPY_AFTER:
-                _put(_copies.popleft())
+            try:
+                _put(_wire)
+            finally:  # a send that failed must not hold up the copies after it
+                if len(_copies) > SDES_TALK_COPY_AFTER:
+                    _put(_copies.popleft())
         except Exception:
             _LOGGER.debug("swallowed exception in %s", "_emit", exc_info=True)
         _seq = (_seq + 1) & 0xFFFF

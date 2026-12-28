@@ -95,6 +95,9 @@ LIGHT_LINGER_DURATIONS = (20, 30, 40, 50)
 #: sent a plain flag instead (A001064 V3.05.25; the A000088 has the names).
 _SOUND_LEVEL_SWITCH = "surroundSound_enable"
 
+#: From the answer to a new brightness until the light is put out again.
+_LAMP_LIT_S = 1.0
+
 #: What the app sends when its pan button goes down, and how often it repeats
 #: the direction while it is held (NewLivePresenter.startPtzMove).
 _PTZ_HOLD_START = 0x14
@@ -293,6 +296,9 @@ class _CameraControlsMixin:
         wanted = self._lamp_asked if self._lamp_busy else self.status.floodlight
         if not await self.async_set_device_attribute("Dimming", level):
             return False
+        # The answer may be here before the lamp is lit and before the camera
+        # reports it lit: "off" has to come after both.
+        await asyncio.sleep(_LAMP_LIT_S)
         if self._lamp_commands != commands:
             wanted = self._lamp_asked
         if wanted or await self.async_set_device_attribute("LightOnOff", 0):

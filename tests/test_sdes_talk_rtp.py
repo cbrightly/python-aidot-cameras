@@ -380,6 +380,29 @@ def test_two_packets_lost_in_a_row_are_made_up_for(make_talk):
     assert sum(p["audio"] == _VOICE for p in got) == 6
 
 
+def test_sends_that_fail_do_not_hold_up_the_copies_after_them(make_talk):
+    t = make_talk()
+    t.state["twice"] = True
+
+    class _Down(_LossyWire):
+        asked = 0
+
+        def sendto(self, data, addr):
+            self.asked += 1
+            if 3 <= self.asked <= 8:
+                raise OSError("network is unreachable")
+            super().sendto(data, addr)
+
+    t.wire = t.state["sock"] = _Down()
+    t.play([_FRAME] * 14)
+    time.sleep(0.7)
+    sent = [data for _, data in t.wire.raw]
+    originals = list(dict.fromkeys(sent))
+    for n in range(len(originals) - 6, len(originals) - 2):
+        first, second = (i for i, d in enumerate(sent) if d == originals[n])
+        assert second == sent.index(originals[n + 2]) + 1
+
+
 def test_the_next_talk_does_not_begin_with_the_last_one(make_talk):
     t = _said_twice(make_talk, [_FRAME] * 3)
     before = {data for _, data in t.wire.raw}

@@ -282,14 +282,23 @@ async def _seek_after_end(
     if clock.video_at is None:
         return {"skipped": "no picture carried a recording time"}
 
+    end_ms = clock.video_at  # of the recording, for every try
+
     async def attempt(what, send, seconds):
-        end_ms, sent = clock.video_at, time.monotonic()
+        sent = time.monotonic()
         asking = asyncio.ensure_future(send())
         back_s = landed_ms = None
-        while time.monotonic() - sent < seconds:
+        until = sent + seconds
+        while True:
+            # Asked before the look, so nothing that came before the end is missed.
+            now = time.monotonic()
+            if not asking.done():
+                until = max(until, now + settle_s)
+            over = now >= until
             if clock.video_came > sent and clock.video_at < end_ms - 1000:
                 back_s = round(clock.video_came - sent, 2)
                 landed_ms = clock.video_at - end_ms
+            if over or back_s is not None:
                 break
             await asyncio.sleep(0.01)
         return {
@@ -308,9 +317,8 @@ async def _seek_after_end(
     async def start():
         return await session._sd_control(PLAY_START)
 
-    tries = [await attempt("seek at the end", seek, watch_s)]
+    tries = [await attempt("seek at the end", seek, watch_s + settle_s)]
     if not tries[-1]["went_back"]:
-        await asyncio.sleep(settle_s)
         tries.append(await attempt("seek later", seek, watch_s))
     if not tries[-1]["went_back"]:
         tries.append(await attempt("start", start, start_watch_s))

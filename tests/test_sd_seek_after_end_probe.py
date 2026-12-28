@@ -99,6 +99,16 @@ def test_it_says_which_try_brought_the_camera_back(goes_back, asked):
         assert tries[-1]["from_the_end_ms"] == -52_000
 
 
+def test_a_slow_answer_is_credited_to_the_seek_it_answers():
+    class _Slow(_Session):
+        async def _asked(self, what):
+            await asyncio.sleep(0.2)  # longer than the pictures are waited for
+            return await super()._asked(what)
+
+    (only,) = _probe(_Slow(1))["tries"]
+    assert only["went_back"] and only["from_the_end_ms"] == -52_000
+
+
 def test_a_recording_that_does_not_end_and_a_session_without_a_clock_are_named():
     session = _Session(1)
     session.playback_ended = False

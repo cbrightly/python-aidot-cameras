@@ -25,6 +25,7 @@ import asyncio
 
 import pytest
 
+from aidot_cameras.camera import controls
 from aidot_cameras.camera.controls import (
     LIGHT_BEHAVIORS,
     LIGHT_LINGER_DURATIONS,
@@ -42,6 +43,11 @@ class _Cam(_CameraControlsMixin):
     async def async_set_device_attribute(self, attr, value, **kw):
         self.attrs.append((attr, value))
         return True
+
+
+@pytest.fixture(autouse=True)
+def _a_lamp_lit_at_once(monkeypatch):
+    monkeypatch.setattr(controls, "_LAMP_LIT_S", 0.005)
 
 
 # --- reading -----------------------------------------------------------------
@@ -251,6 +257,47 @@ def test_two_levels_in_a_row_leave_the_light_off():
 
     asyncio.run(_run())
     assert cam.attrs[-1] == ("LightOnOff", 0)
+    assert cam.status.floodlight is False
+
+
+def test_a_lamp_reported_lit_after_the_answer_goes_off_too(monkeypatch):
+    """The answer ends the wait, and the report of the lit lamp may follow it."""
+    monkeypatch.setattr(controls, "_LAMP_LIT_S", 0.03)
+    cam = _Cam()
+    cam.status = CameraStatusData()
+    cam.status.floodlight = False
+    lit = []
+
+    async def _set(attr, value, **kw):
+        cam.attrs.append((attr, value))
+        if attr == "Dimming":
+
+            def _light():
+                lit.append(True)
+                cam.status.update_from_camera_attributes({"LightOnOff": "1"})
+
+            asyncio.get_running_loop().call_later(0.01, _light)
+        else:
+            lit.clear()
+            cam.status.update_from_camera_attributes({attr: value})
+        return True
+
+    cam.async_set_device_attribute = _set
+
+    async def _run():
+        await asyncio.gather(
+            cam.async_set_light_brightness(50), cam.async_set_light_brightness(80)
+        )
+        await asyncio.sleep(0.03)
+
+    asyncio.run(_run())
+    assert cam.attrs == [
+        ("Dimming", 50),
+        ("LightOnOff", 0),
+        ("Dimming", 80),
+        ("LightOnOff", 0),
+    ]
+    assert not lit
     assert cam.status.floodlight is False
 
 
