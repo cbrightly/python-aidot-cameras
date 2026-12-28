@@ -14,6 +14,10 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   would, whether it had ended or not. `can_play_next` says whether the session can take
   one: always False on an A000088, and once nothing has come for 30 s (10 s from a battery
   camera), when the session ends as before. See docs/CAMERAS.md.
+- **A played recording's file complete at once, with the session kept for another**:
+  `async_sd_finish(hold_s=10)` finishes the file as `stop()` would and leaves the session
+  up with nothing playing. It stops itself after `hold_s` seconds without an
+  `async_sd_play_next`, or when the camera goes away.
 
 ## [1.9.2]
 

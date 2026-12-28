@@ -1173,11 +1173,31 @@ recording and by their sequence numbers, which run on over the change
 (`sd_next.StrayFilter`): a packet, an end mark or a reply of the recording before that
 comes late is dropped.
 
+**The file can be had at once and the session kept** (`async_sd_finish`), when the next
+recording is not known yet:
+
+```python
+await session.async_sd_finish(hold_s=20)  # /tmp/1.ts is complete
+hand_on("/tmp/1.ts")
+...
+if session.can_play_next:  # up to 20 s later
+    await session.async_sd_play_next(second, output_path="/tmp/2.ts")
+```
+
+It finishes the file as `stop()` would; a recording that is still playing is stopped at
+the camera first (PLAY_STOP). The session then stays up with nothing playing: `is_alive`,
+`can_play_next` and `playback_ended` are True, pause, resume and seek give None, and what
+the camera still sends is dropped. After `hold_s` (10 s by default), or when the camera
+has not answered for 8 s, it stops itself. `async_sd_play_next` goes on from there or, if
+it comes too late, raises `AidotSdPlaybackUnavailable`. `stop()` leaves the finished file
+alone. Neither a second call nor its `hold_s` changes anything.
+
 How long a session waits for its next recording is up to this side. In the A001513's
 firmware (V3.01.03) the play threads of a session look for a new command every 0.5 s
 after a recording's end, with no time limit, and only a missing heartbeat ends the
 session, after 20 s; the bridge sends one every 10 s (the A001064 has the same check).
-But ffmpeg ends the file, and the session with it, when nothing has come for 30 s, or
+PLAY_STOP leaves a session in the state its recording's end does. Without
+`async_sd_finish`, ffmpeg ends the file, and the session with it, when nothing has come for 30 s, or
 10 s from a battery camera (`AIDOT_SERVE_INPUT_TIMEOUT_S`), as it always has.
 A waiting session holds the camera's media slot. Going back to the live view is not part
 of this: a playback's session would get it as H.265.
