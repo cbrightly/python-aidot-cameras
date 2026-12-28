@@ -936,21 +936,12 @@ await device_client.async_set_detection_zones([Zone(0.2, 0.4, 0.8, 1)])
   them, counts on the A000088 only; the others use a zone whenever there is one.
 - On a camera that pans, a zone belongs to the picture and not to the place in it.
 
-## Recording on demand
+## What the card records
 
-`async_record_now()` has an A001064 record an event as if it had seen motion: 60 s
-on the card when it records events there, and in the cloud with a plan. A recording that
-is being made already is not made longer. The camera confirms the request whether or not it
-records, so True means that it was asked. `can_record_now` is False on an A001513, which
-confirms it and does nothing, and on an A000088. Asked once, that model reported a "Sensor
-trigger alarm" event every 60 s from then on (three of three cameras, 2026-12-28, V1.05.09
-and V2.00.01). No request that ends it is known; a reboot does. Do not send
-`startEventRecord` to it yourself.
-
-In the vendor app this is only a Routine's action, "Video record" (`assets/build.zip`): there
-is no button for it and nothing that stops it. The cloud profile declares it without
-parameters. The app offers what a profile lists under its properties, which is the A000088
-and not the A001064; so the vendor's list does not say which camera ends it by itself.
+Do not send `startEventRecord`. In the vendor app (`assets/build.zip`) it is only a Routine's
+action, "Video record", with nothing that stops it. It raises a linkage event (code 10,
+"Sensor trigger alarm"): one on an A001064, and on an A000088 one every 60 s from then on
+(three of three cameras, 2026-12-28, V1.05.09 and V2.00.01), until it is rebooted.
 
 `async_set_card_recording("continuous")` has a mains camera record all day in files of a
 minute. It then records **no events** on the card, and wears it.

@@ -29,7 +29,6 @@ from .models import (
     CARD_RECORDING,
     NIGHT_VISION_NAMES,
     FirmwareInfo,
-    _camera_powered_off,
     _card_present,
     _card_reading,
     _card_state,
@@ -233,10 +232,24 @@ class _CameraControlsMixin:
         Separate from :meth:`async_set_floodlight`'s optional brightness, which
         is part of turning the light on by hand; this is the level the camera
         uses when its own automation fires.
+
+        The camera lights its lamp to show the new level; the vendor app says
+        so on its brightness page. A light that was not on is put out again.
+        False when that failed, and the light then reads on.
         """
-        return await self.async_set_device_attribute(
+        was_on = self.status.floodlight
+        if not await self.async_set_device_attribute(
             "Dimming", max(LIGHT_BRIGHTNESS_MIN, min(LIGHT_BRIGHTNESS_MAX, int(level)))
+        ):
+            return False
+        if was_on or await self.async_set_device_attribute("LightOnOff", 0):
+            return True
+        _LOGGER.warning(
+            "light brightness: %s was set, and its light may have stayed on",
+            self.device_id,
         )
+        self.status.floodlight = True
+        return False
 
     async def async_set_voice_prompts(self, enabled: bool) -> bool:
         """Enable or disable spoken prompts from the camera speaker (voiceEnable)."""
@@ -575,23 +588,6 @@ class _CameraControlsMixin:
         if wanted:
             payload["publicZone"] = 1
         return await self.async_trigger_device_action("setRoiHuman", {"roi": [payload]})
-
-    @property
-    def can_record_now(self) -> bool:
-        """Whether the camera starts a recording when told to."""
-        return model_profile_of(self).record_now
-
-    async def async_record_now(self) -> bool:
-        """Have the camera record an event now, as if it had seen motion.
-
-        On its card (60 s, unless one is being made already) when it records
-        events there, and in the cloud with a plan. The camera confirms the
-        request whether or not it makes a recording of it. False without
-        asking on a model that ignores it and on a camera that is switched off.
-        """
-        if not self.can_record_now or _camera_powered_off(self):
-            return False
-        return await self.async_trigger_device_action("startEventRecord", [])
 
     async def async_set_battery_mode(self, mode: str) -> bool:
         """``custom``, ``saver`` or ``standard`` (A001513): see

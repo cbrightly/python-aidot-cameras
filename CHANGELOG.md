@@ -9,11 +9,12 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ## [1.11.0]
 
 **What you will notice:** nothing by itself. A program can now draw privacy and detection
-zones, have a camera record, and change how a battery camera saves its battery.
+zones, and change how a battery camera saves its battery.
 
 Changes on a default path: a battery camera that reports a flat battery is no longer woken
 again and again by a stream that is kept open, and a change of a detection type, the
-automatic siren or sound detection wakes a battery camera first.
+automatic siren or sound detection wakes a battery camera first. Setting the light's
+brightness no longer leaves the light on.
 
 ### Added
 - **Privacy zones**, the parts of the picture a camera blacks out: `async_get_privacy_zones`,
@@ -21,9 +22,6 @@ automatic siren or sound detection wakes a battery camera first.
   the picture on every model, so the library sets them again at once; do not poll it.
 - **Detection zones**, where a camera looks for people, pets and vehicles:
   `async_get_detection_zones`, `async_set_detection_zones`.
-- **Record now**: `async_record_now()` on an A001064, `can_record_now` for the rest. The
-  A001513 confirms the request and records nothing, and an A000088 asked once reports an
-  event every minute until it is rebooted, so neither is asked.
 - **Battery settings of an A001513**: `async_set_battery_mode` ("custom", "saver" or
   "standard"), `async_set_clip_length`, `async_set_clip_pause`, and `battery_mode`,
   `clip_length`, `clip_pause` and `battery_flat` on its status. "saver" switches motion
@@ -32,6 +30,9 @@ automatic siren or sound detection wakes a battery camera first.
   "continuous".
 
 ### Fixed
+- **Setting the light's brightness turned the light on**, and it read "off". The camera
+  lights it to show the level; `async_set_light_brightness` puts it out again unless it
+  was on.
 - **Changing a detection type, the automatic siren or sound detection of a battery camera
   that is asleep** did nothing: the change starts with a question that did not wake it.
 - **Changing a detection type with detection zones set in the app** sends the zones back

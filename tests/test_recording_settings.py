@@ -1,10 +1,13 @@
-"""Record now, the battery modes, and what goes on the card."""
+"""The battery modes, and what goes on the card."""
 
 from __future__ import annotations
 
 import asyncio
+import pathlib
 
 import pytest
+
+import aidot_cameras
 
 
 @pytest.fixture
@@ -24,24 +27,16 @@ def camera(make_camera_device_client):
     return _make
 
 
-@pytest.mark.parametrize(
-    "model, does", [("A001064", True), ("A000088", False), ("A001513", False)]
-)
-def test_record_now_is_only_asked_of_a_camera_that_does_it(camera, model, does):
-    """The A001513 would confirm it and record nothing; the A000088 goes on
-    reporting an event every minute until it is restarted."""
-    cam = camera(model)
-    assert cam.can_record_now is does
-    assert asyncio.run(cam.async_record_now()) is does
-    assert cam.sent == ([("startEventRecord", [])] if does else [])
-
-
-def test_a_camera_that_is_switched_off_records_nothing(camera):
-    """It would confirm the request all the same."""
-    cam = camera("A001064")
-    cam.status.update_from_camera_attributes({"TurnOnOff": 0})
-    assert asyncio.run(cam.async_record_now()) is False
-    assert cam.sent == []
+def test_nothing_sends_the_linkage_action():
+    """``startEventRecord`` is a Routine's action in the vendor app. An A000088
+    asked once raised a linkage event every minute until it was rebooted
+    (2026-12-28), so no part of the package may send it."""
+    package = pathlib.Path(aidot_cameras.__file__).parent
+    assert [
+        p.name
+        for p in package.rglob("*.py")
+        if '"startEventRecord"' in p.read_text("utf-8")
+    ] == []
 
 
 @pytest.mark.parametrize(

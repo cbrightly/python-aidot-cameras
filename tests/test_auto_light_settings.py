@@ -139,10 +139,61 @@ def test_a_duration_the_camera_does_not_offer_is_refused():
 def test_trigger_brightness_is_clamped_to_the_range_the_camera_declares():
     """The profile's minimum is 10, not 0 -- 0 is not "off", it is out of range."""
     cam = _Cam()
+    cam.status = CameraStatusData()
     asyncio.run(cam.async_set_light_brightness(0))
     asyncio.run(cam.async_set_light_brightness(150))
     asyncio.run(cam.async_set_light_brightness(55))
-    assert cam.attrs == [("Dimming", 10), ("Dimming", 100), ("Dimming", 55)]
+    levels = [value for attr, value in cam.attrs if attr == "Dimming"]
+    assert levels == [10, 100, 55]
+
+
+def _lamp_cam(floodlight, *, refuses=()):
+    cam = _Cam()
+    cam.status = CameraStatusData()
+    cam.status.floodlight = floodlight
+    sent = cam.attrs
+
+    async def _set(attr, value, **kw):
+        sent.append((attr, value))
+        if attr in refuses:
+            return False
+        if attr == "Dimming":
+            # What the camera reports by itself once the write has lit it.
+            cam.status.update_from_camera_attributes({"LightOnOff": "1"})
+        cam.status.update_from_camera_attributes({attr: value})
+        return True
+
+    cam.async_set_device_attribute = _set
+    return cam
+
+
+@pytest.mark.parametrize("before", [False, None])
+def test_setting_the_brightness_leaves_the_light_off(before):
+    """The camera lights its lamp at the new level (2026-12-28, five of six
+    cameras); the vendor's page says so too. A setting must not."""
+    cam = _lamp_cam(before)
+    assert asyncio.run(cam.async_set_light_brightness(80)) is True
+    assert cam.attrs == [("Dimming", 80), ("LightOnOff", 0)]
+    assert cam.status.floodlight is False
+
+
+def test_setting_the_brightness_of_a_light_that_is_on_leaves_it_on():
+    cam = _lamp_cam(True)
+    assert asyncio.run(cam.async_set_light_brightness(80)) is True
+    assert cam.attrs == [("Dimming", 80)]
+    assert cam.status.floodlight is True
+
+
+def test_a_brightness_the_camera_refused_does_not_touch_the_light():
+    cam = _lamp_cam(False, refuses=("Dimming",))
+    assert asyncio.run(cam.async_set_light_brightness(80)) is False
+    assert cam.attrs == [("Dimming", 80)]
+
+
+def test_a_light_that_could_not_be_put_out_again_reads_on():
+    cam = _lamp_cam(False, refuses=("LightOnOff",))
+    assert asyncio.run(cam.async_set_light_brightness(80)) is False
+    assert cam.status.floodlight is True
 
 
 def test_the_offered_values_match_what_the_camera_profile_declares():

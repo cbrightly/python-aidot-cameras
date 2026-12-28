@@ -105,13 +105,6 @@ class ModelProfile:
     #: A001513 never look at it: there a zone that is kept is used.
     detection_zone_switch: bool = False
 
-    #: The camera records an event when told to (``startEventRecord``). The
-    #: A001513 confirms the request and does nothing (V3.01.03, 0x46befc). Not
-    #: the A000088: asked once, three of three went on reporting a "Sensor
-    #: trigger alarm" every 60 s for ten hours (V1.05.09, V2.00.01, 2026-12-28).
-    #: No request that ends it is known; a reboot does.
-    record_now: bool = False
-
     #: Silence sent ahead of a talk's first word, in milliseconds, and once more
     #: before the speaker is closed. The A001064's player takes sound in blocks
     #: of 62.5 ms and sleeps 100 ms whenever its buffer runs empty inside one
@@ -153,7 +146,6 @@ MODEL_PROFILES: tuple[ModelProfile, ...] = (
         offer_datachannel=False,
         sdes_fast_liveplay=False,
         color_night_vision=True,
-        record_now=True,
         talk_lead_ms=250,
     ),
     # Battery cameras known from their cloud profile only; no unit measured.
