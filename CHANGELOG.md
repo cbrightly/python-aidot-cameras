@@ -4,7 +4,10 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.12.0]
+
+**What you will notice:** nothing by itself; the Home Assistant integration searches
+recordings faster with it.
 
 ### Added
 - `async_get_cloud_recordings` lists several cameras of an account together (`device_ids`), and
