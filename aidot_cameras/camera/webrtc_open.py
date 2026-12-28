@@ -3642,12 +3642,18 @@ async def _dtls_open_offer_and_answer(self, ps: _DtlsOpenState) -> None:
     # cancelled and nulled (:1892/:1900, :11887/:11897), never assigned a Timer -
     # so the app sends one offer per attempt.  We re-publish up to 2 more times,
     # ~15 s apart, when no webrtcResp arrives, targeting the "camera never
-    # answered" loss.  Re-send the SAME offer with a
-    # fresh seq/tst (so the camera does not dedup it), gated on answer_fut /
-    # camera_offer_fut so it is a no-op the instant the camera answers - it
-    # therefore cannot disturb the connect path.  NB: the no-webrtcResp loss is
-    # largely downstream (broker->camera), so this is a marginal parity addition,
-    # not a guaranteed fix; the connect still relies on the per-attempt retry.
+    # answered" loss.  Gated on answer_fut / camera_offer_fut, so it is a no-op
+    # the instant the camera answers and cannot disturb the connect path.
+    #
+    # It helps only when the offer never reached the camera.  An A000088 that
+    # has a session for this peer id drops a second offer for it without a
+    # word, whatever its seq and tst (read in the firmware, V1.05.09): if its
+    # ANSWER was lost, only the resend at 30 s can work, once the camera has
+    # given the first session up (20 s without a connection).  Not replaced by
+    # a new open under a new id after 15 s: that ends the session the first
+    # offer made, and of 118 opens on a struggling fleet (2026-08-18) 13 were
+    # answered only after 30.7 to 99.5 s.  When those answers come, counted
+    # from each send, is what would decide it.
     async def _resend_webrtcreq() -> None:
         for _ in range(2):  # up to 2 resends (3 total)
             await asyncio.sleep(15.0)
