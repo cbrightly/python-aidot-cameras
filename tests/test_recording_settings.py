@@ -25,10 +25,11 @@ def camera(make_camera_device_client):
 
 
 @pytest.mark.parametrize(
-    "model, does", [("A001064", True), ("A000088", True), ("A001513", False)]
+    "model, does", [("A001064", True), ("A000088", False), ("A001513", False)]
 )
 def test_record_now_is_only_asked_of_a_camera_that_does_it(camera, model, does):
-    """The A001513 would confirm it and record nothing."""
+    """The A001513 would confirm it and record nothing; the A000088 goes on
+    reporting an event every minute until it is restarted."""
     cam = camera(model)
     assert cam.can_record_now is does
     assert asyncio.run(cam.async_record_now()) is does

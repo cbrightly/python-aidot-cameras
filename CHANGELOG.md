@@ -21,8 +21,9 @@ automatic siren or sound detection wakes a battery camera first.
   the picture on every model, so the library sets them again at once; do not poll it.
 - **Detection zones**, where a camera looks for people, pets and vehicles:
   `async_get_detection_zones`, `async_set_detection_zones`.
-- **Record now**: `async_record_now()` on an A001064 or A000088, `can_record_now` for the
-  rest. The A001513 confirms the request and records nothing, so it is not asked.
+- **Record now**: `async_record_now()` on an A001064, `can_record_now` for the rest. The
+  A001513 confirms the request and records nothing, and an A000088 asked once reports an
+  event every minute until it is rebooted, so neither is asked.
 - **Battery settings of an A001513**: `async_set_battery_mode` ("custom", "saver" or
   "standard"), `async_set_clip_length`, `async_set_clip_pause`, and `battery_mode`,
   `clip_length`, `clip_pause` and `battery_flat` on its status. "saver" switches motion

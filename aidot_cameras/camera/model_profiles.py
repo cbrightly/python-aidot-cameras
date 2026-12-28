@@ -106,7 +106,10 @@ class ModelProfile:
     detection_zone_switch: bool = False
 
     #: The camera records an event when told to (``startEventRecord``). The
-    #: A001513 confirms the request and does nothing (V3.01.03, 0x46befc).
+    #: A001513 confirms the request and does nothing (V3.01.03, 0x46befc). Not
+    #: the A000088: asked once, three of three went on reporting a "Sensor
+    #: trigger alarm" every 60 s for ten hours (V1.05.09, V2.00.01, 2026-12-28).
+    #: No request that ends it is known; a reboot does.
     record_now: bool = False
 
     #: Silence sent ahead of a talk's first word, in milliseconds, and once more
@@ -124,7 +127,6 @@ MODEL_PROFILES: tuple[ModelProfile, ...] = (
         family="A000088",
         package_detection=False,
         detection_zone_switch=True,
-        record_now=True,
     ),
     # "L2" battery camera.
     ModelProfile(

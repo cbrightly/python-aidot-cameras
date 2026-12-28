@@ -60,7 +60,7 @@ def _as_it_was(model_id) -> dict[str, object]:
         "quality_on_sub_stream": "A001513" not in model,
         "talk_lead_ms": 250 if "A001064" in model else 0,
         "detection_zone_switch": "A000088" in model,
-        "record_now": "A000088" in model or "A001064" in model,
+        "record_now": "A001064" in model,
     }
 
 
@@ -128,7 +128,7 @@ _A001064 = _d(
     talk_lead_ms=250,
     record_now=True,
 )
-_A000088 = _d(package_detection=False, detection_zone_switch=True, record_now=True)
+_A000088 = _d(package_detection=False, detection_zone_switch=True)
 PINNED = {
     "LK.IPC.A000088": _A000088,
     "LK.IPC.A000088-1": _A000088,
