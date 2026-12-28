@@ -103,8 +103,8 @@ class StrayFilter:
     numbers, which run on over the change. Where the two recordings cover the
     same time - one that starts in the last seconds of the other, or the same
     one again - only a picture a decoder can start at, at the beginning of the
-    new recording, begins it, and its sound follows that. End marks carry no time: one that comes before
-    its stream has begun is the old recording's.
+    new recording, begins it, and its sound follows that. End marks carry no
+    time: one that comes before its stream has begun is the old recording's.
 
     ``newest`` is what ``PlaybackClock.newest`` said of the old recording, by
     payload type: (sequence number, frame time).
@@ -459,9 +459,10 @@ class _PlayNext:
         """Play ``record`` on this session, into its own file.
 
         What is playing is ended where it is, and its file finished as
-        ``stop()`` would, unless ``async_sd_finish`` has done so. Returns once the camera is sending ``record`` and its
-        file is being written; from then on the session speaks of it alone. The
-        arguments are those of ``async_open_sd_playback``.
+        ``stop()`` would, unless ``async_sd_finish`` has done so. Returns once the
+        camera is sending ``record`` and its file is being written; from then on
+        the session speaks of it alone. The arguments are those of
+        ``async_open_sd_playback``.
 
         Raises ``AidotSdPlaybackUnavailable``. If that is because the session
         cannot take a recording now (``can_play_next``), nothing has changed.
