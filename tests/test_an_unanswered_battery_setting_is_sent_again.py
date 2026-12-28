@@ -194,3 +194,11 @@ def test_the_light_is_not_switched_a_second_time(setup):
     assert asyncio.run(cam.async_set_floodlight(True, brightness=50)) is True
     sent = [next(iter(w["payload"]["attr"])) for w in broker.writes]
     assert sent == ["LightOnOff", "Dimming"]
+
+
+def test_switching_the_light_off_is_sent_again(setup):
+    """Off half a minute late surprises nobody; a light left on does."""
+    broker = _Broker()
+    cam = setup(broker)
+    asyncio.run(cam.async_set_floodlight(False))
+    assert [w["payload"]["attr"] for w in broker.writes] == [{"LightOnOff": 0}] * 2

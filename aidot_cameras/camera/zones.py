@@ -114,6 +114,27 @@ def zones_from_positions(positions: Any) -> list[Zone]:
     return [z for p in positions if (z := _zone_from_position(p)) is not None]
 
 
+def unread_zones(positions: Any) -> int:
+    """How many entries of a ``position`` list are lost when it is read and
+    written back: those that are no rectangle, and those over the limit. A
+    place that is unused (nothing in it, or all zeros) is none."""
+
+    def _used(position: Any) -> bool:
+        if not isinstance(position, dict):
+            return bool(position)
+        corners = [position.get(f"point{n}") for n in range(1, 5)]
+        values = [v for c in corners if isinstance(c, (list, tuple)) for v in c]
+        try:
+            return any(float(v) for v in values)
+        except (TypeError, ValueError):
+            return True
+
+    if not isinstance(positions, list):
+        return 0
+    kept = min(len(zones_from_positions(positions)), MAX_ZONES)
+    return max(sum(map(_used, positions)) - kept, 0)
+
+
 def first_roi(out: Any) -> Optional[dict]:
     """``roi[0]`` of a camera's answer, None when it gave none."""
     roi = out.get("roi") if isinstance(out, dict) else None

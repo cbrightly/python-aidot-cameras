@@ -196,6 +196,77 @@ def test_a_light_that_could_not_be_put_out_again_reads_on():
     assert cam.status.floodlight is True
 
 
+def _slow_lamp(floodlight):
+    """As ``_lamp_cam``, with a camera that takes a moment to answer."""
+    cam = _lamp_cam(floodlight)
+    at_once = cam.async_set_device_attribute
+
+    async def _set(attr, value, **kw):
+        await asyncio.sleep(0.01)
+        return await at_once(attr, value)
+
+    cam.async_set_device_attribute = _set
+    return cam
+
+
+@pytest.mark.parametrize("first", [0, 0.005])
+def test_a_light_switched_on_while_the_brightness_is_set_stays_on(first):
+    """Before the level went out, or while the camera answers it."""
+    cam = _slow_lamp(False)
+
+    async def _run():
+        on = cam.async_set_floodlight(True)
+        level = cam.async_set_light_brightness(80)
+        calls = (on, level) if not first else (level, on)
+        await asyncio.gather(*calls)
+
+    asyncio.run(_run())
+    assert ("LightOnOff", 0) not in cam.attrs
+    assert cam.status.floodlight is True
+
+
+def test_a_light_switched_off_while_the_brightness_is_set_goes_off():
+    cam = _slow_lamp(True)
+
+    async def _run():
+        level = asyncio.create_task(cam.async_set_light_brightness(80))
+        await asyncio.sleep(0.005)
+        await cam.async_set_floodlight(False)
+        await level
+
+    asyncio.run(_run())
+    assert cam.attrs[-1] == ("LightOnOff", 0)
+    assert cam.status.floodlight is False
+
+
+def test_two_levels_in_a_row_leave_the_light_off():
+    """The second must not take the light the first lit for one that was on."""
+    cam = _slow_lamp(False)
+
+    async def _run():
+        first = asyncio.create_task(cam.async_set_light_brightness(50))
+        await asyncio.sleep(0.015)
+        await cam.async_set_light_brightness(80)
+        await first
+
+    asyncio.run(_run())
+    assert cam.attrs[-1] == ("LightOnOff", 0)
+    assert cam.status.floodlight is False
+
+
+def test_a_cancelled_brightness_still_puts_the_light_out():
+    cam = _slow_lamp(False)
+
+    async def _run():
+        level = asyncio.create_task(cam.async_set_light_brightness(80))
+        await asyncio.sleep(0.005)
+        level.cancel()
+        await asyncio.sleep(0.05)
+
+    asyncio.run(_run())
+    assert cam.attrs == [("Dimming", 80), ("LightOnOff", 0)]
+
+
 def test_the_offered_values_match_what_the_camera_profile_declares():
     assert LIGHT_BEHAVIORS == {"constant": 0, "flash": 1}
     assert LIGHT_LINGER_DURATIONS == (20, 30, 40, 50)

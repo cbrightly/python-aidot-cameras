@@ -52,6 +52,7 @@ from .models import (  # re-exported: data models split into models.py
     CameraStatusData,
     _as_int,
     _as_bool,
+    _battery_is_flat,
     _camera_powered_off,
     _cloud_reports_offline,
     _cloud_says_unavailable,
@@ -1951,7 +1952,7 @@ WAKE_WARM_S = 30.0
 
 
 #: What ``async_set_device_attribute`` does not send a second time: the light
-#: itself. One that comes on half a minute after it was asked for surprises
+#: itself, except to switch it off. One that comes on half a minute after it was asked for surprises
 #: more than one that stays off, and async_set_floodlight sends these in a row,
 #: each waiting for the one before.
 _NEVER_RESENT = frozenset({"LightOnOff", "autoLightEnable", "Dimming"})
@@ -4111,7 +4112,11 @@ class CameraMixin(
             "keepalive[%s]: device is %s - pausing open retries "
             "(recheck %.0fs, probe %.0fs)",
             self.device_id,
-            "switched off" if _camera_powered_off(self) else "cloud-offline",
+            "switched off"
+            if _camera_powered_off(self)
+            else "out of battery"
+            if _battery_is_flat(self)
+            else "cloud-offline",
             _OFFLINE_RECHECK_S,
             _OFFLINE_PROBE_S,
         )
@@ -5597,6 +5602,7 @@ class CameraMixin(
             if _lan_ok:
                 # Outside the try: the write has landed, so a failure to
                 # record it must not send it a second time over the cloud.
+                self._attr_write_seq[attr] = "lan"  # the newest write, see _newest
                 self._note_attribute_written(attr, value)
                 return True
 
@@ -5639,6 +5645,7 @@ class CameraMixin(
         pub_topic = f"iot/v1/c/{direct_id or device_id}/device/setDevAttrReq"
         _LOGGER.info("setDevAttrReq: %s=%s -> %s  seq=%s", attr, value, device_id, seq)
         self._attr_write_seq[attr] = seq
+        lamp_off = attr == "LightOnOff" and not value
 
         def _newest() -> bool:
             return self._attr_write_seq.get(attr) == seq
@@ -5649,7 +5656,7 @@ class CameraMixin(
             timeout=timeout,
             ack_keyword="setDevAttr",
             seq=seq,
-            resend=None if attr in _NEVER_RESENT else _newest,
+            resend=None if attr in _NEVER_RESENT and not lamp_off else _newest,
         )
         if ok and _newest():
             self._note_attribute_written(attr, value)
@@ -5721,8 +5728,8 @@ class CameraMixin(
             msg = json.loads(raw)
         except Exception:
             return None, None
-        body = msg.get("payload") or {}
-        if body.get("action") != action:
+        body = msg.get("payload") if isinstance(msg, dict) else None
+        if not isinstance(body, dict) or body.get("action") != action:
             return None, None
         its_id = body.get("devId") or msg.get("id")
         if its_id and its_id != self.device_id:
@@ -5881,6 +5888,73 @@ class CameraMixin(
             seq=seq,
             expect_ack=expect_ack,
         )
+
+    async def async_confirm_device_action(
+        self, action: str, params, *, timeout: float = 8.0
+    ) -> "Optional[bool]":
+        """Send a devActionReq and say what the camera itself answered: True
+        when it did it, False when it refused, None when it did not answer.
+
+        For a command that must not be taken as done because it was sent, as
+        :meth:`async_trigger_device_action` does. Only this camera's answer to
+        this action counts: by our seq, or by its id and the action for a
+        camera that does not send the seq back.
+        """
+        seq, payload = self._dev_action_request(action, params)
+        _LOGGER.info("devActionReq: %s %s -> %s", action, params, self.device_id)
+
+        def _answer(topic: str, raw: Any) -> "Optional[bool]":
+            mine = _own_answer([(topic, raw)], seq, "devAction")
+            if mine is True:
+                return True
+            if mine is False:
+                if self._action_answer(topic, raw, action)[1] is None:
+                    return None
+                msg = json.loads(raw)
+                ack = msg.get("ack")
+                code = ack.get("code") if isinstance(ack, dict) else None
+                mine = msg.get("code") if code is None else code
+            # No code at all is an answer too, and 0 is what the firmware's
+            # own handler returns for a success.
+            if mine is None or mine in (0, 200):
+                return True
+            _LOGGER.warning(
+                "camera %s refused %s: code %s", self.device_id, action, mine
+            )
+            return False
+
+        found: "list[bool]" = []
+
+        def _heard(topic: str, raw: str) -> bool:
+            said = _answer(topic, raw)
+            if said is not None:
+                found.append(said)
+            return said is not None
+
+        user_id, device_id = self.user_id, self.device_id
+        messages, status = await self._persistent_request(
+            [
+                *self._wake_items(),
+                (f"iot/v1/s/{user_id}/device/devActionReq", payload),
+            ],
+            [
+                f"iot/v1/c/{user_id}/#",
+                f"iot/v1/cb/{user_id}/#",
+                f"iot/v1/cb/{device_id}/#",
+                f"iot/v1/c/{device_id}/#",
+            ],
+            timeout,
+            until=_heard,
+        )
+        if status.get("error"):
+            _LOGGER.debug(
+                "%s: MQTT failed for %s (%s)", action, device_id, status["error"]
+            )
+        for topic, raw in messages:
+            if found:
+                break
+            _heard(topic, raw)
+        return found[0] if found else None
 
     # Convenience wrappers - confirmed attribute names/types from APK source
 

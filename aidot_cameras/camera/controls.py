@@ -13,7 +13,7 @@ import struct
 import time
 
 from collections.abc import Iterable
-from typing import Any, Optional
+from typing import Any, Callable, Coroutine, Optional
 
 from .constants import (
     _PTZ_DIR_CODES,
@@ -48,10 +48,35 @@ from .zones import (
     checked_zones,
     first_roi,
     positions_from_zones,
+    unread_zones,
     zones_from_positions,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+#: The commands of ``_to_the_end`` still running: the loop keeps only a weak
+#: reference to a task.
+_RUNNING: "set[asyncio.Task]" = set()
+
+
+async def _to_the_end(
+    lock: asyncio.Lock, body: "Callable[[], Coroutine[Any, Any, Any]]"
+) -> Any:
+    """Run ``body`` alone under ``lock``, and to its end even when the caller
+    is cancelled: for commands that leave the camera in a state nobody wants
+    when they stop half way. A caller cancelled before its turn sends nothing.
+    """
+    await lock.acquire()
+    task = asyncio.create_task(body())
+    _RUNNING.add(task)
+
+    def _done(ended: asyncio.Task) -> None:
+        _RUNNING.discard(ended)
+        lock.release()
+
+    task.add_done_callback(_done)
+    return await asyncio.shield(task)
+
 
 #: How the floodlight behaves when the camera sees someone, by the name the
 #: vendor app prints against each value. From the cloud device profile
@@ -154,6 +179,12 @@ class _CameraControlsMixin:
             "MotionDetection_Enable", 1 if enabled else 0
         )
 
+    #: What was last asked of the lamp by hand, how often, and how many of those
+    #: commands are on their way (``async_set_light_brightness``).
+    _lamp_asked = False
+    _lamp_commands = 0
+    _lamp_busy = 0
+
     async def async_set_floodlight(self, on: bool, brightness: int = 100) -> bool:
         """Turn the floodlight on/off (with optional 0-100 brightness)."""
         # LightOnOff alone. Until 1.9.1 autoLightEnable was set to 0 first, on a
@@ -162,7 +193,13 @@ class _CameraControlsMixin:
         # automation for good. The firmware of all three models goes straight to
         # the lamp without looking at it, and on 2026-12-27 A000088 and A001513
         # lamps were lit by a command with the automation on.
-        ok = await self.async_set_device_attribute("LightOnOff", 1 if on else 0)
+        self._lamp_asked = bool(on)
+        self._lamp_commands += 1
+        self._lamp_busy += 1
+        try:
+            ok = await self.async_set_device_attribute("LightOnOff", 1 if on else 0)
+        finally:
+            self._lamp_busy -= 1
         if ok and on and brightness != 100:
             await self.async_set_device_attribute(
                 "Dimming",
@@ -226,6 +263,8 @@ class _CameraControlsMixin:
             )
         return await self.async_set_device_attribute("LingerDuration", seconds)
 
+    _brightness_lock: "Optional[asyncio.Lock]" = None
+
     async def async_set_light_brightness(self, level: int) -> bool:
         """Set the floodlight level (10-100), clamped to what the camera takes.
 
@@ -234,15 +273,29 @@ class _CameraControlsMixin:
         uses when its own automation fires.
 
         The camera lights its lamp to show the new level; the vendor app says
-        so on its brightness page. A light that was not on is put out again.
-        False when that failed, and the light then reads on.
+        so on its brightness page. A light that was not on is put out again,
+        also when the caller is cancelled, unless :meth:`async_set_floodlight`
+        switched it on meanwhile. False when that failed, and the light then
+        reads on. Whether it was on is what the status last said: a light
+        switched on elsewhere a moment before is put out too.
         """
-        was_on = self.status.floodlight
-        if not await self.async_set_device_attribute(
-            "Dimming", max(LIGHT_BRIGHTNESS_MIN, min(LIGHT_BRIGHTNESS_MAX, int(level)))
-        ):
+        level = max(LIGHT_BRIGHTNESS_MIN, min(LIGHT_BRIGHTNESS_MAX, int(level)))
+        if self._brightness_lock is None:
+            self._brightness_lock = asyncio.Lock()
+        # One at a time: the second of two would take the light that the first
+        # is about to put out for one that was on.
+        return await _to_the_end(
+            self._brightness_lock, lambda: self._set_light_brightness(level)
+        )
+
+    async def _set_light_brightness(self, level: int) -> bool:
+        commands = self._lamp_commands
+        wanted = self._lamp_asked if self._lamp_busy else self.status.floodlight
+        if not await self.async_set_device_attribute("Dimming", level):
             return False
-        if was_on or await self.async_set_device_attribute("LightOnOff", 0):
+        if self._lamp_commands != commands:
+            wanted = self._lamp_asked
+        if wanted or await self.async_set_device_attribute("LightOnOff", 0):
             return True
         _LOGGER.warning(
             "light brightness: %s was set, and its light may have stayed on",
@@ -482,6 +535,7 @@ class _CameraControlsMixin:
         if "position" in payload:
             # Zones set in the app, in the one form every model takes: the
             # firmware reads a corner that is not a string as an address.
+            self._warn_of_unread_zones(payload["position"])
             payload["position"] = positions_from_zones(
                 zones_from_positions(payload["position"])[:MAX_ZONES]
             )
@@ -497,9 +551,30 @@ class _CameraControlsMixin:
             out = await self.async_query_device_action(action, **kwargs)
         return out
 
+    def _warn_of_unread_zones(self, positions: Any) -> None:
+        if lost := unread_zones(positions):
+            _LOGGER.warning(
+                "camera %s: %d of its zones could not be read and will not be "
+                "written back: %s",
+                self.device_id,
+                lost,
+                positions,
+            )
+
     #: The privacy zones last read or set, for putting them back when the
     #: camera does not answer (``async_get_privacy_zones``).
     _privacy_zones_known: "Optional[list[Zone]]" = None
+    _privacy_lock: "Optional[asyncio.Lock]" = None
+
+    async def _privacy_to_the_end(
+        self, body: "Callable[[], Coroutine[Any, Any, Any]]"
+    ) -> Any:
+        """One reading or setting at a time, and never left half way: a reader
+        would put back the zones from before a set, and a caller that is
+        cancelled between the question and the zones leaves the cover off."""
+        if self._privacy_lock is None:
+            self._privacy_lock = asyncio.Lock()
+        return await _to_the_end(self._privacy_lock, body)
 
     async def async_get_privacy_zones(self) -> "Optional[list[Zone]]":
         """The parts of the picture the camera blacks out.
@@ -507,48 +582,107 @@ class _CameraControlsMixin:
         **Asking uncovers the picture.** ``getRoiPrivacy`` is what the vendor
         app sends when its editor opens, and on every model it takes the cover
         off until zones are set again or the camera restarts (A000088, A001064
-        and A001513 firmware). So the zones are set again at once, and this is
-        for somebody looking at the zones, never for polling.
+        and A001513 firmware). So the zones are set again at once, also when
+        the caller is cancelled, and this is for somebody looking at the zones,
+        never for polling. A cover that may have stayed off is a warning in
+        the log.
 
         ``None`` means the camera did not answer: unknown, NOT "no zones". It
-        may have heard the question all the same, so the zones last known are
-        set again then too. A battery camera is woken for this.
+        may have heard the question all the same, so it is asked once more, and
+        then the zones last known are set again. A battery camera is woken for
+        this.
         """
-        roi = first_roi(await self._query_awake("getRoiPrivacy", first_answer=True))
-        if roi is None:
-            if self._privacy_zones_known:
-                await self._send_privacy_zones(self._privacy_zones_known)
-            return None
-        zones = zones_from_positions(roi.get("position"))[:MAX_ZONES]
-        self._privacy_zones_known = zones
-        if zones and not await self._send_privacy_zones(zones):
+        return await self._privacy_to_the_end(self._get_privacy_zones)
+
+    async def _get_privacy_zones(self) -> "Optional[list[Zone]]":
+        zones = await self._ask_privacy_zones()
+        if zones is None and not getattr(self, "is_battery_camera", False):
+            zones = await self._ask_privacy_zones()  # _query_awake did for those
+        if zones is not None:
+            self._privacy_zones_known = zones
+            if zones and not await self._send_privacy_zones(zones):
+                self._warn_of_no_cover("read")
+            return zones
+        known = self._privacy_zones_known
+        if known and await self._send_privacy_zones(known):
             _LOGGER.warning(
-                "camera %s did not confirm its privacy zones after they were "
-                "read; they may not cover the picture until they are saved again "
-                "or the camera restarts",
+                "camera %s did not say its privacy zones; the %d last known "
+                "were set again",
                 self.device_id,
+                len(known),
             )
-        return zones
+        elif known != []:
+            self._warn_of_no_cover("asked for")
+        return None
 
     async def async_set_privacy_zones(self, zones: "Iterable[Zone]") -> bool:
         """Black out these parts of the picture, in place of the ones before.
 
         None at all shows the whole picture again. At most
-        :data:`~aidot_cameras.camera.zones.MAX_ZONES`.
+        :data:`~aidot_cameras.camera.zones.MAX_ZONES`. True only when the
+        camera itself said so; otherwise the zones from before are set again.
+        A caller that is cancelled does not stop it.
         """
         wanted = checked_zones(zones)
+        return await self._privacy_to_the_end(lambda: self._set_privacy_zones(wanted))
+
+    async def _set_privacy_zones(self, wanted: "list[Zone]") -> bool:
         # Asked first, as the app does, and only for its effect: the A001064
         # does not take the old cover off when zones are set, and can then not
         # draw the new one (V3.05.25). Set whether or not it answers.
-        await self._query_awake("getRoiPrivacy", first_answer=True)
-        done = await self._send_privacy_zones(wanted)
-        if done:
+        before = await self._ask_privacy_zones()
+        if before is None:
+            before = self._privacy_zones_known
+        if await self._send_privacy_zones(wanted):
             self._privacy_zones_known = wanted
-        return done
+            return True
+        # The question took the old cover off. What the camera keeps is now
+        # unknown unless it takes the old zones.
+        if before and await self._send_privacy_zones(before):
+            self._privacy_zones_known = before
+        elif before or before is None or wanted:
+            self._warn_of_no_cover("set")
+        return False
+
+    async def _ask_privacy_zones(self) -> "Optional[list[Zone]]":
+        """The camera's own answer, None for none. Takes the cover off."""
+        try:
+            roi = first_roi(await self._query_awake("getRoiPrivacy", first_answer=True))
+        except Exception:
+            # It may have been heard: the caller goes on to put the cover back.
+            _LOGGER.debug(
+                "camera %s: privacy zones not read", self.device_id, exc_info=True
+            )
+            return None
+        if roi is None:
+            return None
+        self._warn_of_unread_zones(roi.get("position"))
+        return zones_from_positions(roi.get("position"))[:MAX_ZONES]
 
     async def _send_privacy_zones(self, zones: "list[Zone]") -> bool:
-        return await self.async_trigger_device_action(
-            "setRoiPrivacy", {"roi": [{"position": positions_from_zones(zones)}]}
+        """Whether the camera confirmed them; sent twice to one that is silent."""
+        params = {"roi": [{"position": positions_from_zones(zones)}]}
+        for again in (False, True):
+            try:
+                if again:
+                    await self._wake_to_answer(again=True)
+                said = await self.async_confirm_device_action("setRoiPrivacy", params)
+            except Exception:
+                _LOGGER.debug(
+                    "camera %s: privacy zones not sent", self.device_id, exc_info=True
+                )
+                continue
+            if said is not None:
+                return said
+        return False
+
+    def _warn_of_no_cover(self, what: str) -> None:
+        _LOGGER.warning(
+            "camera %s did not confirm its privacy zones after they were %s; "
+            "they may not cover the picture until they are saved again or the "
+            "camera restarts",
+            self.device_id,
+            what,
         )
 
     async def async_get_detection_zones(

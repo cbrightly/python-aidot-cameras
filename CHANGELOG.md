@@ -20,6 +20,9 @@ brightness no longer leaves the light on.
 - **Privacy zones**, the parts of the picture a camera blacks out: `async_get_privacy_zones`,
   `async_set_privacy_zones`, with `aidot_cameras.camera.zones.Zone`. Reading them uncovers
   the picture on every model, so the library sets them again at once; do not poll it.
+  It does so also when the caller is cancelled, sends them twice to a camera that does
+  not confirm them, and warns in the log when the cover may be off.
+- **`async_confirm_device_action`**: True, False or None for what the camera itself answered.
 - **Detection zones**, where a camera looks for people, pets and vehicles:
   `async_get_detection_zones`, `async_set_detection_zones`.
 - **Battery settings of an A001513**: `async_set_battery_mode` ("custom", "saver" or
@@ -32,7 +35,7 @@ brightness no longer leaves the light on.
 ### Fixed
 - **Setting the light's brightness turned the light on**, and it read "off". The camera
   lights it to show the level; `async_set_light_brightness` puts it out again unless it
-  was on.
+  was on or is switched on meanwhile.
 - **Changing a detection type, the automatic siren or sound detection of a battery camera
   that is asleep** did nothing: the change starts with a question that did not wake it.
 - **Changing a detection type with detection zones set in the app** sends the zones back
