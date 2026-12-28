@@ -180,6 +180,13 @@ class CameraStatusData(DeviceStatusData):
     #: it equals "1" (NewLiveFragment, both call sites), so that is the test
     #: here too. None on a camera that does not report it (every mains model).
     charging: Optional[bool] = None
+    #: The battery is flat (``lowPowerStatus`` 1): only charging wakes the camera,
+    #: so a wake or a live view cannot work. The A001513 says so at 0 % and under
+    #: 3480 mV, and takes it back from 3 % and 3511 mV (V3.01.03). None on a
+    #: camera that does not report it.
+    battery_flat: Optional[bool] = None
+    #: ``batteryMode`` as sent: 1 custom, 2 and 3 presets.
+    battery_mode: Optional[int] = None
     occupancy: Optional[bool] = None  # Occupancy live presence
     # SDcardStatus, as sent. "0" with a card and "1" without on an A000088
     # (3/3): very probably the state code of SDcardBaseInfo[4], where 0 is good,
@@ -269,6 +276,10 @@ class CameraStatusData(DeviceStatusData):
             self.battery_remaining = i
         if (c := attr.get("charging")) is not None and str(c).strip() != "":
             self.charging = str(c).strip() == "1"
+        if (i := _as_int(attr.get("lowPowerStatus"))) is not None:
+            self.battery_flat = i == 1
+        if (i := _as_int(attr.get("batteryMode"))) is not None:
+            self.battery_mode = i
         if (b := _as_bool(attr.get("Occupancy"))) is not None:
             self.occupancy = b
         if (v := attr.get("SDcardStatus")) is not None:
@@ -524,9 +535,23 @@ def _camera_powered_off(dev: Any) -> bool:
 
 
 def _cloud_says_unavailable(dev: Any) -> bool:
-    """Offline by the cloud's explicit report, or switched off by its owner:
-    the two states in which opening a stream is known to be futile."""
-    return _cloud_reports_offline(dev) or _camera_powered_off(dev)
+    """Offline by the cloud's explicit report, switched off by its owner, or
+    out of battery: the states in which opening a stream is known to be futile."""
+    return (
+        _cloud_reports_offline(dev) or _camera_powered_off(dev) or _battery_is_flat(dev)
+    )
+
+
+def _battery_is_flat(dev: Any) -> bool:
+    """True when the camera has said that only charging wakes it.
+
+    Not once it says it is charging: it reports the end of the state only when
+    it is awake again, so the last word on it can be an old one."""
+    status = getattr(dev, "status", None)
+    return (
+        getattr(status, "battery_flat", None) is True
+        and getattr(status, "charging", None) is not True
+    )
 
 
 def _cloud_reports_offline(dev: Any) -> bool:

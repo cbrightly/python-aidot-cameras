@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 from aidot_cameras.camera import controls
-from aidot_cameras.camera.client import CameraMixin
 from aidot_cameras.camera.constants import IOTYPE_USER_IPCAM_PTZ_COMMAND
 
 
@@ -185,19 +184,17 @@ def test_a_hold_without_a_way_to_the_camera_is_false(camera, monkeypatch):
 
 
 @pytest.mark.parametrize("code, ok", [(200, True), (-1, False), (400, False)])
-def test_a_command_the_camera_refuses_is_not_reported_as_done(code, ok):
+def test_a_command_the_camera_refuses_is_not_reported_as_done(
+    make_camera_device_client, code, ok
+):
     reply = json.dumps({"seq": "s1", "ack": {"code": code, "desc": "x"}})
 
     async def _request(items, topics, timeout):
         return [("iot/v1/c/u/device/setDevAttrResp", reply)], {"connected": True}
 
-    cam = SimpleNamespace(
-        user_id="u",
-        device_id="d",
-        is_battery_camera=False,
-        _persistent_request=_request,
-    )
-    sent = CameraMixin._mqtt_device_cmd(cam, "topic", "{}", seq="s1")
+    cam = make_camera_device_client("A001064")
+    cam._persistent_request = _request
+    sent = cam._mqtt_device_cmd("topic", "{}", seq="s1")
     assert asyncio.run(sent) is ok
 
 

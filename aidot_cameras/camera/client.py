@@ -5327,38 +5327,12 @@ class CameraMixin(
         # hours, and a wake plus a 5 s gap landed one first try.  `Dimming` and
         # `LingerDuration` hid this for months because the cloud shadows them
         # and they land on a sleeping camera anyway.
-        publish_items: list = []
-        _wake_items: list = []
-        if self.is_battery_camera:
-            _wake_payload = _json.dumps(
-                {
-                    "method": "lowPowerActiveStateReq",
-                    "service": "IPC",
-                    "devId": device_id,
-                    "userId": str(user_id),
-                    "payload": {"devId": device_id, "status": "wakeup"},
-                }
-            )
-            _wake_topic = f"iot/v1/s/{user_id}/IPCAM/lowPowerActiveStateReq"
-            # Still carried with the command too: it is what reaches a camera
-            # that has kept its MQTT session, and it costs one small publish.
-            publish_items.append((_wake_topic, _wake_payload))
-            _wake_items.append((_wake_topic, _wake_payload))
-        publish_items.append((pub_topic, payload_str))
+        _wake_items = self._wake_items()
+        # Still carried with the command too: it is what reaches a camera
+        # that has kept its MQTT session, and it costs one small publish.
+        publish_items: list = [*_wake_items, (pub_topic, payload_str)]
 
-        import time as _time
-
-        _plan = _wake_plan(
-            is_battery=bool(self.is_battery_camera),
-            now=_time.monotonic(),
-            last_wake=getattr(self, "_last_wake_mono", None),
-        )
-        _connected = True
-        if _plan.wake and _wake_items:
-            _connected = await self._publish_wake(_wake_items)
-            if _connected:
-                await asyncio.sleep(_plan.settle)
-        if _connected:
+        if await self._wake_and_settle(_wake_items):
             messages, _st = await self._persistent_request(
                 publish_items, sub_topics, timeout
             )
@@ -5462,6 +5436,44 @@ class CameraMixin(
             return True
 
         return False
+
+    def _wake_items(self) -> list:
+        """The MQTT wake of a battery camera, to publish; none for the others."""
+        if not self.is_battery_camera:
+            return []
+        payload = json.dumps(
+            {
+                "method": "lowPowerActiveStateReq",
+                "service": "IPC",
+                "devId": self.device_id,
+                "userId": str(self.user_id),
+                "payload": {"devId": self.device_id, "status": "wakeup"},
+            }
+        )
+        return [(f"iot/v1/s/{self.user_id}/IPCAM/lowPowerActiveStateReq", payload)]
+
+    async def _wake_and_settle(self, wake_items: list) -> bool:
+        """Wake a camera that may be asleep and give it time to come up
+        (``_wake_plan``). False only when there is no broker connection."""
+        plan = _wake_plan(
+            is_battery=bool(wake_items),
+            now=time.monotonic(),
+            last_wake=getattr(self, "_last_wake_mono", None),
+        )
+        if not plan.wake:
+            return True
+        connected = await self._publish_wake(wake_items)
+        if connected:
+            await asyncio.sleep(plan.settle)
+        return connected
+
+    async def _wake_to_answer(self, *, again: bool = False) -> None:
+        """Have a battery camera awake for the read a change starts with. A
+        query alone wakes nothing, and unanswered it stops the change.
+        ``again`` wakes it although it was woken a moment ago."""
+        if again:
+            self._last_wake_mono = None
+        await self._wake_and_settle(self._wake_items())
 
     async def _publish_wake(self, wake_items: list) -> bool:
         """Publish the MQTT wake on its own. False only when there is no

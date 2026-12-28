@@ -27,6 +27,9 @@ class _Cam(_CameraControlsMixin):
     async def async_query_device_action(self, action, params=None, **kw):
         return self._out
 
+    async def _wake_to_answer(self, *, again=False):
+        """A mains camera: nothing to wake."""
+
     async def async_trigger_device_action(self, action, params=None, **kw):
         self.triggered.append((action, params))
         return True

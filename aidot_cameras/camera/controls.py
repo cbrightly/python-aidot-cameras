@@ -12,6 +12,7 @@ import logging
 import struct
 import time
 
+from collections.abc import Iterable
 from typing import Any, Optional
 
 from .constants import (
@@ -39,6 +40,14 @@ from .live_view import (
 )
 from .model_profiles import model_profile_of
 from .stream_health import _tracker_of
+from .zones import (
+    DetectionZones,
+    Zone,
+    checked_zones,
+    first_roi,
+    positions_from_zones,
+    zones_from_positions,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -360,7 +369,7 @@ class _CameraControlsMixin:
         inventing a payload schema for ``soundAlgorithmSet``, and the camera
         reports the shape it wants -- so echo it rather than guess it.
         """
-        out = await self.async_query_device_action("soundAlgorithmGet")
+        out = await self._query_awake("soundAlgorithmGet")
         if not isinstance(out, list):
             _LOGGER.warning(
                 "sound detection: %s did not report its algorithms; not writing",
@@ -432,7 +441,7 @@ class _CameraControlsMixin:
                 self.device_id,
             )
             return False
-        out = await self.async_query_device_action("getRoiHuman")
+        out = await self._query_awake("getRoiHuman")
         roi = (out or {}).get("roi") if isinstance(out, dict) else None
         if not isinstance(roi, list) or not roi or not isinstance(roi[0], dict):
             _LOGGER.warning(
@@ -448,6 +457,79 @@ class _CameraControlsMixin:
             return False
         payload = dict(current)
         payload[key] = 1 if enabled else 0
+        return await self.async_trigger_device_action("setRoiHuman", {"roi": [payload]})
+
+    async def _query_awake(self, action: str) -> Any:
+        """The camera's answer to a ``get`` action, a battery camera woken for
+        it: twice, as a deep sleeper can need longer than one wake gives it."""
+        await self._wake_to_answer()
+        out = await self.async_query_device_action(action)
+        if out is None and getattr(self, "is_battery_camera", False):
+            await self._wake_to_answer(again=True)
+            out = await self.async_query_device_action(action)
+        return out
+
+    async def async_get_privacy_zones(
+        self, *, wake: bool = False
+    ) -> "Optional[list[Zone]]":
+        """The parts of the picture the camera blacks out.
+
+        ``None`` means the camera did not answer: unknown, NOT "no zones". A
+        battery camera answers only while it is awake; ``wake`` wakes it.
+        """
+        ask = self._query_awake if wake else self.async_query_device_action
+        roi = first_roi(await ask("getRoiPrivacy"))
+        return None if roi is None else zones_from_positions(roi.get("position"))
+
+    async def async_set_privacy_zones(self, zones: "Iterable[Zone]") -> bool:
+        """Black out these parts of the picture, in place of the ones before.
+
+        None at all shows the whole picture again. At most
+        :data:`~aidot_cameras.camera.zones.MAX_ZONES`.
+        """
+        position = positions_from_zones(checked_zones(zones))
+        return await self.async_trigger_device_action(
+            "setRoiPrivacy", {"roi": [{"position": position}]}
+        )
+
+    async def async_get_detection_zones(
+        self, *, wake: bool = False
+    ) -> "Optional[DetectionZones]":
+        """Where the camera looks for people, pets and vehicles, and whether it
+        keeps to it. ``None`` and ``wake`` as for
+        :meth:`async_get_privacy_zones`."""
+        ask = self._query_awake if wake else self.async_query_device_action
+        roi = first_roi(await ask("getRoiHuman"))
+        if roi is None:
+            return None
+        return DetectionZones(
+            active=bool(roi.get("publicZone")),
+            zones=tuple(zones_from_positions(roi.get("position"))),
+        )
+
+    async def async_set_detection_zones(
+        self, zones: "Iterable[Zone]", *, active: "Optional[bool]" = None
+    ) -> bool:
+        """Look for people, pets and vehicles in these parts of the picture.
+
+        ``active`` False keeps the zones without using them; left out, zones
+        are used and no zones are not. The detection types live in the same
+        object on the camera, so it is read first and written back with only
+        the zones changed; a camera that does not answer is not written to.
+        """
+        wanted = checked_zones(zones)
+        roi = first_roi(await self._query_awake("getRoiHuman"))
+        if roi is None:
+            _LOGGER.warning(
+                "detection zones: %s did not report its settings; not writing",
+                self.device_id,
+            )
+            return False
+        if active is None:
+            active = bool(wanted)
+        payload = dict(roi)
+        payload["position"] = positions_from_zones(wanted)
+        payload["publicZone"] = 1 if active else 0
         return await self.async_trigger_device_action("setRoiHuman", {"roi": [payload]})
 
     #: The siren's automatic trigger.  ``autoAlarm`` is the master; the other
@@ -478,7 +560,7 @@ class _CameraControlsMixin:
         could arm ``autoAlarm`` as a side effect of changing a trigger, which
         would make a camera start sounding a siren nobody asked it to.
         """
-        out = await self.async_query_device_action("getAutoAlarm")
+        out = await self._query_awake("getAutoAlarm")
         if not isinstance(out, list) or not out or not isinstance(out[0], dict):
             _LOGGER.warning(
                 "auto alarm: %s did not report its settings; not writing",
