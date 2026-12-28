@@ -176,10 +176,14 @@ def test_closed_right_after_login_backs_off_and_reaches_the_ceiling(caplog):
     assert attempt == LIMIT
     assert short == LIMIT + 1
     assert unstable is True
-    # One delay per retry, then the None that stops them.
-    assert delays[-1] is None, delays
-    waits = delays[:-1]
-    assert len(waits) == LIMIT, delays
+    # One delay per retry, then the None that stops them. The last close can be
+    # reported twice, by the receive loop and by a ping on the dead socket, and
+    # is then refused twice: what must not follow a refusal is a retry.
+    waits = delays[:LIMIT]
+    refusals = delays[LIMIT:]
+    assert None not in waits, delays
+    assert refusals, delays
+    assert set(refusals) == {None}, delays
     assert waits == sorted(waits), f"the backoff shrank: {waits}"
     if LIMIT >= 2:
         assert waits[-1] > waits[0], f"the backoff did not grow: {waits}"
