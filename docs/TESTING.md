@@ -122,7 +122,11 @@ lists a camera's card over a short live session, plays one recording through
 seconds against wall time and the largest frame and audio gaps, on either
 transport. `--controls` adds pause, resume and a seek to `--seek` seconds,
 reporting the media that arrived in each window, and saves a crop of the
-burned-in clock at each step to check the seek landed. The script spends the
+burned-in clock at each step to check the seek landed. `--seek-after-end`
+plays the recording out on an SDES camera and then seeks back, to settle
+whether a camera that has reached the end still goes back: two tries on an
+A001064 say no, the firmware says yes ("Such a clip's sound is had by going back
+for it" in [CAMERAS.md](CAMERAS.md)). Not run yet. The script spends the
 camera's one media slot and waits `--cooldown` (180 s) between its two
 sessions: stop Home Assistant's AiDot entry first. It is not part of the gate;
 all three models have been played (2026-10-27).

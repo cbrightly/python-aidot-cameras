@@ -15,6 +15,13 @@ Assistant's AiDot entry first.
 Add --controls to pause, resume and seek (--seek) after --seconds; --index
 picks the record (default the newest). Works on SDES and DTLS cameras.
 
+--seek-after-end answers one open question: whether a camera that has reached
+the end of a recording still goes back. Two tries on an A001064 say no
+(2026-12-24), the firmware of the A001064 and A001513 says yes. It plays the
+recording out, seeks to --seek and says whether pictures came again. If they
+do, the last seconds of sound that whole_sound gives up can be had. SDES only;
+use a day recording and a --seek well before its end.
+
 Measured on an A001064 2026-10-27: HEVC 2560x1440 at 20 fps, audio
 continuous, 0 decode errors once the serve kept the clip's opening packets;
 the first served frame matches the camera's own first frame. Short holes in
@@ -135,7 +142,7 @@ async def run(args):
             rec,
             output_path=ts_path,
             # Room for the first-bytes wait, the reply and --controls (~45 s).
-            max_seconds=args.seconds + 120,
+            max_seconds=args.seconds + (300 if args.seek_after_end else 120),
             status_callback=status,
         )
         open_s = time.monotonic() - opened
@@ -156,6 +163,9 @@ async def run(args):
             await asyncio.sleep(args.seconds)
             if args.controls:
                 controls = await _exercise_controls(session, ts_path, args.seek)
+            after_end = {}
+            if args.seek_after_end:
+                after_end = await _seek_after_end(session, args.seek)
             stats = await _stats(session)
         finally:
             await session.stop()
@@ -179,6 +189,7 @@ async def run(args):
         "timing": _gaps(ts_path),
         "wall_s": round(wall, 2),
         "controls": controls,
+        "seek_after_end": after_end,
         # The tap's own account on DTLS: H265 payload type, dropped frames.
         "playback_status": [ln for ln in log if "SD playback" in ln],
         "clock_crops": _clock_crops(ts_path, args.out),
@@ -245,6 +256,67 @@ async def _exercise_controls(session, ts_path, seek_s):
     return out
 
 
+async def _seek_after_end(
+    session, seek_s, *, end_s=180.0, watch_s=4.0, settle_s=2.0, start_watch_s=10.0
+):
+    """Play to the end, then try to get the camera to play again: a seek at
+    once, a seek ``settle_s`` later, PLAY_START. Stops at the first that works.
+
+    Two seeks, because the camera says that a recording is over a moment before
+    it notes so itself (A001513 V3.01.03): a seek that fell in between would be
+    undone, and one sent later would not. PLAY_START last: if only that works,
+    the file has to be opened again.
+
+    A try worked if a picture from earlier in the recording came after it. That
+    is read off the recording's own clock, not off the packet count, which the
+    packets marking the end add to.
+    """
+    clock = getattr(session, "_playback_clock", None)
+    if clock is None:
+        return {"skipped": "no recording clock on this session (DTLS)"}
+    give_up = time.monotonic() + end_s
+    while not session.playback_ended:
+        if time.monotonic() > give_up:
+            return {"skipped": f"the recording had not ended after {end_s:.0f}s"}
+        await asyncio.sleep(0.05)
+    if clock.video_at is None:
+        return {"skipped": "no picture carried a recording time"}
+
+    async def attempt(what, send, seconds):
+        end_ms, sent = clock.video_at, time.monotonic()
+        asking = asyncio.ensure_future(send())
+        back_s = landed_ms = None
+        while time.monotonic() - sent < seconds:
+            if clock.video_came > sent and clock.video_at < end_ms - 1000:
+                back_s = round(clock.video_came - sent, 2)
+                landed_ms = clock.video_at - end_ms
+                break
+            await asyncio.sleep(0.01)
+        return {
+            "sent": what,
+            "went_back": back_s is not None,
+            "first_picture_s": back_s,
+            "from_the_end_ms": landed_ms,
+            "reply": str(await asking),
+        }
+
+    from aidot_cameras.camera.sd_playback import PLAY_START
+
+    async def seek():
+        return await session.async_sd_seek(seek_s)
+
+    async def start():
+        return await session._sd_control(PLAY_START)
+
+    tries = [await attempt("seek at the end", seek, watch_s)]
+    if not tries[-1]["went_back"]:
+        await asyncio.sleep(settle_s)
+        tries.append(await attempt("seek later", seek, watch_s))
+    if not tries[-1]["went_back"]:
+        tries.append(await attempt("start", start, start_watch_s))
+    return {"tries": tries}
+
+
 def _clock_crops(ts_path, out_dir):
     """The bottom-left strip of the first and last frames, where the cameras
     burn in their clock - for reading the clip's real start and end."""
@@ -294,6 +366,12 @@ def main():
         action="store_true",
         help="after --seconds, pause 5 s, resume 5 s, seek to --seek, run 6 s;"
         " reports media that arrived in each window",
+    )
+    p.add_argument(
+        "--seek-after-end",
+        action="store_true",
+        help="play the recording out, then seek to --seek and report whether the"
+        " camera went back (SDES cameras)",
     )
     p.add_argument("--seek", type=float, default=20.0, help="seek target, seconds")
     args = p.parse_args()
