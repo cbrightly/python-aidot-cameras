@@ -51,7 +51,7 @@ purpose.
 | `AidotLivePlayRefused` | `AidotStreamOpenError` | the camera answered `livePlay=0` |
 | `AidotNoWebrtcAnswer` | `AidotStreamOpenError` | no `webrtcResp` within the open timeout |
 | `AidotNegotiationFailed` | `AidotStreamOpenError` | the camera's SDP could not be applied, or ICE did not connect |
-| `AidotIceNotEstablished` | `AidotNegotiationFailed` | ICE did not connect; the camera still holds the session it accepted, so retry no sooner than after a busy refusal |
+| `AidotIceNotEstablished` | `AidotNegotiationFailed` | ICE did not connect; a camera has refused quick retries after it as busy, so retry no sooner than after a busy refusal |
 | `AidotDtlsPinMismatch` | `AidotNegotiationFailed` | a DTLS camera presented a certificate other than its pinned one (`AIDOT_DTLS_PINNED_FP` or its learned pin); retrying refuses again until the pin is cleared |
 | `AidotFfmpegMissing` | `AidotStreamOpenError` | ffmpeg is needed and not installed |
 | `AidotSdPlaybackUnavailable` | `AidotStreamOpenError` | an SD recording was asked for where it cannot play: a DTLS camera without a `.ts` output_path, an answer with no data channel, or a camera this client streams live |

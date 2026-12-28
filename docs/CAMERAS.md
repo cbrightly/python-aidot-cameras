@@ -323,9 +323,11 @@ Failed opens are paced on one backoff from 15 s up to 600 s,
 once, ending early once it is back. A not-ready answer (encoder still cold)
 first gets four quick 3 s retries. After an open whose ICE never
 connected (`AidotIceNotEstablished`) the next serve-loop open waits at least
-`AIDOT_BUSY_RETRY_S` (45 s), since the camera still holds the session it
-accepted and refuses a sooner retry as busy. Hammering an A000088 like that is
-what can wedge its DTLS stack.
+`AIDOT_BUSY_RETRY_S` (45 s): on 2026-11-04 an A000088 refused every retry 15 s
+after such a failure as busy. Why is not known. The session that never connected
+should not be the reason, since the camera ends it itself when the next offer
+comes from the same installation (read in the firmware). Hammering an A000088
+like that is what can wedge its DTLS stack.
 
 If a camera is already serving its maximum number of viewers it returns a
 terminal ack (`-50002` / `-50015`); the open raises `AidotCameraBusy` rather

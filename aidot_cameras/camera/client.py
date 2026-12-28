@@ -236,9 +236,12 @@ _OFFLINE_PROBE_S = settings.read("AIDOT_OFFLINE_PROBE_S")
 # open fails (ICE never connected, encoder not ready, anything else), from
 # 15 s up to a 600 s cap. Three things bend it:
 #
-# - a floor of AIDOT_BUSY_RETRY_S after an ICE failure, when the camera still
-#   holds the session it accepted and refuses a sooner retry as busy
-#   (2026-11-04, an A000088);
+# - a floor of AIDOT_BUSY_RETRY_S after an ICE failure: every retry 15 s after
+#   one was refused as busy (2026-11-04, an A000088). Why is not known. It was
+#   put down to the session that never connected, but the camera takes that one
+#   off its count when an offer comes under the same terminal id (read in the
+#   firmware), as ours did. Another viewer, or no memory left, gives the same
+#   refusal. Do not shorten it before a retry after 3 s is seen to be answered;
 # - at the cap the wait is 0.9-1.0 x the cap, never less;
 # - a camera the cloud reports offline waits the cap at once, ending early
 #   (never before the floor) if the cloud reports it back.
@@ -2250,11 +2253,11 @@ async def _dtls_serve_loop_open_attempt(
             _level = logging.INFO  # an encoder warming up, not a fault
         else:
             if isinstance(exc, AidotIceNotEstablished):
-                # The camera accepted the offer and still holds the session
-                # that never connected; asked again before it lapses it
-                # refuses as busy, which is what every retry did on 2026-11-04
-                # (an A000088, twelve times in twenty minutes). A floor, which
-                # the early end of an offline wait does not cut short.
+                # Asked again after 15 s the camera refused as busy, every
+                # time on 2026-11-04 (an A000088, twelve times in twenty
+                # minutes); why is not known (see _DTLS_RETRY_BASE_S). A
+                # floor, which the early end of an offline wait does not cut
+                # short.
                 _floor = _busy_s
             # At the cap the pacer draws between 0.9 x cap and cap.
             _delay = max(ps._pacer.fail_delay(), _floor)
