@@ -347,6 +347,7 @@ async def _cloud_request(
     params: Optional[dict] = None,
     with_status: bool = False,
     refresh_timeout: Optional[float] = None,
+    read_only: bool = False,
 ) -> Any:
     """One cloud REST call, as its decoded JSON, with the single auth retry.
 
@@ -365,12 +366,30 @@ async def _cloud_request(
     ``data`` is a body that is already JSON text. ``refresh_timeout`` bounds
     the wait for the new token (0: do not ask for one); see
     ``_refresh_for_retry``.
+
+    ``read_only`` says that the request changes nothing and may be sent twice.
+    It then goes over the account client's connections, which stay open between
+    requests: a new one costs 0.12 s of a request's 0.2 s (measured 2026-12-28).
+    The cloud may close such a connection just as it is used again, and aiohttp
+    does not repeat a POST by itself, so that one is sent again on a new one.
     """
     import aiohttp
 
     used_token = ""
 
     async def _fetch():
+        shared = _account_session(self) if read_only else None
+        if shared is not None:
+            try:
+                return await _fetch_over(shared)
+            except aiohttp.ClientConnectorError:
+                raise  # there is no connection to be had
+            except (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError) as exc:
+                _LOGGER.debug("cloud: connection was closed, once more: %r", exc)
+        async with aiohttp.ClientSession() as session:
+            return await _fetch_over(session)
+
+    async def _fetch_over(session):
         nonlocal used_token
         used_token = _access_token(self)
         kwargs: dict = {}
@@ -380,19 +399,18 @@ async def _cloud_request(
             kwargs["json"] = json_body
         if params is not None:
             kwargs["params"] = params
-        async with aiohttp.ClientSession() as session:
-            async with getattr(session, method)(
-                url,
-                headers=headers(),
-                timeout=aiohttp.ClientTimeout(total=timeout),
-                **kwargs,
-            ) as resp:
-                if not with_status:
-                    return None, await resp.json(content_type=None)
-                try:
-                    return resp.status, await resp.json(content_type=None)
-                except ValueError:  # aiohttp's ContentTypeError included
-                    return resp.status, None
+        async with getattr(session, method)(
+            url,
+            headers=headers(),
+            timeout=aiohttp.ClientTimeout(total=timeout),
+            **kwargs,
+        ) as resp:
+            if not with_status:
+                return None, await resp.json(content_type=None)
+            try:
+                return resp.status, await resp.json(content_type=None)
+            except ValueError:  # aiohttp's ContentTypeError included
+                return resp.status, None
 
     status, body = await _fetch()
     if (
@@ -409,6 +427,15 @@ async def _cloud_request(
 #: The account client's login has no timeout of its own, and an open that
 #: waited 10 s for such a request must not come to wait minutes for it.
 _OPEN_REFRESH_MAX_S = 8.0
+
+
+def _account_session(self) -> Any:
+    """The HTTP session the account client was given, or None without one.
+
+    Never closed here: it is the application's.
+    """
+    session = getattr(getattr(self, "client", None), "session", None)
+    return session if getattr(session, "closed", None) is False else None
 
 
 def _access_token(self) -> str:
@@ -479,6 +506,7 @@ async def _event_recording_list_raw(self, body: dict, *, timeout: float) -> Any:
         json_body=body,
         headers=self._aidot_headers,
         timeout=timeout,
+        read_only=True,
     )
 
 
@@ -6207,6 +6235,7 @@ class CameraMixin(
                 json_body=body,
                 headers=self._aidot_headers,
                 timeout=30,
+                read_only=True,
             )
             if isinstance(data, dict):
                 # An envelope means an error, since success is a bare array.
@@ -6408,6 +6437,7 @@ class CameraMixin(
                 params={"deviceId": self.device_id},
                 headers=self._aidot_headers,
                 timeout=15,
+                read_only=True,
             )
             if not isinstance(body, dict) or body.get("code") != 200:
                 _LOGGER.debug("getPackageInfoByDevId for %s: %s", self.device_id, body)
@@ -6456,6 +6486,7 @@ class CameraMixin(
                 },
                 headers=self._aidot_headers,
                 timeout=15,
+                read_only=True,
             )
 
             if body.get("code") != 200:

@@ -158,7 +158,12 @@ def test_closed_right_after_login_backs_off_and_reaches_the_ceiling(caplog):
             await light.start(mp)
             dc = await _light_client(mp, stable_s=5.0)
             await dc.async_login()
-            await asyncio.sleep(2.0)
+            # Until it gives up, however slow the machine: a fixed 2 s was
+            # too short once in a while. Then long enough for a retry too many.
+            async with asyncio.timeout(30):
+                while None not in delays:
+                    await asyncio.sleep(0.02)
+            await asyncio.sleep(0.5)
             stats = (
                 list(light.connects),
                 dc._login_attempt,
