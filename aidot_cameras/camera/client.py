@@ -458,11 +458,11 @@ async def _refresh_for_retry(
 
 
 def _event_recording_list_body(
-    device_id: str, start_ts: int, end_ts: int, page: int, page_size: int
+    device_ids: List[str], start_ts: int, end_ts: int, page: int, page_size: int
 ) -> dict:
     """The ``eventRecordingList`` request body (EventListRequestParamsBean)."""
     return {
-        "deviceIds": [device_id],
+        "deviceIds": device_ids,
         "pageNum": page,
         "pageSize": page_size,
         "recordSta": start_ts,
@@ -6244,8 +6244,10 @@ class CameraMixin(
         *,
         page: int = 1,
         page_size: int = 10,
+        device_ids: Optional[List[str]] = None,
+        event_codes: Optional[List[str]] = None,
     ) -> List[dict]:
-        """List cloud-recorded event clips for this camera.
+        """List cloud-recorded event clips for this camera, newest first.
 
         start_ts / end_ts: Unix timestamps in milliseconds.
         page: 1-indexed page number (the server uses 1-based pagination).
@@ -6257,6 +6259,12 @@ class CameraMixin(
         how the Home Assistant browser came to show 10 events out of 1517.
         Page; do not raise ``page_size``. ``data.total`` in the reply is the
         true count for the window, and is correct even on a one-item page.
+        device_ids: cameras of the same account to list instead of this one, as
+        one list, newest first, each item with its ``deviceId``. Measured
+        2026-12-28 on six cameras: complete, and ten items a page here too.
+        event_codes: only events that carry one of these kinds: "1" motion, "4"
+        person, "14" pet, "15" vehicle, "18" package, "26" animal. The server
+        looks through all of an event's kinds, not only its ``eventCode``.
         Returns list of dicts from the server (each has eventUuid, eventDesc, picUrl, etc.).
 
         Uses /api/ipc/playback/eventRecordingList (confirmed from EventListRepos.java).
@@ -6264,8 +6272,10 @@ class CameraMixin(
         eventCodes (list), areaIds (list), pageNum, pageSize.
         """
         _body = _event_recording_list_body(
-            self.device_id, start_ts, end_ts, page, page_size
+            device_ids or [self.device_id], start_ts, end_ts, page, page_size
         )
+        if event_codes:
+            _body["eventCodes"] = event_codes
         _LOGGER.debug("eventRecordingList request for %s: %s", self.device_id, _body)
 
         try:
@@ -6353,7 +6363,7 @@ class CameraMixin(
         conclusions in a UI, and collapsing them is a defect this project has
         had to fix before.
         """
-        _body = _event_recording_list_body(self.device_id, start_ts, end_ts, 1, 1)
+        _body = _event_recording_list_body([self.device_id], start_ts, end_ts, 1, 1)
 
         try:
             body = await _event_recording_list_raw(self, _body, timeout=30)
@@ -6520,7 +6530,7 @@ class CameraMixin(
         start_ts = end_ts - 30 * 86_400_000  # look back 30 days
 
         try:
-            _body = _event_recording_list_body(self.device_id, start_ts, end_ts, 1, 1)
+            _body = _event_recording_list_body([self.device_id], start_ts, end_ts, 1, 1)
             body = await _event_recording_list_raw(self, _body, timeout=15)
 
             _LOGGER.debug(

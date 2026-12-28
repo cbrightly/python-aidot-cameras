@@ -348,7 +348,8 @@ await device_client.async_stop_motion_polling()
 Whether a camera records to the cloud or to its own SD card is per camera, not
 per model (the device reports it as `IsSupportPlayback`).
 
-- **Cloud:** `async_get_cloud_recordings` lists clips, and
+- **Cloud:** `async_get_cloud_recordings` lists clips, of several cameras
+  together with `device_ids` and only some kinds with `event_codes`, and
   `async_get_event_video_media` resolves a playable HLS URL for one.
 - **SD card:** `async_get_sd_recordings` lists what the card holds and
   `async_open_sd_playback` plays one, on all three tested models. An SDES camera
