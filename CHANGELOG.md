@@ -6,6 +6,14 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.10.0]
+
+**What you will notice:** card recordings of a PTZ (A001064) or battery camera (A001513)
+can be played one after another without connecting to the camera again for each.
+
+Nothing changes on a default path: a program that opens a session for each recording
+gets what it got.
+
 ### Added
 - **The next SD card recording without a new connection**, on an A001064 or A001513:
   `async_sd_play_next(record, output_path=...)` on the session that is playing one into a

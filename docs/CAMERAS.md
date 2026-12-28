@@ -1147,7 +1147,7 @@ live view of a playback, seek to the second it paused at instead of resuming; it
 on from the keyframe before that. Read in the A001513's firmware and not yet measured.
 
 **The next recording can be played on the session that is open** (SDES, writing to a
-file; unreleased). A camera takes PLAY_START for another recording whether the one
+file; since 1.10.0). A camera takes PLAY_START for another recording whether the one
 before has ended or not, so there is no new connection to wait for: the first packet
 came 0.35 s (A001064) and 0.38 s (A001513) after the command, against 3.3 and 5.6 s for
 a new session (2026-12-27).
