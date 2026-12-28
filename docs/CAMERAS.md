@@ -865,6 +865,17 @@ A-law (PCMA, PT=8) - the codec the camera negotiates.
   on loopback only: no camera here has had a command fail to leave or
   streamed through that allocation.
 
+**Each packet twice** (`AIDOT_SDES_TALK_TWICE=1`, off by default, SDES only). A
+talk packet lost on the way costs more than its 20 ms: the camera holds back what
+follows until it is a second behind, then plays on (jitter buffer of the
+A001513, V3.01.03; the A001064 has the same one with the same second), and
+nothing was found in the firmware that would ask for the packet again. With the setting each packet goes out once more two packets
+later, the same protected bytes, so up to two lost in a row are made up for within
+40 ms. The camera's SRTP refuses the copy of a packet it has, before its
+jitter buffer, and goes on; it formats two log lines for each, about 100 a second
+during a talk, and what that costs it is not known. Not tried on a camera: look
+there for a picture that stutters while talking.
+
 **What the camera answers:** `851`, and byte 1 of it is the result in the
 firmware of all three models: `c8` the speaker is open, `64` another session
 has it, `00` it could not be started. Talk audio is dropped until the answer was

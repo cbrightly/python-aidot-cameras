@@ -512,6 +512,13 @@ KNOBS: "dict[str, Knob]" = _registry(
         tier=EXPERIMENT,
     ),
     Knob(
+        "AIDOT_SDES_TALK_TWICE",
+        False,
+        "bool_off",
+        note="SDES only; read as a session opens",
+        tier=EXPERIMENT,
+    ),
+    Knob(
         "AIDOT_SDES_FAST_LIVEPLAY",
         None,
         "str",

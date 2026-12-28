@@ -14,6 +14,7 @@ from typing import Callable, Optional
 from .constants import (
     IOTYPE_USER_IPCAM_SPEAKERSTART_WEB_RTC_RESP,
     SDES_SPEAKERSTART_DELAY,
+    SDES_TALK_COPY_AFTER,
     SDES_TALK_FILL_AFTER_S,
     SDES_TALK_PUMP_IDLE_TICK,
     TALK_PCM_FRAME_BYTES,
@@ -949,7 +950,13 @@ def _run_sdes_talk_pump(state: dict) -> None:
     that much silence at once when its speaker has opened, so that its player
     has it in reserve; a tick that comes late is then made up for, or the
     reserve would shrink by each.
+    With ``state['twice']`` (AIDOT_SDES_TALK_TWICE) each packet goes out once
+    more, as it was, SDES_TALK_COPY_AFTER packets later.  A camera waits up to a
+    second for a packet that is missing and asks for none.  It drops the copy of
+    one it has: its SRTP refuses a sequence number a second time, before its
+    jitter buffer sees it (A001513 V3.01.03; the A001064 has the same source).
     """
+    import collections as _c
     import time as _t
     import struct as _st
     import base64 as _b64
@@ -968,16 +975,24 @@ def _run_sdes_talk_pump(state: dict) -> None:
     _lead = state.get("lead_ms", 0)
     _ahead = 0  # silent packets still to be sent ahead of this talk
     _was_open = False
+    _copies = _c.deque()  # sent once, still to go out again
+
+    def _put(_wire):
+        if _send is not None:
+            _send(_wire)
+        else:
+            _sock.sendto(_wire, _src)
 
     def _emit(_alaw):
         nonlocal _seq, _ts
         _hdr = _st.pack("!BBHII", 0x80, 8, _seq, _ts, int(state["ssrc"]))
         try:
             _wire = _tx.protect(_hdr + _alaw)
-            if _send is not None:
-                _send(_wire)
-            else:
-                _sock.sendto(_wire, _src)
+            if state.get("twice"):
+                _copies.append(_wire)
+            _put(_wire)
+            if len(_copies) > SDES_TALK_COPY_AFTER:
+                _put(_copies.popleft())
         except Exception:
             _LOGGER.debug("swallowed exception in %s", "_emit", exc_info=True)
         _seq = (_seq + 1) & 0xFFFF
@@ -1042,5 +1057,7 @@ def _run_sdes_talk_pump(state: dict) -> None:
             # Idle (no talk on, or no address to send to):
             # tick slowly so the thread does not busy-spin for the whole
             # session lifetime.  A talk that is opening is about to be heard.
+            # What is left to repeat is silence, and not the next talk's.
+            _copies.clear()
             _t.sleep(0.02 if state.get("want_speaker") else SDES_TALK_PUMP_IDLE_TICK)
             _next = _t.monotonic()

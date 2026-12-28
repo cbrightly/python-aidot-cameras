@@ -6932,6 +6932,7 @@ async def _sdes_open_build_offer(self, ps: _SdesOpenState) -> None:
             "speaker_on": False,  # bridge sets after it sends SPEAKERSTART
             "speaker_open": False,  # async_start_talk, on the camera's c8 answer
             "lead_ms": model_profile_of(self).talk_lead_ms,
+            "twice": settings.read("AIDOT_SDES_TALK_TWICE"),
             "spk_eligible_ts": None,  # bridge: first time SPEAKERSTART is eligible
             "stop": False,
         }

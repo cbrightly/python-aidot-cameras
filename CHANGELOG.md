@@ -13,6 +13,10 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 - **A closed view of an A000088 could go on in the camera for up to 20 s**, with its
   viewer place taken, when one packet was lost: of the two that end a session only one
   was sent once the view had run for 1.5 s. Both are sent now.
+### Added
+- **`AIDOT_SDES_TALK_TWICE`**, off by default and not tried on a camera yet: every packet
+  of a talk to an SDES camera (A001064, A001513) is sent twice, 40 ms apart. A single
+  lost one can silence the camera for up to a second.
 
 ## [1.11.0]
 

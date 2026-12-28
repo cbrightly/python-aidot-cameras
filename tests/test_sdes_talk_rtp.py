@@ -16,6 +16,7 @@ import pytest
 
 pylibsrtp = pytest.importorskip("pylibsrtp")
 
+from aidot_cameras import settings
 from aidot_cameras.camera.constants import (
     IOTYPE_USER_IPCAM_SPEAKERSTOP,
     TALK_PCM_FRAME_BYTES,
@@ -324,3 +325,72 @@ def test_the_speaker_is_not_held_open_by_a_clock_that_was_set_back():
             _talk_speaker_command_due(state, [print], lambda: now)
             == IOTYPE_USER_IPCAM_SPEAKERSTOP
         )
+
+
+# --- each packet twice (AIDOT_SDES_TALK_TWICE), off by default ----------------- #
+
+
+class _LossyWire(_Wire):
+    """Loses the first copy of the packets named, and refuses a packet it has
+    had, as the camera's SRTP does."""
+
+    def __init__(self, lose=()):
+        super().__init__()
+        self.lose = set(lose)
+        self.raw = []  # (when, bytes), what was lost included
+
+    def sendto(self, data, addr):
+        first = data not in [d for _, d in self.raw]
+        self.raw.append((time.monotonic(), data))
+        if first and len({d for _, d in self.raw}) - 1 in self.lose:
+            return
+        try:
+            super().sendto(data, addr)
+        except pylibsrtp.Error:
+            pass
+
+
+def _said_twice(make_talk, frames, *, twice=True, lose=()):
+    t = make_talk()
+    t.state["twice"] = twice
+    t.wire = t.state["sock"] = _LossyWire(lose)
+    t.play(frames)
+    time.sleep(0.7)  # the silence after it, and then nothing
+    return t
+
+
+def test_each_packet_goes_out_once_more_two_packets_later(make_talk):
+    t = _said_twice(make_talk, [_FRAME] * 6)
+    sent = [data for _, data in t.wire.raw]
+    # The same protected bytes, so that the camera drops the second.
+    originals = list(dict.fromkeys(sent))
+    for n, data in enumerate(originals[:-2]):
+        first, second = (i for i, d in enumerate(sent) if d == data)
+        assert sent.index(originals[n + 2]) == second - 1
+        assert t.wire.raw[second][0] - t.wire.raw[first][0] > 0.02
+    # Nobody hears a difference.
+    assert t.wire.kinds().startswith("v" * 6 + "s")
+    assert _unbroken(t.wire.packets)
+
+
+def test_two_packets_lost_in_a_row_are_made_up_for(make_talk):
+    t = _said_twice(make_talk, [_FRAME] * 6, lose={2, 3})
+    got = sorted(t.wire.packets, key=lambda p: p["seq"])
+    assert _unbroken(got)
+    assert sum(p["audio"] == _VOICE for p in got) == 6
+
+
+def test_the_next_talk_does_not_begin_with_the_last_one(make_talk):
+    t = _said_twice(make_talk, [_FRAME] * 3)
+    before = {data for _, data in t.wire.raw}
+    count = len(t.wire.raw)
+    t.play([_FRAME] * 3)
+    assert not before & {data for _, data in t.wire.raw[count:]}
+
+
+def test_it_is_off_unless_asked_for(make_talk):
+    assert settings.read("AIDOT_SDES_TALK_TWICE", {}) is False
+    assert settings.read("AIDOT_SDES_TALK_TWICE", {"AIDOT_SDES_TALK_TWICE": "1"})
+    t = _said_twice(make_talk, [_FRAME] * 6, twice=False)
+    sent = [data for _, data in t.wire.raw]
+    assert len(sent) == len(set(sent))
