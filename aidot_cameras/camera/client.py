@@ -1691,7 +1691,7 @@ async def _run_open_abort(
     The teardown runs as its own task, shielded, so neither the time bound
     nor a second cancellation of the open cuts it short: it carries on in the
     background. Never raises. ``abort`` returns whether it told the camera to
-    close the session (an SCTP ABORT on the data channel, as a normal stop
+    close the session (an RTCP BYE and a DTLS close_notify, as a normal stop
     sends), which frees its viewer slot at once rather than when the camera
     times the session out; that is logged at INFO.
     """

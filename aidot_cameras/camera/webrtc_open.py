@@ -185,9 +185,12 @@ def _deliver_webrtc_answer(
 def _pc_reaches_the_camera(pc) -> bool:
     """Whether closing ``pc`` tells the camera the session is over.
 
-    aiortc's close sends the camera an SCTP ABORT for the data channel and a
-    DTLS close_notify, but only over a DTLS transport that is up; before that
-    the camera holds nothing of ours to free. Read before the close, which
+    aiortc's close sends the camera an RTCP BYE and a DTLS close_notify, which
+    each end the session there, but only over a DTLS transport that is up.
+    Before that nothing tells the camera: a session it made for our offer
+    stays until its own connection check fails, 20 s on an A000088 (read in
+    the firmware). Our next open ends it, as it comes under the same terminal
+    id; another viewer has to wait. Read before the close, which
     moves every transport to "closed". Never raises: it only decides whether
     the teardown is worth an INFO line.
     """
@@ -3414,11 +3417,14 @@ async def _dtls_open_peer_connection_setup(self, ps: _DtlsOpenState) -> None:
         nothing between here and the return guards the signalling and ICE
         waits.
 
-        Closing the peer connection is also what tells the camera: the
-        SCTP ABORT and DTLS close_notify a normal stop sends, so it frees
-        its viewer slot at once instead of timing the session out. Returns
-        whether there was a session on the camera to close, so the caller
-        can say so.
+        Closing the peer connection is also what tells the camera: the RTCP
+        BYE and DTLS close_notify a normal stop sends, so it frees its
+        viewer slot at once instead of timing the session out. The cameras
+        also take a webrtcDisconnectReq naming the peer id, which would do
+        before DTLS is up too. The vendor's app never sends it, and whether
+        the broker lets an account publish it is not known, so neither do we.
+        Returns whether the camera could be told (_pc_reaches_the_camera),
+        so the caller can say so.
         """
         if _aborted[0]:
             return _aborted[1]
