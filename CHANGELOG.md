@@ -4,7 +4,10 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
-## [Unreleased]
+## [1.11.1]
+
+**What you will notice:** a setting is done as soon as the camera answers, and a light that
+is off no longer shines for 8 s when its brightness is changed.
 
 ### Fixed
 - **Every SD card recording played as a growing file left a warning in the log**, ffmpeg's
@@ -12,9 +15,11 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
   file's timing is as before.
 - **A closed view of an A000088 could go on in the camera for up to 20 s**, with its
   viewer place taken, when one packet was lost: of the two that end a session only one
-  was sent once the view had run for 1.5 s. Both are sent now.
-- **A setting or a question took 8 s to return** also when the camera had answered at once, and the light
-  that a new brightness lights stayed on as long. The camera's answer ends the wait now.
+  was sent once the view had run for 1.5 s. Both are sent now. With that one alone a camera
+  stopped within 0.5 s, ten times of ten; told nothing it went on for 17 s.
+- **A setting or a question took 8 s to return** also when the camera had answered at once,
+  and the light that a new brightness lights stayed on as long. The camera's answer ends the
+  wait now: questions to an A000088 and an A001064 took 0.1 to 1.1 s.
 
 ### Added
 - **`AIDOT_SDES_TALK_TWICE`**, off by default and not tried on a camera yet: every packet
