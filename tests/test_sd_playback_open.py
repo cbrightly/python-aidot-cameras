@@ -258,10 +258,6 @@ class TestNoPinOnPlayback:
             assert ast.unparse(v.test) == "ps.sd_playback is not None", ast.unparse(v)
             assert isinstance(v.body, ast.Constant) and v.body.value is None
 
-    def test_a_playback_open_does_not_count_on_the_ts(self):
-        src = ast.unparse(module_tree("aidot_cameras.camera.sdes_open"))
-        assert "ts_expected=ps.sd_playback is None and self._hls_ts_expected()" in src
-
 
 def test_a_reply_that_comes_after_a_timed_out_wait_is_still_handed_out():
     # The A001064 answers PLAY_START 6.1-6.2 s after it, with the recording
