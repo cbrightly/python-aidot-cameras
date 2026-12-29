@@ -6,6 +6,8 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.13.0]
+
 **What you will notice:** the picture of an A000088 comes 0.6 s sooner.
 
 ### Changed
@@ -22,9 +24,8 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 ### Removed
 - **The reopen of a camera that sent H.265 against an H.264 pin**, with its setting
   `AIDOT_PINNED_CODEC_RETRIES`. Its cause was a peer id of ours, right since September 2026,
-  and none of 106 opens needed it. Such
-  a session is now served as it came, with a warning. `AidotCameraWrongCodec` stays importable
-  but is no longer raised.
+  and none of 106 opens needed it. Such a session is now served as it came, with a warning.
+  `AidotCameraWrongCodec` stays importable but is no longer raised.
 
 ## [1.12.0]
 
