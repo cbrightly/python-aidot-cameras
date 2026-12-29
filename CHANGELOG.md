@@ -6,6 +6,10 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.13.1]
+
+**What you will notice:** a talk to an A001064 or A001513 on a weak link has fewer holes.
+
 ### Changed
 - A talk to an A001064 or A001513 sends each packet twice, the copy 40 ms after the first.
   With every tenth packet lost, an A001513 played 1.6 to 2.1 s of a 2.5 s tone before, and
