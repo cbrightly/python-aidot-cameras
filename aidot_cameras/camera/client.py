@@ -1285,6 +1285,11 @@ def _aac_silence_mix_args(audio_gain_db) -> list:
     twenty arguments twice. A continuous ``anullsrc`` under
     ``amix(normalize=0)`` feeds the encoder from t=0 and is a no-op wherever
     real audio is present, so sparse battery PCMA cannot stall the output.
+
+    ``duration=first``: the sound ends with the camera's. The silence has no
+    end, so with ``longest`` a camera's RTCP BYE left ffmpeg writing silence as
+    fast as it could until it was stopped: 166 s of sound for 25 s of picture
+    (A001513, 2026-12-29).
     """
     return [
         "-f",
@@ -1294,7 +1299,7 @@ def _aac_silence_mix_args(audio_gain_db) -> list:
         "-filter_complex",
         (
             "[0:a]aresample=async=1[a0];"
-            "[a0][1:a]amix=inputs=2:duration=longest:normalize=0,"
+            "[a0][1:a]amix=inputs=2:duration=first:normalize=0,"
             f"volume={audio_gain_db}dB[aout]"
         ),
         "-map",

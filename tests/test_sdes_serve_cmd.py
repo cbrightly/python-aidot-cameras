@@ -7,10 +7,15 @@ battery PCMA is validated by live soak, not here.
 """
 
 import os
+import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pytest
+
+from aidot_cameras.camera.client import _aac_silence_mix_args
 from aidot_cameras.camera.client import _build_sdes_serve_cmd as build
 
 
@@ -39,7 +44,7 @@ def test_http_pull_with_audio_silence_mix():
     # Continuous silence second input keeps the encoder fed from t=0.
     assert "anullsrc=r=8000:cl=mono" in cmd
     fc = cmd[_idx(cmd, "-filter_complex") + 1]
-    assert "amix=inputs=2:duration=longest:normalize=0" in fc  # silence-base mix
+    assert "amix=inputs=2:duration=first:normalize=0" in fc  # silence-base mix
     assert "volume=-8.0dB" in fc
     # explicit maps: copied video + mixed audio
     assert "0:v:0" in cmd and "[aout]" in cmd
@@ -152,7 +157,7 @@ def test_push_with_audio_uses_the_silence_base_for_sparse_battery_pcma():
     )
     assert "anullsrc=r=8000:cl=mono" in cmd
     fc = cmd[_idx(cmd, "-filter_complex") + 1]
-    assert "amix=inputs=2:duration=longest:normalize=0" in fc
+    assert "amix=inputs=2:duration=first:normalize=0" in fc
     assert "volume=-8.0dB" in fc
     assert "0:v:0" in cmd and "[aout]" in cmd
 
@@ -179,3 +184,27 @@ def test_push_without_audio_is_unchanged_passthrough():
     assert cmd[_idx(cmd, "-c") + 1] == "copy"
     assert "-c:a" not in cmd
     assert "anullsrc=r=8000:cl=mono" not in cmd
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_the_sound_ends_when_the_camera_does(tmp_path):
+    """The silence under it has no end: with it as the longest input, ffmpeg
+    went on writing sound for as long as it was let."""
+    source, out = tmp_path / "camera.mkv", tmp_path / "out.ts"
+    ffmpeg = ["ffmpeg", "-v", "error", "-y"]
+    subprocess.run(
+        [
+            *ffmpeg,
+            *["-f", "lavfi", "-i", "testsrc2=s=160x120:r=10:d=2"],
+            *["-f", "lavfi", "-i", "sine=1000:r=8000:d=2"],
+            *["-c:v", "mpeg2video", "-c:a", "pcm_alaw", str(source)],
+        ],
+        check=True,
+        timeout=30,
+    )
+    subprocess.run(
+        [*ffmpeg, "-i", str(source), *_aac_silence_mix_args(0), str(out)],
+        check=True,
+        timeout=10,
+    )
+    assert out.stat().st_size > 0
