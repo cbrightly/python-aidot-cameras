@@ -4,6 +4,16 @@ All notable changes to `python-aidot-cameras` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/), and this project uses
 date-less, incrementing versions published to PyPI via GitHub Releases.
 
+## [Unreleased]
+
+**What you will notice:** the picture of an A000088 comes 0.3 s sooner.
+
+### Changed
+- An A000088 is asked for its picture as soon as the data channel is open, not 0.3 s later.
+- Requests that only read recordings from the cloud share the open connections of the session
+  given to `AidotClient`: 0.14 s in place of 0.18 s each. One that the cloud had closed in
+  the meantime is made again, once.
+
 ## [1.12.0]
 
 **What you will notice:** nothing by itself; the Home Assistant integration searches

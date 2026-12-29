@@ -1432,9 +1432,10 @@ def dtls_on_dc_open(
             status(
                 f"DC[{dc_label}] sent DATA_CHANNEL_OPEN (PPID=50) {len(_dc_open_msg)}B"
             )
-            # Yield to event loop so DATA_CHANNEL_OPEN is
-            # transmitted and camera can register stream 0.
-            await asyncio.sleep(0.3)
+            # LIVING may follow at once: stream 0 is reliable and ordered, so
+            # it cannot overtake the OPEN. A pause of 0.3 s here only delayed
+            # every picture by that (2026-12-28: 40 opens with it and 40
+            # without on two A000088, V1.05.09 and V2.00.01; all had one).
         except Exception as _dc_open_exc:
             status(f"DC[{dc_label}] DATA_CHANNEL_OPEN failed: {_dc_open_exc}")
         send_avio_living(kvs_dc, dc_label + " (PreCon)")
