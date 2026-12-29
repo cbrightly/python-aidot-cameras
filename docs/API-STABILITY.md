@@ -44,7 +44,7 @@ purpose.
 | `AidotCameraBusy` | `AidotError` | the camera refused the stream with a terminal code; do not retry |
 | `AidotCameraNotReady` | `AidotError` | the camera answered but its media pipeline is not up yet; retry soon |
 | `AidotCameraNoMedia` | `AidotError` | the camera answered and sent no media; abandon to the retry |
-| `AidotCameraWrongCodec` | `AidotCameraNoMedia` | a camera pinned to one codec sent the other |
+| `AidotCameraWrongCodec` | `AidotCameraNoMedia` | a camera pinned to one codec sent the other; no longer raised since 1.13.0 |
 | `AidotStreamOpenError` | `AidotError`, `RuntimeError` | base of the open-path errors below |
 | `AidotMqttUnavailable` | `AidotStreamOpenError` | no MQTT broker URL, or the broker connection failed |
 | `AidotPlaintextMqttRefused` | `AidotMqttUnavailable` | the cloud named a non-TLS broker URL and `AIDOT_ALLOW_PLAINTEXT_MQTT` is not set |

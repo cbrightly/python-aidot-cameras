@@ -19,7 +19,6 @@ from aidot_cameras.camera.stream_health import StreamHealth
 from aidot_cameras.exceptions import (
     AidotCameraBusy,
     AidotCameraNotReady,
-    AidotCameraWrongCodec,
     AidotNegotiationFailed,
 )
 
@@ -417,22 +416,6 @@ def test_sdes_a_battery_camera_that_never_delivers_goes_dormant(
     cam._deregister_go2rtc = run.client._deregister_go2rtc
     asyncio.run(cam.async_stop_streaming())
     assert cam.stream_health.state == "dormant"
-
-
-def test_sdes_a_wrong_codec_reopen_is_the_same_connect_and_no_failure(
-    monkeypatch, make_camera_device_client
-):
-    cam = make_camera_device_client("A001064")
-    _battery(monkeypatch, cam, False)
-    seen = _watch(cam)
-    SdesKeepaliveRun(
-        monkeypatch,
-        cam,
-        [AidotCameraWrongCodec(98, 96), AidotCameraWrongCodec(98, 96)],
-    ).run()
-    assert _states(seen) == ["connecting"]
-    assert cam.stream_health.last_end_reason == "wrong_codec"
-    assert cam.stream_health.failures == 0
 
 
 class TestTheRetryDelayIsTheWaitThatWillHappen:

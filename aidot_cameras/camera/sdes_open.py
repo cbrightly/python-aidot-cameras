@@ -24,7 +24,6 @@ from typing import Any, Callable, Optional  # noqa: F401 - method annotations
 from ..exceptions import (
     AidotCameraBusy,
     AidotCameraNoMedia,
-    AidotCameraWrongCodec,
     AidotFfmpegMissing,
     AidotLivePlayRefused,
     AidotSdPlaybackUnavailable,
@@ -1911,51 +1910,6 @@ _AUDIO_PT_GRACE_S = 1.0
 #
 # Set AIDOT_ABANDONED_MEDIA_GRACE_S=0 to disable.
 _ABANDONED_MEDIA_GRACE_DEFAULT_S = 8.0
-
-
-_PINNED_CODEC_RETRIES_DEFAULT = 2
-
-
-def _pinned_codec_retry_limit() -> int:
-    """How many times in a row a pinned camera's wrong codec is retried.
-
-    ``AIDOT_PINNED_CODEC_RETRIES``, read per call and guarded like the other
-    tunables; 0 serves every session as it comes. The default of 2 (three
-    tries) turned a 14% chance of an H.265 session into about 0.3%. It should
-    not be needed any more: see camera/live_view.py.
-    """
-    val = settings.read_or_none("AIDOT_PINNED_CODEC_RETRIES")
-    if val is not None:
-        return val
-    return _PINNED_CODEC_RETRIES_DEFAULT
-
-
-def _should_retry_pinned_codec(
-    observed_pt: Optional[int],
-    pinned_pt: Optional[int],
-    *,
-    ts_expected: bool,
-    mismatches: int,
-    limit: Optional[int] = None,
-) -> bool:
-    """Abandon this attempt because the camera sent the codec the pin ruled out?
-
-    Only when a reader of the in-sync TS is expected (``ts_expected``): that TS
-    was promised on the strength of the pin, and only a session of the pinned
-    codec feeds it. Without the pin either codec was offered, and without the
-    TS the ffmpeg serve carries whatever came, as it always has. Bounded by
-    ``limit`` consecutive mismatches, after which the session is served as it
-    came rather than retried forever against a camera that insists.
-    """
-    if pinned_pt is None or not ts_expected:
-        return False
-    if observed_pt is None or observed_pt not in _SDP_VIDEO_PTS:
-        return False
-    if observed_pt == pinned_pt:
-        return False
-    if limit is None:
-        limit = _pinned_codec_retry_limit()
-    return mismatches < limit
 
 
 def _abandoned_media_grace_s() -> float:
@@ -8145,6 +8099,33 @@ async def _sdes_open_ice_controlling_nominate(self, ps: _SdesOpenState) -> None:
 
 
 class _SdesOpenMixin:
+    def _warn_of_a_wrong_codec(self, ps: Any, vpt: Optional[int]) -> None:
+        """Say so when a camera pinned to one codec sent the other.
+
+        The in-sync TS was promised to Home Assistant on the strength of the pin
+        and gets nothing this session; the ffmpeg serve carries what came. Not
+        seen since every live view announces the client class that gets H.264
+        (camera/live_view.py): 0 of 106 opens, 15 of 107 before.
+        """
+        pinned = ps.pinned_video_pt
+        if (
+            pinned is None
+            or vpt == pinned
+            or vpt not in _SDP_VIDEO_PTS
+            # A playback session never feeds the in-sync TS.
+            or ps.sd_playback is not None
+            or not self._hls_ts_expected()
+        ):
+            return
+        _LOGGER.warning(
+            "camera %s: sent video payload type %d against an offer pinned to %d "
+            "- serving it as it came; the in-sync HLS stream gets no video this "
+            "session",
+            self.device_id,
+            vpt,
+            pinned,
+        )
+
     async def _open_sdes_stream(self, **kwargs) -> "SdesSession":
         """Allocate-and-hand-off wrapper around _open_sdes_stream_impl.
 
@@ -9057,43 +9038,7 @@ class _SdesOpenMixin:
             raise AidotCameraNoMedia(waited_s=_waited)
         _vpt = _first_video_pt[0]
         _pinned = ps.pinned_video_pt
-        _mismatches = getattr(self, "_pinned_codec_mismatches", 0)
-        if _should_retry_pinned_codec(
-            _vpt,
-            _pinned,
-            # A playback session never feeds the in-sync TS.
-            ts_expected=ps.sd_playback is None and self._hls_ts_expected(),
-            mismatches=_mismatches,
-        ):
-            # The in-sync TS was promised to Home Assistant on the strength of
-            # the pin, and only a session of the pinned codec feeds it; served
-            # as it came, this one would leave that reader with nothing for
-            # the whole session. The camera keeps its promise most of the time,
-            # so give it another try (bounded). The cleanup stack closes the
-            # reserved sockets and stops the signalling thread on the way out.
-            self._pinned_codec_mismatches = _mismatches + 1
-            _LOGGER.warning(
-                "camera %s: sent video payload type %d against an offer pinned "
-                "to %d, which the in-sync HLS stream cannot carry - re-opening "
-                "[%d of %d]",
-                self.device_id,
-                _vpt,
-                _pinned,
-                _mismatches + 1,
-                _pinned_codec_retry_limit(),
-            )
-            raise AidotCameraWrongCodec(observed_pt=_vpt, pinned_pt=_pinned)
-        if _pinned is not None and _vpt == _pinned:
-            self._pinned_codec_mismatches = 0
-        elif _mismatches and _pinned is not None:
-            _LOGGER.warning(
-                "camera %s: still sending video payload type %s against the pin "
-                "after %d re-opens - serving it as it came; the in-sync HLS "
-                "stream gets no video this session",
-                self.device_id,
-                _vpt,
-                _mismatches,
-            )
+        self._warn_of_a_wrong_codec(ps, _vpt)
         # Which single video payload type the line can be narrowed to. An
         # open with nothing observed is abandoned above, so _vpt is set here;
         # this handles an OBSERVED but unadvertised payload type.

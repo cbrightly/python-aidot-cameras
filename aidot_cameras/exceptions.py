@@ -72,16 +72,11 @@ class AidotCameraNoMedia(AidotError):
 
 
 class AidotCameraWrongCodec(AidotCameraNoMedia):
-    """A pinned camera sent the other codec - abandon this attempt, retry now.
+    """A pinned camera sent the other codec. No longer raised (since 1.13.0).
 
-    The in-sync HLS TS is promised to Home Assistant on the strength of the
-    H.264 pin, and only an H.264 session feeds it. The A001064 answers from
-    its own template and sent H.265 in 15 of 107 pinned opens (2026-08-26);
-    served as it came, that session left Home Assistant reading a stream
-    nothing wrote. A camera that keeps its promise most of the time will on a
-    retry. A no-media abandon for callers that pace retries, but the camera
-    DID send media: the keepalive loop retries it without the no-media
-    accounting that stops a battery camera's keepalive.
+    It abandoned a session to a fresh open, as an A001064 sent H.265 in 15 of
+    107 opens pinned to H.264 (2026-08-26). The cause was the client class in
+    our own peer id (camera/live_view.py). Kept for code that imports it.
     """
 
     def __init__(self, observed_pt: int, pinned_pt: int) -> None:

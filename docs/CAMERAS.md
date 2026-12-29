@@ -582,18 +582,11 @@ taken 2.4 and 2.8 s after.
 ### A pinned camera that sends H.265 (in-sync HLS)
 
 This should no longer happen; the docstring of `aidot_cameras/camera/live_view.py`
-says why it did. The retry below is left in place in case.
-
-With `AIDOT_HLS_DIRECT_TS` on and the offer pinned to H.264
-(`AIDOT_SDES_VIDEO_PT=96`), the in-sync TS is promised to the consumer before
-a session exists, and only an H.264 session feeds it. The A001064 sent H.265 in 15 of 107 pinned opens (2026-08-26). Since
-1.0.0rc42 such a session is abandoned to a fresh open - `sent video payload
-type 97 against an offer pinned to 96 ... re-opening [n of 2]` at WARNING -
-up to `AIDOT_PINNED_CODEC_RETRIES` times in a row, then served as it came with
-a warning that the in-sync stream gets no video that session. Without the pin,
-or without the in-sync option, nothing changes. A battery camera never gets
-the in-sync TS (its packet loss can keep the TS empty past Home Assistant's
-open timeout), so it is never re-opened for this either.
+says why it did: 15 of 107 pinned opens (2026-08-26), and none of 106 since the
+cause is gone (2026-12-28). The in-sync TS carries H.264 only, so if a camera
+does send the other codec, a WARNING says that the in-sync stream gets no video
+that session, and the session is served as it came. Up to 1.12.0 such a session
+was opened again, up to `AIDOT_PINNED_CODEC_RETRIES` times.
 
 ### A failed go2rtc registration silently downgrades to HLS
 
@@ -639,11 +632,12 @@ tells the two apart.
 
 This is about a camera that go2rtc pulls from the library's `http://` serve, not one
 published to it over RTSP, which is the usual way. The serve accepts a consumer while
-the camera is still starting and answers it once there is video. Up to 1.10.0 go2rtc
-waits for that. go2rtc 1.11.0 gives an HTTP source 5 s for its answer and 5 s for each
-read after it, so a camera that needs longer to start is dropped and dialled again (after
-1 s for the first five times, then 5, 10 and 60 s), and one silent for 5 s is cut. The
-view comes with a later try. Publish over RTSP, or stay with 1.10.0, if that matters.
+the camera is still starting and sends it video once there is some. Up to 1.10.0 go2rtc
+waits for that. go2rtc 1.11.0 gives an HTTP source 5 s for the head of its answer and 5 s
+for each read after it. So since 1.13.0 the serve sends the head after 4 s, video or not,
+which gives a camera about 9 s to start. One that needs longer is dropped and dialled again
+(after 1 s for the first five times, then 5, 10 and 60 s), and one silent for 5 s is cut.
+Publish over RTSP, or stay with 1.10.0, if that matters.
 
 Answering at once and sending MPEG-TS null packets until the video comes does not help.
 go2rtc looks for tracks for 5 s from the first byte. Null packets do not end that wait,

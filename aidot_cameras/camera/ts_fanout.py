@@ -31,6 +31,7 @@ import secrets
 import select
 import socket
 import threading
+import time
 from typing import Deque, List, Optional
 from urllib.parse import parse_qs
 
@@ -353,8 +354,9 @@ class TsServer(_TsListener):
     It is bound when the camera starts streaming and held until it stops, so
     a consumer that dials during the camera's handshake (an eager go2rtc pull,
     16-25 s before the first frame) connects and waits instead of being
-    refused. Its HTTP response is held until a mux is writing (``open``),
-    and media then starts at the next keyframe, after the channel's tables.
+    refused. Its HTTP response is held until a mux is writing (``open``), the
+    head of it for ``HEAD_AFTER_S`` at the most, and media then starts at the
+    next keyframe, after the channel's tables.
 
     Each mux (one per serve cycle) writes through its own ``open()`` sink.
     Closing that sink disconnects the consumers that were sent its media - a
@@ -362,12 +364,14 @@ class TsServer(_TsListener):
     they were - and keeps the ones still waiting for a keyframe.
     """
 
-    #: How long a consumer may wait for a mux before it is closed. go2rtc 1.11.0
-    #: gives up after 5 s of its own accord. Do not answer it early and fill the
-    #: wait with null packets: every version counts 5 s from the first byte and
-    #: then takes the stream as one without tracks (tried with 1.9.14 and
-    #: 1.9.15; docs/CAMERAS.md, "A pulled camera and go2rtc 1.11.0").
+    #: How long a consumer may wait for a mux before it is closed.
     READY_TIMEOUT_S = 90.0
+    #: When a consumer that is still waiting gets the head of its response. go2rtc
+    #: 1.11.0 gives that 5 s and the first byte after it 5 s more, so a camera has
+    #: 9 s to start and not 5. Do not fill the wait with null packets after that:
+    #: every version counts 5 s from the first byte and then takes the stream as
+    #: one without tracks (docs/CAMERAS.md, "A pulled camera and go2rtc 1.11.0").
+    HEAD_AFTER_S = 4.0
 
     _NAME = "ts-serve"
 
@@ -401,16 +405,25 @@ class TsServer(_TsListener):
         try:
             cli.settimeout(5.0)
             cli.recv(4096)  # the request line and headers; any path is served
-            deadline = self.READY_TIMEOUT_S
-            while not self._live.wait(min(0.5, deadline)):
-                deadline -= 0.5
-                if self._closed.is_set() or deadline <= 0 or _peer_gone(cli):
+            answered = False
+            asked = time.monotonic()
+            while not self._live.wait(0.5):
+                waited = time.monotonic() - asked
+                if (
+                    self._closed.is_set()
+                    or waited >= self.READY_TIMEOUT_S
+                    or _peer_gone(cli)
+                ):
                     _close(cli)
                     return
+                if not answered and waited >= self.HEAD_AFTER_S:
+                    cli.sendall(_HTTP_OK)
+                    answered = True
             if self._closed.is_set():
                 _close(cli)
                 return
-            cli.sendall(_HTTP_OK)
+            if not answered:
+                cli.sendall(_HTTP_OK)
             cli.settimeout(None)
         except OSError:
             _close(cli)

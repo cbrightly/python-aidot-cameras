@@ -18,7 +18,6 @@ from ..exceptions import (
     AidotCameraBusy,
     AidotCameraNoMedia,
     AidotCameraNotReady,
-    AidotCameraWrongCodec,
     AidotDtlsPinMismatch,
     AidotIceNotEstablished,
 )
@@ -2124,8 +2123,6 @@ def _open_failure_reason(exc: BaseException) -> str:
         return _sh.END_BUSY
     if isinstance(exc, AidotCameraNotReady):
         return _sh.END_NOT_READY
-    if isinstance(exc, AidotCameraWrongCodec):
-        return _sh.END_WRONG_CODEC
     if isinstance(exc, AidotCameraNoMedia):
         return _sh.END_NO_MEDIA
     if isinstance(exc, AidotDtlsPinMismatch):
@@ -3133,23 +3130,6 @@ async def _sdes_keepalive_open_attempt(
         _sh._tracker_of(self).ended(_sh.END_BUSY, _BUSY_BACKOFF_S)
         try:
             await asyncio.sleep(_BUSY_BACKOFF_S)
-        except asyncio.CancelledError:
-            return _PhaseReturn(None)
-        return _LoopContinue()
-    except AidotCameraWrongCodec as _wrong:
-        # The camera sent media - the other codec than the pin asked
-        # for, which the promised in-sync TS cannot carry - so the open
-        # was abandoned for a fresh try (sdes_open bounds how many). A
-        # camera that delivered is not one that delivered nothing: no
-        # no-media accounting, no backoff, straight to the retry.
-        _LOGGER.info("camera %s: re-opening after %s", self.device_id, _wrong)
-        # One second and straight back in: still the same connect.
-        # Nor a failure: the camera delivered.
-        _sh._tracker_of(self).ended(
-            _sh.END_WRONG_CODEC, 1.0, still_connecting=True, failure=False
-        )
-        try:
-            await asyncio.sleep(1.0)
         except asyncio.CancelledError:
             return _PhaseReturn(None)
         return _LoopContinue()

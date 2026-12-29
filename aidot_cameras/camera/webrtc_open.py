@@ -1806,7 +1806,7 @@ class _DtlsOpenState:
 
 
 def _install_dtls_version_patch() -> None:
-    """Scope aiortc's DTLS versions to what the cameras speak: 1.0 to 1.2.
+    """Scope aiortc's DTLS to what the cameras speak: 1.0 to 1.2, keys on P-256.
 
     Applied once per process, to certificates tagged ``_aidot_dtls10`` (an
     aidot camera session's); every other aiortc peer connection in the
@@ -1821,6 +1821,8 @@ def _install_dtls_version_patch() -> None:
     # that negotiate DTLS 1.2 still get DTLS 1.2; this only widens
     # the floor.
     try:
+        from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1 as _P256
+
         from aidot_cameras._vendor.aiortc.rtcdtlstransport import (
             RTCCertificate as _AidotRTCCert,
         )
@@ -1878,6 +1880,17 @@ def _install_dtls_version_patch() -> None:
                         _ctx.set_max_proto_version(_DTLS1_2_VERSION)
                     except Exception as _e:
                         _LOGGER.warning("DTLS 1.2 cap failed: %s", _e)
+                    # Exchange keys on P-256. Left alone OpenSSL follows the
+                    # camera's order, and an A000088 lists P-521 first: 0.77 s
+                    # for the handshake, most of it the camera's arithmetic,
+                    # against 0.48 s on P-256 (both firmwares, 2026-12-28).
+                    # It shuts no camera out: our certificate is a P-256 one,
+                    # as is each camera's, and OpenSSL refuses a certificate
+                    # on a curve that is not in this list.
+                    try:
+                        _ctx.set_tmp_ecdh(_P256())
+                    except Exception as _e:
+                        _LOGGER.debug("DTLS curve left to OpenSSL: %s", _e)
                 return _ctx
 
             _AidotRTCCert._create_ssl_context = _aidot_create_ssl_context

@@ -6,13 +6,25 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
-**What you will notice:** the picture of an A000088 comes 0.3 s sooner.
+**What you will notice:** the picture of an A000088 comes 0.6 s sooner.
 
 ### Changed
+- The DTLS handshake exchanges its keys on P-256. An A000088 lists P-521 first and OpenSSL
+  followed that: 0.77 s for the handshake, now 0.48 s. The camera's certificate is checked as
+  before.
 - An A000088 is asked for its picture as soon as the data channel is open, not 0.3 s later.
 - Requests that only read recordings from the cloud share the open connections of the session
   given to `AidotClient`: 0.14 s in place of 0.18 s each. One that the cloud had closed in
   the meantime is made again, once.
+- A camera that go2rtc 1.11.0 pulls from the library's own `http://` serve has about 9 s to
+  start, not 5. Cameras published over RTSP, the usual way, are not concerned.
+
+### Removed
+- **The reopen of a camera that sent H.265 against an H.264 pin**, with its setting
+  `AIDOT_PINNED_CODEC_RETRIES`. Its cause was a peer id of ours, right since September 2026,
+  and none of 106 opens needed it. Such
+  a session is now served as it came, with a warning. `AidotCameraWrongCodec` stays importable
+  but is no longer raised.
 
 ## [1.12.0]
 

@@ -230,6 +230,33 @@ def test_an_early_pull_connects_and_waits_for_the_first_mux():
         srv.close()
 
 
+def test_a_consumer_that_waits_long_gets_the_head_first_and_once(monkeypatch):
+    """go2rtc 1.11.0 gives an HTTP source 5 s for the head and 5 s more for the
+    first byte after it: the head goes out before a mux writes, nothing with it."""
+    monkeypatch.setattr(TsServer, "HEAD_AFTER_S", 0.2)
+    srv = _server()
+    try:
+        sock = socket.create_connection(("127.0.0.1", srv.port), timeout=5)
+        sock.sendall(b"GET /cam.ts HTTP/1.1\r\nHost: x\r\n\r\n")
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += sock.recv(1)
+        assert head.startswith(b"HTTP/1.0 200")
+        sock.settimeout(1.2)
+        with pytest.raises(socket.timeout):
+            sock.recv(1)  # no media yet, and no second head
+        sink = srv.open()
+        assert _wait_consumer(srv)
+        sink.write(_pat())
+        sink.write(_ts(0x1000, pusi=1))
+        sink.mark_keyframe()
+        sink.write(_ts(0x100, pusi=1, rai=1))
+        assert _pids(_drain(sock, n=3)) == [0, 0x1000, 0x100]
+        sock.close()
+    finally:
+        srv.close()
+
+
 def test_writes_before_a_consumer_arrives_are_dropped_not_buffered():
     """A live stream must not hand a late consumer stale media.
 

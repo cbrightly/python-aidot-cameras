@@ -303,9 +303,6 @@ def test_its_h265_is_served_by_ffmpeg_and_never_taken_for_a_wrong_codec():
     assert sdes_open._serve_video_pt(97, 97, pinned) == 97
     assert sdes_open._serve_video_pt(96, 96, pinned) == 96
     assert not sdes_open._should_direct_publish(URL, None, None, 97)
-    assert not sdes_open._should_retry_pinned_codec(
-        97, pinned, ts_expected=True, mismatches=0
-    )
 
 
 def test_the_sub_streams_parameter_sets_stay_with_the_sub_stream(monkeypatch):

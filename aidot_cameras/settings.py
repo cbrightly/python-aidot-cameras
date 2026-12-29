@@ -578,7 +578,6 @@ KNOBS: "dict[str, Knob]" = _registry(
             "AIDOT_SDES_TRIGGER_GRACE_S",
         )
     ),
-    Knob("AIDOT_PINNED_CODEC_RETRIES", 2, "int", reject_below=0, tier=TUNING),
     Knob(
         "AIDOT_SDES_SERVE_AUDIO",
         True,

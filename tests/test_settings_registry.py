@@ -267,19 +267,19 @@ def test_reject_below_reads_as_the_default_where_minimum_clamps():
 
 
 def test_read_or_none_distinguishes_unset_from_any_value():
-    assert settings.read_or_none("AIDOT_PINNED_CODEC_RETRIES", {}) is None
+    assert settings.read_or_none("AIDOT_FUTILE_KEEPALIVE_LIMIT", {}) is None
     assert (
         settings.read_or_none(
-            "AIDOT_PINNED_CODEC_RETRIES", {"AIDOT_PINNED_CODEC_RETRIES": "4"}
+            "AIDOT_FUTILE_KEEPALIVE_LIMIT", {"AIDOT_FUTILE_KEEPALIVE_LIMIT": "4"}
         )
         == 4
     )
     # A malformed value is the default, not None: the variable IS set.
     assert (
         settings.read_or_none(
-            "AIDOT_PINNED_CODEC_RETRIES", {"AIDOT_PINNED_CODEC_RETRIES": "x"}
+            "AIDOT_FUTILE_KEEPALIVE_LIMIT", {"AIDOT_FUTILE_KEEPALIVE_LIMIT": "x"}
         )
-        == 2
+        == 5
     )
 
 

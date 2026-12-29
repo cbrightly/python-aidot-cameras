@@ -1,4 +1,4 @@
-"""An aidot camera session speaks DTLS 1.0 to 1.2, never 1.3.
+"""An aidot camera session speaks DTLS 1.0 to 1.2, never 1.3, with keys on P-256.
 
 cryptography 51 ships wheels built on OpenSSL 4.1, which offers DTLS 1.3 by
 default with a post-quantum key share: an uncapped ClientHello is about 1650
@@ -62,7 +62,7 @@ def test_another_aiortc_session_keeps_its_own_versions(versions_set):
     assert versions_set == {"min": [], "max": []}
 
 
-def _pump(src, dst) -> None:
+def _pump(src, dst, copy=None) -> None:
     while True:
         try:
             data = src.bio_read(65536)
@@ -71,6 +71,8 @@ def _pump(src, dst) -> None:
         if not data:
             return
         dst.bio_write(data)
+        if copy is not None:
+            copy += data
 
 
 def _client_hello(tagged: bool) -> "list[int]":
@@ -102,16 +104,15 @@ def test_our_client_hello_fits_the_datagram_aiortc_sends():
     assert sizes and max(sizes) <= 1500
 
 
-def test_two_aidot_peers_negotiate_dtls_1_2():
-    """Both ends built the way an aidot session builds them - the shape of the
-    E2E fake camera and client - settle on 1.2 whatever the OpenSSL offers."""
+def _handshake(cam_ctx) -> "tuple[SSL.Connection, SSL.Connection, bytes]":
+    """Our side as an aidot session builds it, against a camera's context; the
+    bytes are what we sent."""
     _install_dtls_version_patch()
     ours = SSL.Connection(
         _cert(tagged=True)._create_ssl_context(srtp_profiles=_PROFILES), None
     )
-    cam = SSL.Connection(
-        _cert(tagged=True)._create_ssl_context(srtp_profiles=_PROFILES), None
-    )
+    cam = SSL.Connection(cam_ctx, None)
+    sent = bytearray()
     ours.set_accept_state()
     cam.set_connect_state()
     for _ in range(20):
@@ -121,6 +122,41 @@ def test_two_aidot_peers_negotiate_dtls_1_2():
             except SSL.WantReadError:
                 pass
         _pump(cam, ours)
-        _pump(ours, cam)
+        _pump(ours, cam, sent)
+    return ours, cam, bytes(sent)
+
+
+def test_two_aidot_peers_negotiate_dtls_1_2():
+    """Both ends built the way an aidot session builds them - the shape of the
+    E2E fake camera and client - settle on 1.2 whatever the OpenSSL offers."""
+    ours, cam, _ = _handshake(
+        _cert(tagged=True)._create_ssl_context(srtp_profiles=_PROFILES)
+    )
     assert ours.get_protocol_version_name() == "DTLSv1.2"
     assert cam.get_protocol_version_name() == "DTLSv1.2"
+
+
+def _key_exchange_curve(sent: bytes) -> int:
+    """The named curve in the ServerKeyExchange of a DTLS server's bytes."""
+    at = 0
+    while at + 13 <= len(sent):
+        size = int.from_bytes(sent[at + 11 : at + 13], "big")
+        body = sent[at + 13 : at + 13 + size]
+        if sent[at] == 22 and body[0] == 12:
+            assert body[12] == 3  # named_curve
+            return int.from_bytes(body[13:15], "big")
+        at += 13 + size
+    raise AssertionError("no ServerKeyExchange")
+
+
+def test_keys_are_exchanged_on_p256_whatever_the_camera_lists_first():
+    """An A000088 lists P-521 before the others, and takes 0.3 s longer over it."""
+    ctx = _cert(tagged=False)._create_ssl_context(srtp_profiles=_PROFILES)
+    ctx.set_max_proto_version(_DTLS1_2)
+    # As the camera orders them.
+    curves = b"P-521:P-384:P-256"
+    assert SSL._lib.SSL_CTX_set1_curves_list(ctx._context, curves) == 1
+    ours, cam, sent = _handshake(ctx)
+    assert ours.get_protocol_version_name() == "DTLSv1.2"
+    assert _key_exchange_curve(sent) == 0x0017
+    assert cam.get_peer_certificate() is not None
