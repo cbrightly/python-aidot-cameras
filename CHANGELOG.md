@@ -6,6 +6,17 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+### Changed
+- A talk to an A001064 or A001513 sends each packet twice, the copy 40 ms after the first.
+  With every tenth packet lost, an A001513 played 1.6 to 2.1 s of a 2.5 s tone before, and
+  2.4 to 2.5 s now. About 11 kB/s more while talking; `AIDOT_SDES_TALK_TWICE=0` switches it
+  off.
+
+### Fixed
+- A recording of an A001064 or A001513 into a file (`output_path`) had minutes of silence after
+  its end, 166 s of sound for 25 s of picture: ffmpeg went on writing the silence under the
+  camera's sound once the camera had ended the stream.
+
 ## [1.13.0]
 
 **What you will notice:** the picture of an A000088 comes 0.6 s sooner.

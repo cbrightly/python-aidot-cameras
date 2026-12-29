@@ -327,7 +327,7 @@ def test_the_speaker_is_not_held_open_by_a_clock_that_was_set_back():
         )
 
 
-# --- each packet twice (AIDOT_SDES_TALK_TWICE), off by default ----------------- #
+# --- each packet twice (AIDOT_SDES_TALK_TWICE), on by default ------------------ #
 
 
 class _LossyWire(_Wire):
@@ -411,9 +411,9 @@ def test_the_next_talk_does_not_begin_with_the_last_one(make_talk):
     assert not before & {data for _, data in t.wire.raw[count:]}
 
 
-def test_it_is_off_unless_asked_for(make_talk):
-    assert settings.read("AIDOT_SDES_TALK_TWICE", {}) is False
-    assert settings.read("AIDOT_SDES_TALK_TWICE", {"AIDOT_SDES_TALK_TWICE": "1"})
+def test_it_is_on_unless_switched_off(make_talk):
+    assert settings.read("AIDOT_SDES_TALK_TWICE", {}) is True
+    assert not settings.read("AIDOT_SDES_TALK_TWICE", {"AIDOT_SDES_TALK_TWICE": "0"})
     t = _said_twice(make_talk, [_FRAME] * 6, twice=False)
     sent = [data for _, data in t.wire.raw]
     assert len(sent) == len(set(sent))
