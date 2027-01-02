@@ -6,6 +6,10 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.14.0]
+
+**What you will notice:** lights behind a BLE-mesh hub can be controlled.
+
 ### Added
 - **Lights behind a BLE-mesh hub** (`aidot_cameras.ble_gateway`). A light that is reached through
   a `BleMesh_Hub` has no address and no key of its own, so the account list left it out and
