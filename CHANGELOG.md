@@ -6,6 +6,30 @@ date-less, incrementing versions published to PyPI via GitHub Releases.
 
 ## [Unreleased]
 
+## [1.14.0]
+
+**What you will notice:** lights behind a BLE-mesh hub can be controlled.
+
+### Added
+- **Lights behind a BLE-mesh hub** (`aidot_cameras.ble_gateway`). A light that is reached through
+  a `BleMesh_Hub` has no address and no key of its own, so the account list left it out and
+  nothing could switch it. `async_get_all_device()` now returns the records it left out beside
+  the list, as `skipped_devices`; `mesh_light_records(data["device_list"], data["skipped_devices"])`
+  pairs each such light with its hub, and `BleMeshGatewayClient` switches it, dims it and sets its
+  colour through the hub on the local network, the way the vendor's app does. One connection per
+  hub is held
+  open with a heartbeat: the hub acks a command at once and the light's own confirmation follows
+  as a frame of its own, up to a minute later for a sleeping solar light, and a light that
+  changes by itself is reported the same way. The hub allows one connection, so after it ends
+  ours (the phone app logged in) it is taken back only after 30 s, longer each time, while a
+  command always connects at once. After each connect, and when no confirmation came 45 s after
+  an ack, the light itself is asked for its state; the cloud's record of it is often old and
+  does not override what the light said. A late answer from before a command does not undo it.
+  A command the hub did not take raises `BleMeshError`.
+  Tried on an LK.Mini_hub.A000026 with an LK.A001831.
+  `device_list` itself is what it was before: a consumer has to ask for these lights.
+  This is carried for upstream (see `docs/UPSTREAM.md`) and not on the API-stability table.
+
 ## [1.13.1]
 
 **What you will notice:** a talk to an A001064 or A001513 on a weak link has fewer holes.

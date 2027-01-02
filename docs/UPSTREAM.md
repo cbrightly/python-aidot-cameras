@@ -255,6 +255,7 @@ condition is met - after which those devices fall through to pure upstream.
 | Override | Upstream PR | Drop when |
 | --- | --- | --- |
 | `active_color_mode` on RGBW+CCT bulbs (reports color temp instead of a stale RGB color) | `AiDot-Development-Team/python-AiDot#6` | that PR merges |
+| Lights behind a BLE-mesh hub (`BleMesh_Hub`): `aidot_cameras/ble_gateway.py`, and the `skipped_devices` lines of `CameraClient.async_get_all_device` | not filed | upstream's `python-aidot` controls those lights itself: delete the module, `tests/test_ble_gateway.py` and the marked lines |
 | `CameraClient.async_close()` cancels each device client's pending reconnect (`_reconnect_handle` - see `_upstream.cancel_pending_reconnect`) | not filed yet - see [Inherited upstream defects](#inherited-upstream-defects) | upstream's `DeviceClient.close()` cancels it itself |
 
 Find every carried site with `grep -rn '# CARRIED:' aidot_cameras/`.  The markers

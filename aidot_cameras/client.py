@@ -898,6 +898,8 @@ class CameraClient(_UpstreamAidotClient):
         # log a dozen WARNINGs on every refresh for devices nothing was ever
         # going to use.
         unbuildable: dict[str, int] = {}
+        # CARRIED: drop when upstream's python-aidot controls lights behind a BleMesh_Hub
+        skipped: list[dict[str, Any]] = []
         houses = await api_get_houses(self) or []
         include_shared = _include_shared_houses()
         for house in houses:
@@ -910,6 +912,7 @@ class CameraClient(_UpstreamAidotClient):
                 else:
                     model = device.get(CONF_MODEL_ID) or "unknown"
                     unbuildable[model] = unbuildable.get(model, 0) + 1
+                    skipped.append(device)
                     _LOGGER.debug(
                         "skipping device %s (%s): no usable aesKey, upstream's "
                         "device client cannot be built for it",
@@ -959,7 +962,12 @@ class CameraClient(_UpstreamAidotClient):
             if _is_camera(device_client):
                 device_client._all_device_ids = all_ids
 
-        return {CONF_DEVICE_LIST: final_device_list}
+        return {
+            CONF_DEVICE_LIST: final_device_list,
+            # CARRIED: drop with ble_gateway.py.  Beside the list, never in it: a
+            # consumer that is handed a light logs in to it.
+            "skipped_devices": skipped,
+        }
 
     # ---------------------------------------------------------------- #
     # THE dispatch seam
